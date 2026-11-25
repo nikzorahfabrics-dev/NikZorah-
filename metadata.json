@@ -1,0 +1,6 @@
+{
+  "name": "NikZorah — Luxury Pakistani Women's Fashion",
+  "description": "Official online retail store for NikZorah Pakistani fabrics, unstitched suits, and curated wristwatches.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,77 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --nz-canvas: #FFFFFF;
+    --nz-studio: #F4F2EE;
+    --nz-surface: #F8F9FB;
+    --nz-ink: #1E242B;
+    --nz-muted: #64748B;
+    --nz-border: #E5E7EB;
+    --nz-orange: #F06A28;
+    --nz-orange-hover: #D9581A;
+    --nz-terracotta: #C25943;
+    --nz-indigo: #3B5BDB;
+    --nz-violet: #6366F1;
+  }
+
+  .dark {
+    --nz-canvas: #0F1419;
+    --nz-studio: #161D24;
+    --nz-surface: #1A222B;
+    --nz-ink: #F1F5F9;
+    --nz-muted: #94A3B8;
+    --nz-border: #26313E;
+    --nz-orange: #F06A28;
+    --nz-orange-hover: #F57C40;
+    --nz-terracotta: #D16852;
+    --nz-indigo: #5C7CFA;
+    --nz-violet: #818CF8;
+  }
+
+  html {
+    font-family: "Manrope", system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  html[dir="rtl"] {
+    font-family: "Noto Nastaliq Urdu", "Manrope", system-ui, sans-serif;
+    line-height: 2;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Playfair Display", Georgia, serif;
+    text-wrap: balance;
+  }
+
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3,
+  html[dir="rtl"] .font-display {
+    font-family: "Noto Nastaliq Urdu", "Playfair Display", serif;
+    line-height: 1.95;
+  }
+
+  .font-mono-tabular {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

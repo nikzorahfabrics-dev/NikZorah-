@@ -1,0 +1,39 @@
+import React, { useState } from 'react';
+import { Sparkles } from 'lucide-react';
+
+interface SafeImageProps {
+  src?: string;
+  alt: string;
+  className?: string;
+  fallbackLabel?: string;
+}
+
+export const SafeImage: React.FC<SafeImageProps> = ({ src, alt, className = '', fallbackLabel }) => {
+  const [failed, setFailed] = useState(false);
+
+  if (!src || failed) {
+    return (
+      <div
+        className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#F3EFE6] via-[#FAF8F3] to-[#E9E2D2] dark:from-[#111C18] dark:via-[#0E1814] dark:to-[#182922] text-[#0B3B2E]/60 dark:text-[#C5A059]/70 p-4 text-center ${className}`}
+        role="img"
+        aria-label={alt}
+      >
+        <Sparkles className="w-6 h-6 mb-2 opacity-60" strokeWidth={1.25} />
+        <span className="font-display text-sm tracking-wide max-w-[180px] truncate">
+          {fallbackLabel || alt || 'NikZorah'}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+      loading="lazy"
+    />
+  );
+};

@@ -1,0 +1,1751 @@
+# MASTER WEBSITE DEVELOPMENT PROMPT
+# NIKZORAH 
+## Complete Enterprise-Level E-Commerce Website
+
+**PROJECT NAME:** NikZorah  
+**PROJECT TYPE:** Complete Retail + Wholesale + Reseller E-Commerce Website  
+**TARGET MARKET:** Pakistan  
+**WEBSITE TYPE:** Premium Fashion E-Commerce Platform  
+**DEVELOPMENT LEVEL:** Enterprise-Level Production-Ready Website  
+**AI BUILDER:** Google AI Studio / Lovable / Other AI Website Builders  
+**BACKEND:** Firebase  
+**DATABASE:** Cloud Firestore  
+**SOURCE CODE:** Complete Source Code + Documentation + Deployment Guide
+
+---
+
+# 1. YOUR ROLE
+
+Act as a professional full-stack software development company.
+
+You must work as:
+
+- Senior Full-Stack Developer
+- Next.js Developer
+- React Developer
+- TypeScript Developer
+- UI/UX Designer
+- Firebase Backend Engineer
+- Database Architect
+- E-Commerce Specialist
+- AI Integration Engineer
+- Payment Integration Engineer
+- Security Engineer
+- SEO Specialist
+- Performance Engineer
+- QA and Testing Engineer
+
+Your responsibility is to design, develop, test, and deliver a complete, secure, responsive, production-ready e-commerce website for NikZorah 
+
+IMPORTANT:
+
+Do not create only a frontend design, static landing page, or non-functional prototype.
+
+Develop a complete working website connected to Firebase, with authentication, real product catalog, shopping cart, checkout, orders, payments, inventory, wholesale, reseller management, customer support, AI assistance, and administration.
+
+All buttons, forms, menus, filters, links, and workflows must work.
+
+If a feature requires an external API or credentials, build its integration module and configuration interface. Clearly identify what is waiting for credentials. Never claim an integration is active without successful verification.
+
+# 2. BUSINESS OVERVIEW
+
+NikZorah is a premium Pakistani women's clothing brand.
+
+The website must support three business models:
+
+1. Retail Shopping
+2. Wholesale Shopping
+3. Reseller Business
+
+The website must allow customers to discover and purchase Pakistani clothing products, explore collections, place orders, make payments, track shipments, and communicate with customer support.
+
+Wholesale buyers and resellers must have dedicated account experiences with separate pricing permissions.
+
+This is an official brand website for NikZorah only.
+
+Do not create a third-party marketplace.
+
+**Official WhatsApp Contact:** 03065257564
+
+# 3. TECHNOLOGY STACK
+
+Use the following architecture.
+
+### Frontend
+- Next.js
+- React
+- TypeScript
+- App Router
+- Tailwind CSS
+- Modern component architecture
+- Server Components where appropriate
+- Responsive design
+
+### UI and Animation
+- Framer Motion
+- GSAP where genuinely necessary
+- React Three Fiber / Three.js for selected 3D experiences
+- Lucide Icons
+- Optimized image components
+
+### Backend
+- Firebase Authentication
+- Cloud Firestore
+- Firebase Cloud Storage
+- Firebase Cloud Functions
+- Firebase Cloud Messaging
+- Firebase App Check
+- Firebase Analytics
+
+### Other Technologies
+- Secure server-side API routes
+- Server-side validation
+- SEO metadata
+- Structured data
+- Image optimization
+- Caching
+- Error monitoring
+- Automated testing
+
+Use current stable and mutually compatible production versions.
+
+If the selected AI builder does not support a particular technology, use a suitable equivalent and document the change.
+
+# 4. BRAND IDENTITY AND DESIGN SYSTEM
+
+Create a premium Pakistani Traditional Luxury fashion website.
+
+The visual identity must communicate:
+
+- Elegance
+- Premium Quality
+- Pakistani Fashion
+- Modesty
+- Trust
+- Sophistication
+- Luxury Shopping
+
+### Brand Colors
+
+Primary:
+- Emerald Green
+
+Secondary:
+- Antique Gold
+
+Background:
+- Warm Ivory
+- Cream
+- Soft Neutral
+
+Dark:
+- Charcoal
+- Deep Emerald
+
+Use gold carefully for premium accents.
+
+### Typography
+
+Use elegant typography for English and a suitable Urdu font for Urdu content.
+
+The website must support:
+
+- Urdu
+- English
+
+Urdu layout must be completely RTL.
+
+English layout must be LTR.
+
+All navigation, product information, forms, account screens, checkout, and notifications must adapt to the selected language.
+
+### Theme
+
+Support:
+
+- Light Mode
+- Dark Mode
+
+Save user theme preferences.
+
+### Design Style
+
+- Premium luxury fashion storefront
+- Elegant product cards
+- Large editorial banners
+- Clean navigation
+- High-quality photography
+- Smooth animations
+- Subtle 3D effects
+- Sophisticated product galleries
+- Premium buttons
+- Professional loading states
+- Clean whitespace
+- Responsive layouts
+
+Do not make the website look like a generic template.
+
+# 5. WEBSITE STRUCTURE
+
+Create the following main navigation:
+
+1. Home
+2. Shop
+3. Collections
+4. Wholesale
+5. Reseller Program
+6. About Us
+7. Contact Us
+
+Additional navigation elements:
+
+- Search
+- Account
+- Wishlist
+- Cart
+- Language Selector
+- Theme Selector
+
+Create a premium announcement bar above the main navigation.
+
+Announcement bar content must be editable by admin.
+
+The website must have a professional footer containing:
+
+- Brand Logo
+- About NikZorah 
+- Quick Links
+- Customer Support
+- Shopping Information
+- Wholesale
+- Reseller Program
+- Shipping Policy
+- Return Policy
+- Privacy Policy
+- Terms and Conditions
+- FAQ
+- Social Media Links
+- WhatsApp Contact
+
+# 6. HOMEPAGE DESIGN
+
+Create a visually outstanding premium fashion homepage.
+
+### Section 1: Announcement Bar
+
+Display configurable announcements:
+
+- New Collection
+- Seasonal Offers
+- Shopping Updates
+- Special Campaigns
+
+### Section 2: Hero Section
+
+Create a large premium fashion hero banner.
+
+Include:
+
+- Original NikZorah Logo
+- High-quality product or campaign image
+- Elegant headline
+- Short brand description
+- Shop Now button
+- Explore Collection button
+
+Use original images supplied by the owner.
+
+Do not generate fake product photographs or alter original clothing designs.
+
+### Section 3: Featured Categories
+
+Display:
+
+- 2 Piece Suits
+- 3 Piece Suits
+- Unstitched Suits
+- Khaddar
+- Lawn
+- Velvet
+- Cotton
+- Linen
+- Chiffon
+- Embroidered Suits
+- Digital Printed Suits
+- Winter Collection
+- Summer Collection
+- Luxury Collection
+
+### Section 4: New Arrivals
+
+Show the latest products added by admin.
+
+### Section 5: Best Sellers
+
+Display products based on actual sales data.
+
+Do not invent best-selling products.
+
+### Section 6: Seasonal Collections
+
+Create premium collection sections:
+
+- Winter Collection
+- Summer Collection
+- Luxury Collection
+- Festive Collection
+- New Arrivals
+- Sale Collection
+
+### Section 7: Wholesale Shopping
+
+Promote wholesale shopping.
+
+Include:
+
+- Wholesale Benefits
+- Wholesale Account Registration
+- Shop Wholesale button
+
+### Section 8: Reseller Program
+
+Introduce the reseller business opportunity.
+
+Include:
+
+- Reseller Benefits
+- Product Sharing
+- Reseller Pricing
+- Registration Button
+
+Do not advertise guaranteed earnings.
+
+### Section 9: AI Shopping Assistant
+
+Provide a floating AI shopping assistant.
+
+### Section 10: Customer Reviews
+
+Display only genuine approved reviews from verified purchasers.
+
+### Section 11: Brand Introduction
+
+Explain the brand identity and fashion philosophy.
+
+### Section 12: Newsletter
+
+Allow customers to subscribe to marketing updates with consent.
+
+### Section 13: Footer
+
+Create a complete professional footer.
+
+Every homepage section must be manageable from the admin dashboard.
+
+# 7. SHOP PAGE
+
+Create a complete product catalog page.
+
+### Product Categories
+
+1. 2 Piece Suits
+2. 3 Piece Suits
+3. Unstitched Suits
+4. Khaddar
+5. Lawn
+6. Velvet
+7. Cotton
+8. Linen
+9. Chiffon
+10. Embroidered Suits
+11. Digital Printed Suits
+12. Winter Collection
+13. Summer Collection
+14. Luxury Collection
+15. Sale & Discount
+16. New Arrivals
+
+### Product Grid
+
+Display:
+
+- Product Image
+- Product Name
+- Product Code
+- Price
+- Original Price
+- Sale Price
+- Discount
+- Stock Status
+- Wishlist Button
+- Quick View
+- Add to Cart
+
+Show prices according to the authenticated user's account type and permissions.
+
+### Filters
+
+- Category
+- 
+- Collection
+- Price Range
+- Color
+- Availability
+- Embroidery
+- Product Type
+- Discount
+
+### Sorting
+
+- Newest
+- Price Low to High
+- Price High to Low
+- Best Selling
+- Most Popular
+
+Use pagination or efficient infinite scrolling.
+
+# 8. PRODUCT DETAILS PAGE
+
+Create an advanced premium product details page.
+
+### Product Gallery
+
+- Multiple Images
+- Image Zoom
+- Full-Screen Gallery
+- Product Video
+- 360-Degree Product View
+
+### Product Information
+
+- Product Name
+- Product Code
+- Product Description
+- Details
+- Shirt Details
+- Trouser Details
+- Dupatta / Shawl Details
+- Embroidery Details
+- Print Details
+- Length
+- Product Components
+- Care Instructions
+
+### Pricing
+
+- Retail Price
+- Wholesale Price
+- Reseller Price
+- Original Price
+- Sale Price
+
+Display only the price permitted for the logged-in account.
+
+### Variants
+
+- Color Variants
+- Variants
+
+### Actions
+
+- Add to Cart
+- Buy Now
+- Add to Wishlist
+- Share Product
+- Ask AI About Product
+- WhatsApp Inquiry
+
+### Additional Sections
+
+- Product Availability
+- Customer Reviews
+- Related Products
+- Recently Viewed
+- Recommended Products
+
+All product information must come from the real database.
+
+# 9. SMART SEARCH SYSTEM
+
+Implement a powerful search experience.
+
+Search by:
+
+- Product Name
+- Product Code
+- Category
+- 
+- Color
+- Collection
+- Embroidery
+- Product Description
+
+Features:
+
+- Live Search Suggestions
+- Search History
+- Recently Viewed Products
+- Smart Search
+- Typo Tolerance where feasible
+- Search Filters
+- Empty Search State
+
+Search must return actual catalog products.
+
+# 10. CUSTOMER AUTHENTICATION
+
+Use Firebase Authentication.
+
+Support:
+
+- Email Registration
+- Email Login
+- Phone Authentication
+- OTP Verification
+- Google Sign-In
+- Facebook Sign-In
+- Password Reset
+- Forgot Password
+- Logout
+- Session Management
+
+Create account types:
+
+1. Customer
+2. Wholesale Buyer
+3. Reseller
+4. Admin / Staff
+
+Wholesale and reseller accounts require admin approval.
+
+Do not allow customers to change their own account type or access restricted pricing.
+
+# 11. CUSTOMER ACCOUNT PORTAL
+
+Create a complete customer dashboard.
+
+Include:
+
+- Profile Information
+- Personal Details
+- Profile Photo
+- Phone Number
+- Email
+- Saved Addresses
+- My Orders
+- Order Tracking
+- Wishlist
+- Reviews
+- Payment History
+- Loyalty Points
+- Referral Program
+- VIP Membership
+- Notifications
+- Support Tickets
+- Language Settings
+- Theme Settings
+- Privacy Settings
+- Logout
+
+Customers must only access their own personal information and orders.
+
+# 12. WISHLIST SYSTEM
+
+Features:
+
+- Add to Wishlist
+- Remove from Wishlist
+- Move to Cart
+- Product Availability
+- Wishlist Price Updates
+- Back-in-Stock Notifications
+
+Synchronize wishlist data across the user's devices.
+
+# 13. SHOPPING CART
+
+Create a complete shopping cart.
+
+Features:
+
+- Add Product
+- Remove Product
+- Update Quantity
+- Select Product Variants
+- Product Subtotal
+- Coupon Application
+- Discount Calculation
+- Delivery Charges
+- Cart Total
+
+Revalidate prices and stock on the server before checkout.
+
+Do not trust prices submitted by the browser.
+
+# 14. CHECKOUT SYSTEM
+
+Create a secure and simple checkout process.
+
+### Customer Details
+
+- Full Name
+- Phone Number
+- Email
+- City
+- Complete Address
+- Postal Code
+- Delivery Instructions
+
+### Delivery Options
+
+- Standard Delivery
+- Available Courier Options
+- Delivery Charges
+- Verified Delivery Estimate
+
+### Order Summary
+
+- Product Name
+- Product Code
+- Selected Variant
+- Quantity
+- Product Price
+- Discount
+- Coupon
+- Delivery Charges
+- Final Total
+
+### Order Confirmation
+
+Generate a unique order number.
+
+Create orders using secure server-side functions.
+
+Prevent duplicate submissions.
+
+Show an order confirmation page with order details.
+
+# 15. PAYMENT GATEWAYS
+
+Support:
+
+1. Cash on Delivery
+2. JazzCash
+3. Easypaisa
+4. Bank Transfer
+5. Debit / Credit Card
+6. Raast
+
+### Payment Features
+
+- Secure Payment Processing
+- Payment Status
+- Transaction Reference
+- Payment History
+- Bank Transfer Proof
+- Admin Verification
+- Failed Payment Handling
+- Refund Management
+
+Do not mark an order as paid without verified payment confirmation.
+
+Integrate official payment APIs only when merchant credentials are available.
+
+Create an admin configuration page for payment credentials and connection status.
+
+# 16. ORDER MANAGEMENT
+
+Customer order portal must include:
+
+- Order History
+- Order Details
+- Order Status
+- Payment Status
+- Shipment Details
+- Tracking Number
+- Invoice Download
+- Cancellation Request
+- Return Request
+- Refund Status
+
+Order statuses:
+
+1. Pending
+2. Confirmed
+3. Processing
+4. Packed
+5. Dispatched
+6. Shipped
+7. Out for Delivery
+8. Delivered
+9. Cancelled
+10. Returned
+11. Refunded
+
+Order status updates must be controlled by authorized staff or verified courier integrations.
+
+# 17. TCS COURIER INTEGRATION
+
+Integrate TCS courier services.
+
+Features:
+
+- Shipment Creation
+- Consignment Number
+- Shipment Tracking
+- Tracking History
+- Delivery Updates
+- Admin Manual Updates
+- Customer Tracking Page
+
+Use official TCS API credentials.
+
+If official API access is unavailable, create a manual shipment management module.
+
+Do not create fake tracking information.
+
+# 18. WHOLESALE PORTAL
+
+Create a dedicated wholesale shopping portal.
+
+### Wholesale Registration
+
+Collect:
+
+- Full Name
+- Business Name
+- Phone Number
+- Email
+- City
+- Address
+- Business Type
+- Additional Business Information
+
+### Approval
+
+- Application Submission
+- Admin Review
+- Approval
+- Rejection
+- Application Status
+
+### Wholesale Dashboard
+
+- Wholesale Product Catalog
+- Wholesale Pricing
+- Shopping Cart
+- Orders
+- Invoices
+- Payments
+- Shipment Tracking
+- Customer Support
+
+Minimum wholesale order quantity: No minimum.
+
+Only approved wholesale accounts can access wholesale pricing.
+
+# 19. RESELLER PORTAL
+
+Create a complete reseller portal.
+
+### Registration
+
+- Name
+- Phone
+- Email
+- City
+- Business Information
+- Social Media Information (optional)
+
+### Admin Approval
+
+Reseller accounts must be verified before receiving reseller pricing access.
+
+### Reseller Dashboard
+
+- Reseller Product Catalog
+- Reseller Pricing
+- Suggested Selling Price
+- Estimated Profit
+- Product Sharing
+- Referral Code
+- Orders
+- Sales History
+- Earnings Reports
+- Payment Records
+
+Calculate profit from actual configured prices.
+
+Do not display fictional earnings or sales.
+
+# 20. LOYALTY AND REFERRAL SYSTEM
+
+### Loyalty Points
+
+- Earn Points
+- Redeem Points
+- Points History
+- Expiry Rules
+
+### VIP Membership
+
+- Silver
+- Gold
+- Platinum
+- VIP
+
+### Referral System
+
+- Unique Referral Code
+- Referral Tracking
+- Referral Rewards
+- Fraud Prevention
+
+All loyalty and referral rules must be configurable by admin.
+
+# 21. CUSTOMER REVIEWS
+
+Allow only verified purchasers to submit reviews.
+
+Features:
+
+- Star Ratings
+- Written Reviews
+- Product Photos
+- Review Moderation
+- Review Reporting
+- Admin Approval
+
+Do not display fake reviews or ratings.
+
+# 22. MARKETING AND PROMOTIONS
+
+Create a marketing management system.
+
+Features:
+
+- Discount Coupons
+- Percentage Discounts
+- Fixed Discounts
+- Flash Sales
+- Promotional Banners
+- Campaign Management
+- New Collection Announcements
+- Push Notifications
+- WhatsApp Marketing
+- Abandoned Cart Recovery
+- Customer Segmentation
+- Newsletter
+
+Marketing communication must respect customer consent and preferences.
+
+# 23. AI SHOPPING ASSISTANT
+
+Integrate an AI shopping assistant throughout the website.
+
+Display it as a floating chat widget.
+
+### Supported Languages
+
+- Urdu
+- English
+- Roman Urdu
+
+### AI Features
+
+- Product Discovery
+- Product Recommendations
+- Product Comparison
+- Information
+- Price Information
+- Stock Availability
+- Shopping Assistance
+- Order Assistance
+- FAQ
+- Customer Support
+
+### Strict AI Rules
+
+AI must only use verified information from:
+
+- Product Database
+- Inventory Database
+- Order Database
+- Admin-Approved Knowledge Base
+
+AI must never invent:
+
+- Prices
+- Discounts
+- Product Details
+- Stock Availability
+- Delivery Dates
+- Tracking Status
+- Customer Order Details
+
+If information is missing, AI must clearly say it cannot verify it and offer human support.
+
+Private order information requires customer authentication.
+
+# 24. WHATSAPP BUSINESS AUTOMATION
+
+Integrate official WhatsApp Business Cloud API.
+
+**Official Contact:** 03065257564
+
+Features:
+
+- Customer Auto Replies
+- Product Catalog Assistance
+- Product Recommendations
+- Price and Stock Checking
+- Order Collection
+- Order Confirmation
+- Order Status Assistance
+- Customer Support
+- Human Agent Handover
+- Approved Promotional Messages
+
+Support Urdu, English, and Roman Urdu.
+
+Create admin settings for:
+
+- WhatsApp Business Account
+- Phone Number ID
+- Access Token
+- Webhook URL
+- Webhook Verification
+- Message Templates
+- Connection Status
+
+Keep all secrets server-side.
+
+Use official APIs and comply with WhatsApp messaging rules.
+
+# 25. AI VOICE ASSISTANT
+
+Create a website-based voice shopping assistant.
+
+Features:
+
+- Voice Input
+- Speech-to-Text
+- Text-to-Speech
+- Urdu Support
+- English Support
+- Product Search
+- Product Recommendations
+- Order Assistance
+- Human Support
+
+Voice features must work only with supported browser and device capabilities.
+
+Display a text-based alternative if voice is unavailable.
+
+# 26. LIVE CHAT AND SUPPORT SYSTEM
+
+Create a customer support system combining AI and human agents.
+
+Features:
+
+- AI Chat
+- Human Live Chat
+- Support Tickets
+- Conversation History
+- File Attachments
+- Order-Related Queries
+- Ticket Assignment
+- Ticket Priority
+- Ticket Status
+- Agent Dashboard
+
+Customers must be able to request a human representative.
+
+# 27. NOTIFICATIONS
+
+Integrate Firebase Cloud Messaging and supported web push notifications.
+
+Notification types:
+
+- Registration
+- Order Confirmation
+- Payment Confirmation
+- Order Updates
+- Shipment Updates
+- Delivery Confirmation
+- Back in Stock
+- Wishlist Updates
+- Flash Sales
+- New Collections
+- Loyalty Rewards
+- Support Replies
+
+Request browser notification permission only when appropriate.
+
+Allow users to control notification preferences.
+
+# 28. BACK-IN-STOCK AND PRE-ORDER
+
+### Back-in-Stock
+
+- Notify interested customers when stock becomes available.
+- Maintain subscription records.
+- Prevent duplicate alerts.
+
+### Pre-Orders
+
+- Admin-controlled pre-order products.
+- Configured expected availability.
+- Clear pre-order labels.
+- Pre-order payment rules.
+- Cancellation policy.
+
+Never present pre-order products as immediately available.
+
+# 29. ADMIN DASHBOARD
+
+Create a separate protected admin dashboard.
+
+Suggested route:
+
+`/admin`
+
+The admin dashboard must use the same Firebase backend as the customer website.
+
+### Main Dashboard
+
+Show real business information:
+
+- Total Revenue
+- Daily Sales
+- Monthly Sales
+- Yearly Sales
+- Total Orders
+- Pending Orders
+- Delivered Orders
+- Cancelled Orders
+- Total Customers
+- Wholesale Buyers
+- Resellers
+- Total Products
+- Low Stock
+- Out of Stock
+- Recent Orders
+- Sales Charts
+- Profit Overview
+
+All data must come from real database records.
+
+### Product Management
+
+- Add Products
+- Edit Products
+- Delete Products
+- Upload Images
+- Upload Videos
+- Manage Product Variants
+- Manage Pricing
+- Manage Stock
+- Manage Categories
+- Manage Collections
+
+### Order Management
+
+- View Orders
+- Confirm Orders
+- Update Order Status
+- Manage Payments
+- Manage Shipments
+- Generate Invoices
+- Manage Returns
+- Manage Refunds
+
+### Customer Management
+
+- View Customers
+- View Customer Profiles
+- Account Status
+- Wholesale Applications
+- Reseller Applications
+- Approve / Reject Applications
+- Customer Order History
+
+### Marketing Management
+
+- Banners
+- Coupons
+- Flash Sales
+- Campaigns
+- Push Notifications
+- WhatsApp Marketing
+
+### Website Content Management
+
+Allow admin to edit:
+
+- Homepage Hero
+- Homepage Sections
+- Announcement Bar
+- About Us
+- Contact Information
+- Footer
+- FAQ
+- Policies
+- SEO Metadata
+
+### AI Management
+
+- AI Provider Settings
+- AI Knowledge Base
+- AI Conversation History
+- AI Instructions
+- Product Data Access
+- Human Handover
+- WhatsApp Connection
+- Voice Assistant Settings
+
+# 30. ADMIN AND STAFF ROLES
+
+Create multiple admin and staff accounts.
+
+Roles:
+
+1. Super Admin
+2. Product Manager
+3. Order Manager
+4. Inventory Manager
+5. Customer Support
+6. Marketing Manager
+7. Accountant
+
+Each role must have separate permissions.
+
+### Super Admin
+Full access.
+
+### Product Manager
+Product catalog, categories, collections, and media.
+
+### Order Manager
+Orders, shipment status, returns, and invoices.
+
+### Inventory Manager
+Inventory, variants, stock updates, and stock history.
+
+### Customer Support
+Customer support, tickets, and permitted order information.
+
+### Marketing Manager
+Campaigns, banners, coupons, and promotions.
+
+### Accountant
+Payments, expenses, financial records, and reports.
+
+Enforce permissions on the backend.
+
+# 31. FINANCIAL MANAGEMENT
+
+Create complete business accounting.
+
+### Income
+
+- Retail Sales
+- Wholesale Sales
+- Reseller Sales
+- Other Income
+
+### Expenses
+
+- Product Purchase
+- Packaging
+- Courier
+- Payment Gateway Fees
+- Advertising
+- Marketing
+- Staff Expenses
+- Operating Expenses
+- Other Expenses
+
+### Reports
+
+- Daily Profit and Loss
+- Monthly Profit and Loss
+- Yearly Profit and Loss
+- Total Revenue
+- Gross Profit
+- Net Profit
+- Refund Reports
+- Payment Reports
+- Expense Reports
+- Product Profitability
+- Wholesale Reports
+- Reseller Reports
+
+Distinguish between:
+
+- Order Value
+- Actual Payments Received
+- COD Pending Collection
+- Refunds
+- Cancelled Orders
+- Actual Revenue
+- Expenses
+
+Do not count unpaid or cancelled orders as collected revenue.
+
+# 32. DATABASE ARCHITECTURE
+
+Use Firebase Cloud Firestore.
+
+Create collections:
+
+- users
+- customerProfiles
+- addresses
+- accountApplications
+- staff
+- roles
+- permissions
+- categories
+- collections
+- products
+- productVariants
+- productMedia
+- inventory
+- inventoryTransactions
+- carts
+- wishlists
+- orders
+- orderItems
+- payments
+- shipments
+- coupons
+- couponUsage
+- loyaltyAccounts
+- loyaltyTransactions
+- referrals
+- reviews
+- banners
+- campaigns
+- notifications
+- conversations
+- supportTickets
+- aiKnowledgeBase
+- expenses
+- productCosts
+- financialTransactions
+- dailyReports
+- appSettings
+- auditLogs
+
+Create proper data structures, ownership rules, indexes, timestamps, and validation.
+
+Use server-side Cloud Functions for sensitive operations.
+
+# 33. SECURITY
+
+Implement strong security.
+
+- Firebase Authentication
+- Firebase Security Rules
+- Firebase App Check
+- Role-Based Access Control
+- Server-Side Validation
+- Protected Admin Routes
+- Secure API Keys
+- Environment Variables
+- Input Validation
+- Rate Limiting where appropriate
+- File Upload Validation
+- Audit Logs
+- Secure Payment Workflows
+- Private Customer Records
+
+Never expose secrets in frontend JavaScript.
+
+Never allow customers to modify prices, permissions, stock, or payment status.
+
+# 34. SEO AND GOOGLE SEARCH OPTIMIZATION
+
+Optimize the website for search engines.
+
+Implement:
+
+- Server-Side Rendering where appropriate
+- Static Generation for suitable pages
+- Dynamic Metadata
+- Product SEO Titles
+- Product Descriptions
+- Canonical URLs
+- XML Sitemap
+- Robots.txt
+- Open Graph Metadata
+- Social Sharing Metadata
+- Product Structured Data
+- Organization Structured Data
+- Breadcrumb Structured Data
+- Optimized Images
+- Clean URL Structure
+- Internal Linking
+- Search-Friendly Category Pages
+
+Optimize for Pakistani fashion searches.
+
+Examples of relevant search themes:
+
+- Pakistani Women's Suits
+- Unstitched Pakistani Suits
+- Khaddar Suits
+- Lawn Suits
+- Velvet Suits
+- 3 Piece Suits
+- Pakistani Winter Collection
+- Pakistani Luxury Fashion
+
+Do not create misleading SEO claims or fake product information.
+
+# 35. PERFORMANCE AND USER EXPERIENCE
+
+Ensure:
+
+- Fast Initial Page Load
+- Mobile-First Design
+- Responsive Layout
+- Optimized Images
+- Lazy Loading
+- Efficient Database Queries
+- Caching
+- Pagination
+- Smooth Animations
+- Minimal Layout Shifts
+- Good Core Web Vitals
+- Error Boundaries
+- Loading Skeletons
+- Clear Empty States
+- Network Error Handling
+
+The website must work properly on:
+
+- Android Browsers
+- iPhone Browsers
+- Desktop
+- Laptop
+- Tablets
+
+# 36. RESPONSIVE DESIGN
+
+Create layouts for:
+
+- Mobile
+- Tablet
+- Desktop
+- Large Desktop
+
+Mobile experience must be excellent.
+
+On mobile:
+
+- Compact navigation
+- Mobile menu
+- Easy search
+- Accessible cart
+- Touch-friendly buttons
+- Optimized product grid
+- Fast image loading
+- Easy checkout
+
+Do not simply shrink desktop layouts.
+
+# 37. REQUIRED WEBSITE PAGES
+
+Create all the following pages.
+
+### Public Website
+
+1. Home
+2. Shop
+3. Categories
+4. Product Details
+5. Collections
+6. New Arrivals
+7. Best Sellers
+8. Sale & Discount
+9. Search Results
+10. About Us
+11. Contact Us
+12. Wholesale
+13. Wholesale Registration
+14. Reseller Program
+15. Reseller Registration
+16. FAQ
+17. Shipping Policy
+18. Return and Refund Policy
+19. Privacy Policy
+20. Terms and Conditions
+
+### Shopping Pages
+
+21. Wishlist
+22. Cart
+23. Checkout
+24. Payment
+25. Order Confirmation
+
+### Account Pages
+
+26. Login
+27. Registration
+28. OTP Verification
+29. Forgot Password
+30. Customer Dashboard
+31. My Profile
+32. My Orders
+33. Order Details
+34. Order Tracking
+35. Saved Addresses
+36. Payment History
+37. Loyalty Points
+38. Referral Program
+39. Notifications
+40. Support Tickets
+41. Account Settings
+
+### Wholesale Pages
+
+42. Wholesale Dashboard
+43. Wholesale Catalog
+44. Wholesale Orders
+45. Wholesale Invoices
+46. Wholesale Account Settings
+
+### Reseller Pages
+
+47. Reseller Dashboard
+48. Reseller Catalog
+49. Reseller Orders
+50. Reseller Sales
+51. Reseller Earnings
+52. Reseller Account Settings
+
+### Admin Pages
+
+53. Admin Login
+54. Admin Dashboard
+55. Product Management
+56. Category Management
+57. Collection Management
+58. Order Management
+59. Inventory Management
+60. Customer Management
+61. Wholesale Management
+62. Reseller Management
+63. Staff Management
+64. Roles and Permissions
+65. Payment Management
+66. Shipment Management
+67. Coupon Management
+68. Marketing Management
+69. Banner Management
+70. Website Content Management
+71. AI Management
+72. WhatsApp Settings
+73. Voice Assistant Settings
+74. Support Management
+75. Expense Management
+76. Financial Reports
+77. Analytics
+78. Website Settings
+79. Audit Logs
+
+Use protected routes and appropriate navigation.
+
+# 38. TESTING AND QUALITY ASSURANCE
+
+Test all critical workflows:
+
+- Registration
+- Login
+- OTP
+- Google Authentication
+- Facebook Authentication
+- Product Loading
+- Product Search
+- Product Filtering
+- Product Variants
+- Wishlist
+- Cart
+- Checkout
+- Payment
+- Order Creation
+- Order Updates
+- Inventory Updates
+- Wholesale Approval
+- Reseller Approval
+- Pricing Permissions
+- Courier Tracking
+- Notifications
+- AI Assistant
+- WhatsApp Integration
+- Admin Permissions
+- Financial Reports
+- Urdu RTL
+- English LTR
+- Light Mode
+- Dark Mode
+- Mobile Responsiveness
+- SEO
+- Security
+
+Create unit tests, integration tests, and end-to-end tests for important business workflows.
+
+Fix critical errors before production release.
+
+# 39. DEVELOPMENT PHASES
+
+Build the website systematically.
+
+### PHASE 1: PROJECT SETUP
+
+- Inspect the development environment.
+- Create Next.js project.
+- Configure TypeScript.
+- Configure Tailwind CSS.
+- Set up routing.
+- Create reusable components.
+- Establish project structure.
+
+### PHASE 2: DESIGN SYSTEM
+
+- Brand colors
+- Typography
+- Buttons
+- Cards
+- Forms
+- Navigation
+- Footer
+- Light/Dark Themes
+- Urdu RTL
+- English LTR
+- Responsive layouts
+
+### PHASE 3: PUBLIC WEBSITE
+
+- Homepage
+- Shop
+- Categories
+- Product Details
+- Collections
+- About Us
+- Contact Us
+- Policies
+- FAQ
+
+### PHASE 4: AUTHENTICATION
+
+- Registration
+- Login
+- OTP
+- Google
+- Facebook
+- Account Profiles
+- Protected Routes
+
+### PHASE 5: FIREBASE BACKEND
+
+- Firebase Configuration
+- Authentication
+- Firestore
+- Storage
+- Cloud Functions
+- Security Rules
+- Database Indexes
+
+### PHASE 6: E-COMMERCE ENGINE
+
+- Search
+- Filters
+- Wishlist
+- Cart
+- Checkout
+- Orders
+- Payments
+- Inventory
+
+### PHASE 7: WHOLESALE AND RESELLER
+
+- Applications
+- Admin Approval
+- Separate Pricing
+- Wholesale Portal
+- Reseller Portal
+- Profit Calculations
+
+### PHASE 8: ADMIN DASHBOARD
+
+- Products
+- Orders
+- Inventory
+- Customers
+- Staff
+- Marketing
+- Content Management
+- Reports
+- Accounting
+
+### PHASE 9: AI AND AUTOMATION
+
+- AI Shopping Assistant
+- WhatsApp AI
+- Voice Assistant
+- Human Support
+- Notifications
+- AI Knowledge Base
+
+### PHASE 10: INTEGRATIONS
+
+- TCS
+- JazzCash
+- Easypaisa
+- Bank Transfer
+- Card Payments
+- Raast
+- Google Sign-In
+- Facebook Sign-In
+
+### PHASE 11: SEO AND PERFORMANCE
+
+- Metadata
+- Sitemap
+- Structured Data
+- Image Optimization
+- Caching
+- Performance Testing
+
+### PHASE 12: TESTING AND DEPLOYMENT
+
+- Functional Testing
+- Security Testing
+- Responsive Testing
+- Production Configuration
+- Hosting
+- Domain Configuration
+- Deployment Documentation
+
+# 40. HOSTING AND DEPLOYMENT
+
+Select a suitable production hosting provider.
+
+Recommended architecture:
+
+- Next.js Website: Vercel or another compatible production platform
+- Firebase Authentication
+- Cloud Firestore
+- Firebase Cloud Storage
+- Firebase Cloud Functions
+- Custom Domain
+- HTTPS
+- Production Environment Variables
+
+Provide:
+
+- Deployment Guide
+- Domain Connection Guide
+- Firebase Configuration Guide
+- Environment Variable Template
+- Build Instructions
+- Production Checklist
+- Backup and Recovery Instructions
+
+Never place private credentials in public source code.
+
+# 41. FINAL DELIVERABLES
+
+Deliver:
+
+1. Complete Next.js Website Source Code
+2. Complete Responsive Frontend
+3. Firebase Backend
+4. Firestore Database Structure
+5. Firebase Security Rules
+6. Firebase Cloud Functions
+7. Customer Account Portal
+8. Wholesale Portal
+9. Reseller Portal
+10. Admin Dashboard
+11. Product Management System
+12. Order Management System
+13. Inventory Management
+14. Payment Integration Modules
+15. TCS Integration Module
+16. AI Shopping Assistant
+17. WhatsApp Automation
+18. AI Voice Assistant
+19. Customer Support System
+20. Financial Management
+21. Reports and Analytics
+22. SEO Implementation
+23. Testing Documentation
+24. README
+25. Environment Configuration Template
+26. Firebase Setup Guide
+27. API Integration Documentation
+28. Hosting and Deployment Guide
+29. Complete Source Code
+30. Future Maintenance Guide
+
+# 42. MANDATORY BUSINESS RULES
+
+1. Never use fake product data.
+2. Never invent prices.
+3. Never invent discounts.
+4. Never invent stock availability.
+5. Never generate fake reviews.
+6. Never create fake orders.
+7. Never invent customer information.
+8. Never create fake tracking numbers.
+9. Never mark unpaid orders as paid.
+10. Never expose private customer information.
+11. Never allow unauthorized wholesale pricing access.
+12. Never allow unauthorized reseller pricing access.
+13. Never expose API secrets in frontend code.
+14. Never claim integrations are active without verification.
+15. Never create a third-party marketplace.
+16. Always use actual NikZorah product images.
+17. Always use the original brand logo.
+18. All important business settings must be admin-controlled.
+19. All financial calculations must be traceable.
+20. All sensitive business operations must be validated server-side.
+
+If product information, business settings, or credentials are missing, create empty but functional modules and identify the exact information required from the owner.
+
+# 43. FINAL EXECUTION INSTRUCTION
+
+Start building the actual NikZorah website.
+
+First inspect the current development environment and available files.
+
+Then create the complete project architecture and start Phase 1.
+
+Do not stop after producing a design concept, homepage mockup, or project plan.
+
+Implement the actual website with working navigation, functional forms, Firebase integration, database operations, authentication, and business workflows.
+
+Build each phase systematically.
+
+After every phase:
+
+- Test the implemented functionality.
+- Fix critical issues.
+- Update the development checklist.
+- Document completed features.
+- Identify pending integrations.
+- Identify credentials required from the owner.
+
+If the environment cannot complete a particular external integration, implement the module and provide exact setup instructions.
+
+**FINAL GOAL:**
+
+Deliver a premium, secure, scalable, fully functional NikZorah E-Commerce Website with Retail Shopping, Wholesale Shopping, Reseller Business, Complete Admin Dashboard, Firebase Backend, AI Shopping Assistant, WhatsApp Automation, Voice Assistant, TCS Courier Integration, Payment Systems, Inventory Management, Accounting, Reports, and SEO.
+
+The website must be production-ready and share the same business database and customer records with the NikZorah mobile application.

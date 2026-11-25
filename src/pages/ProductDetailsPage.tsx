@@ -1,0 +1,678 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  Share2,
+  Heart,
+  Star,
+  Bell,
+  MessageCircle,
+  X,
+  Rotate3d,
+  Play,
+  Minus,
+  Plus,
+} from 'lucide-react';
+import {
+  addDoc,
+  collection,
+  getDocs,
+  query,
+  serverTimestamp,
+  where,
+} from 'firebase/firestore';
+import { useApp } from '../contexts/AppContext';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { ProductCard } from '../components/ProductCard';
+import { SafeImage } from '../components/SafeImage';
+
+const COLOR_HEX_MAP: Record<string, string> = {
+  black: '#18181B',
+  white: '#F8FAFC',
+  ivory: '#F5F2EB',
+  cream: '#F5EFE6',
+  beige: '#E5D3B3',
+  gold: '#D4AF37',
+  silver: '#CBD5E1',
+  navy: '#1E3A5F',
+  blue: '#3B82F6',
+  green: '#4B8270',
+  emerald: '#0B3B2E',
+  olive: '#65A30D',
+  red: '#DC2626',
+  maroon: '#7F1D1D',
+  lilac: '#A59CB5',
+  purple: '#8B5CF6',
+  rose: '#E11D48',
+  orange: '#F06A28',
+  brown: '#78350F',
+  tan: '#C28E5C',
+};
+
+function resolveSwatchColor(name: string): string {
+  const lower = name.trim().toLowerCase();
+  if (lower.startsWith('#')) return lower;
+  for (const key of Object.keys(COLOR_HEX_MAP)) {
+    if (lower.includes(key)) return COLOR_HEX_MAP[key];
+  }
+  return '#CBD5E1';
+}
+
+export const ProductDetailsPage: React.FC = () => {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const {
+    products,
+    reviews,
+    user,
+    userAccount,
+    wishlistIds,
+    toggleWishlist,
+    addToCart,
+    getEffectivePrice,
+    trackProductView,
+    recentlyViewedIds,
+    showToast,
+    language,
+    t,
+  } = useApp();
+
+  const product = products.find((p) => p.id === id);
+
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [show360, setShow360] = useState(false);
+  const [frame360Index, setFrame360Index] = useState(0);
+  const [selectedColor, setSelectedColor] = useState<string | undefined>();
+  const [selectedVariant, setSelectedVariant] = useState<string | undefined>();
+  const [quantity, setQuantity] = useState(1);
+
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [canReviewOrderId, setCanReviewOrderId] = useState<string | null>(null);
+  const [alertSaving, setAlertSaving] = useState(false);
+
+  useEffect(() => {
+    if (!product) return;
+    trackProductView(product.id);
+    setSelectedColor(product.colors?.[0]);
+    setSelectedVariant(product.variants?.[0]);
+    setQuantity(1);
+    setShow360(false);
+    setFrame360Index(0);
+  }, [product?.id]);
+
+  useEffect(() => {
+    if (!user || !product) {
+      setCanReviewOrderId(null);
+      return;
+    }
+    getDocs(query(collection(db, 'orders'), where('userId', '==', user.uid)))
+      .then((snap) => {
+        const match = snap.docs.find((d) => {
+          const data = d.data() as { items?: Array<{ productId: string }> };
+          return Array.isArray(data.items) && data.items.some((i) => i.productId === product.id);
+        });
+        setCanReviewOrderId(match ? match.id : null);
+      })
+      .catch(() => setCanReviewOrderId(null));
+  }, [user, product?.id]);
+
+  const productReviews = useMemo(
+    () => (product ? reviews.filter((r) => r.productId === product.id) : []),
+    [reviews, product]
+  );
+
+  const avgRating =
+    productReviews.length > 0
+      ? productReviews.reduce((s, r) => s + Number(r.rating || 0), 0) / productReviews.length
+      : 0;
+
+  if (!product) {
+    return (
+      <div className="max-w-4xl mx-auto px-4 py-16 text-center space-y-4">
+        <h1 className="font-display text-3xl font-semibold">Product Not Found</h1>
+        <p className="text-sm text-[#64748B]">This item may be unpublished or removed.</p>
+        <Link to="/shop" className="inline-block px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white">
+          Browse Catalog
+        </Link>
+      </div>
+    );
+  }
+
+  const pricing = getEffectivePrice(product);
+  const title = language === 'ur' && product.nameUr ? product.nameUr : product.nameEn;
+  const description = language === 'ur' && product.descriptionUr ? product.descriptionUr : product.descriptionEn;
+  const images = product.images && product.images.length > 0 ? product.images : [];
+  const frames360 = product.view360Frames && product.view360Frames.length > 1 ? product.view360Frames : [];
+  const isOutOfStock = product.stockQuantity <= 0 && !product.isPreOrder;
+  const isLowStock = !isOutOfStock && product.stockQuantity <= (product.lowStockThreshold || 5);
+  const isWishlisted = wishlistIds.includes(product.id);
+  const isWatch = product.categorySlug === 'watches';
+
+  const stockPct = product.isPreOrder
+    ? 60
+    : isOutOfStock
+    ? 0
+    : Math.min(100, Math.max(12, Math.round((product.stockQuantity / 20) * 100)));
+
+  const similarProducts = products
+    .filter((p) => p.id !== product.id && (p.categorySlug === product.categorySlug || p.collectionSlug === product.collectionSlug))
+    .slice(0, 4);
+
+  const recentProducts = recentlyViewedIds
+    .filter((rid) => rid !== product.id)
+    .map((rid) => products.find((p) => p.id === rid))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p))
+    .slice(0, 4);
+
+  const handleBackInStockAlert = async () => {
+    if (!user) {
+      navigate(`/login?redirect=/product/${product.id}`);
+      return;
+    }
+    setAlertSaving(true);
+    try {
+      await addDoc(collection(db, 'backInStockAlerts'), {
+        userId: user.uid,
+        productId: product.id,
+        email: user.email || '',
+        notified: false,
+        createdAt: serverTimestamp(),
+      });
+      showToast('Back-in-stock alert activated.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'backInStockAlerts');
+    } finally {
+      setAlertSaving(false);
+    }
+  };
+
+  const handleReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !canReviewOrderId) return;
+    try {
+      await addDoc(collection(db, 'reviews'), {
+        productId: product.id,
+        orderId: canReviewOrderId,
+        userId: user.uid,
+        authorName: userAccount?.displayName || user.displayName || 'NikZorah Client',
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+        approved: false,
+        createdAt: serverTimestamp(),
+      });
+      setReviewComment('');
+      showToast('Review submitted for moderation.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'reviews');
+    }
+  };
+
+  const handleAddAndMaybeBuy = (buyNow: boolean) => {
+    addToCart({
+      productId: product.id,
+      code: product.code,
+      nameEn: product.nameEn,
+      nameUr: product.nameUr,
+      imageUrl: images[0],
+      variant: selectedVariant,
+      color: selectedColor,
+      quantity,
+      unitPrice: pricing.price,
+      pricingTier: pricing.tier,
+    });
+    if (buyNow) navigate('/checkout');
+  };
+
+  return (
+    <div className="bg-white dark:bg-[#0F1419]">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-14">
+        {/* Breadcrumb */}
+        <nav className="text-xs text-[#64748B] flex items-center gap-2">
+          <Link to="/shop" className="hover:text-[#1E242B] dark:hover:text-white">Shop</Link>
+          <span>/</span>
+          <Link
+            to={product.categorySlug === 'fabrics' || product.categorySlug === 'watches' ? `/${product.categorySlug}` : `/categories/${product.categorySlug}`}
+            className="capitalize hover:text-[#1E242B] dark:hover:text-white"
+          >
+            {product.categorySlug}
+          </Link>
+          <span>/</span>
+          <span className="text-[#1E242B] dark:text-white font-medium truncate">{title}</span>
+        </nav>
+
+        {/* Main PDP Grid matching Screenshot 3 */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+          {/* Left: 2x2 Gallery Grid (Screenshot 3) */}
+          <div className="lg:col-span-7 space-y-4">
+            {show360 && frames360.length > 1 ? (
+              <div className="rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-4 space-y-3">
+                <div className="aspect-[4/5] overflow-hidden rounded-lg">
+                  <SafeImage src={frames360[frame360Index]} alt={`${title} 360`} className="w-full h-full object-cover" />
+                </div>
+                <div className="flex items-center gap-3">
+                  <Rotate3d className="w-4 h-4 text-[#C25943]" />
+                  <input
+                    type="range"
+                    min={0}
+                    max={frames360.length - 1}
+                    value={frame360Index}
+                    onChange={(e) => setFrame360Index(Number(e.target.value))}
+                    className="flex-1 accent-[#C25943]"
+                  />
+                  <button type="button" onClick={() => setShow360(false)} className="text-xs underline">
+                    Gallery
+                  </button>
+                </div>
+              </div>
+            ) : images.length >= 2 ? (
+              <div className="grid grid-cols-2 gap-3.5">
+                {images.slice(0, 4).map((img, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => setLightboxImage(img)}
+                    className="group relative aspect-[3/4] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
+                  >
+                    <SafeImage
+                      src={img}
+                      alt={`${title} view ${i + 1}`}
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => images[0] && setLightboxImage(images[0])}
+                className="w-full aspect-[4/5] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
+              >
+                <SafeImage src={images[0]} alt={title} className="w-full h-full object-cover" />
+              </button>
+            )}
+
+            {(frames360.length > 1 || product.videoUrl) && (
+              <div className="flex flex-wrap gap-2">
+                {frames360.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setShow360(!show360)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
+                  >
+                    <Rotate3d className="w-4 h-4" />
+                    <span>{show360 ? 'View Photo Grid' : '360° Interactive View'}</span>
+                  </button>
+                )}
+                {product.videoUrl && (
+                  <a
+                    href={product.videoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
+                  >
+                    <Play className="w-4 h-4" />
+                    <span>Watch Product Video</span>
+                  </a>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Right: Clean Purchase Module (Screenshot 3) */}
+          <div className="lg:col-span-5 lg:sticky lg:top-24 space-y-5">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-0.5 text-amber-400">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <Star
+                        key={i}
+                        className={`w-4 h-4 ${
+                          i < Math.round(avgRating || 5)
+                            ? 'fill-current text-amber-400'
+                            : 'text-slate-200 dark:text-slate-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className="text-xs text-[#64748B] font-mono-tabular">
+                    ({productReviews.length})
+                  </span>
+                </div>
+                <span className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
+              </div>
+
+              <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1E242B] dark:text-white leading-tight">
+                {title}
+              </h1>
+
+              <div className="flex items-baseline gap-3">
+                <span className="font-mono-tabular text-xl font-medium text-[#1E242B] dark:text-white">
+                  {t('pkr')} {pricing.price.toLocaleString()}
+                </span>
+                {pricing.originalPrice && pricing.originalPrice > pricing.price && (
+                  <span className="font-mono-tabular text-sm line-through text-[#94A3B8]">
+                    {t('pkr')} {pricing.originalPrice.toLocaleString()}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="border-t border-[#E5E7EB] dark:border-[#26313E]" />
+
+            {/* Size / Variant Selector (Screenshot 3) */}
+            {product.variants && product.variants.length > 0 && (
+              <div className="space-y-2">
+                <p className="font-display text-sm font-semibold text-[#1E242B] dark:text-white">
+                  {isWatch ? 'Size / Edition' : 'Size'}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {product.variants.map((v) => {
+                    const active = selectedVariant === v;
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setSelectedVariant(v)}
+                        className={`min-w-[48px] px-4 py-2.5 text-xs font-medium rounded-md border transition-colors ${
+                          active
+                            ? 'bg-[#1E242B] text-white border-[#1E242B] dark:bg-white dark:text-[#0F1419]'
+                            : 'bg-white dark:bg-[#161D24] text-[#1E242B] dark:text-slate-200 border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]'
+                        }`}
+                      >
+                        {v}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Color Swatches (Screenshot 3) */}
+            {product.colors && product.colors.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2.5 text-sm">
+                  <span className="font-display font-semibold text-[#1E242B] dark:text-white">Color</span>
+                  <span className="text-[#475569] dark:text-[#94A3B8] text-xs">{selectedColor || product.colors[0]}</span>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  {product.colors.map((c) => {
+                    const active = selectedColor === c;
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setSelectedColor(c)}
+                        title={c}
+                        className={`w-9 h-9 rounded-full p-0.5 transition-all ${
+                          active
+                            ? 'ring-2 ring-[#1E242B] dark:ring-white ring-offset-2 dark:ring-offset-[#0F1419]'
+                            : 'ring-1 ring-[#E5E7EB] dark:ring-[#26313E]'
+                        }`}
+                      >
+                        <span
+                          className="block w-full h-full rounded-full"
+                          style={{ backgroundColor: resolveSwatchColor(c) }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Stock Indicator Bar (Screenshot 3) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-display font-semibold text-sm text-[#1E242B] dark:text-white">Stock</span>
+                  <span className="text-[#475569] dark:text-[#94A3B8]">
+                    {product.isPreOrder
+                      ? `Pre-Order (${product.expectedAvailability || 'Upcoming'})`
+                      : isOutOfStock
+                      ? 'Out of Stock'
+                      : isLowStock
+                      ? `Limited quantities left (${product.stockQuantity})`
+                      : `In Stock (${product.stockQuantity} available)`}
+                  </span>
+                </div>
+                <div className="inline-flex items-center border border-[#E5E7EB] dark:border-[#26313E] rounded-md">
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    className="p-1.5 hover:bg-[#F8F9FB] dark:hover:bg-[#161D24]"
+                    aria-label="Decrease quantity"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <span className="px-2.5 text-xs font-mono-tabular">{quantity}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => q + 1)}
+                    className="p-1.5 hover:bg-[#F8F9FB] dark:hover:bg-[#161D24]"
+                    aria-label="Increase quantity"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#F1F5F9] dark:bg-[#1A222B] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    isOutOfStock ? 'bg-red-500' : isLowStock ? 'bg-[#C25943]' : 'bg-emerald-600'
+                  }`}
+                  style={{ width: `${stockPct}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Dual Full-Width Pill CTAs (Screenshot 3) */}
+            <div className="space-y-3 pt-1">
+              <button
+                type="button"
+                disabled={isOutOfStock}
+                onClick={() => handleAddAndMaybeBuy(false)}
+                className="w-full py-3.5 text-xs font-semibold uppercase tracking-widest rounded-full border border-[#1E242B] dark:border-white text-[#1E242B] dark:text-white hover:bg-[#1E242B] hover:text-white dark:hover:bg-white dark:hover:text-[#0F1419] disabled:opacity-45 transition-colors"
+              >
+                {isOutOfStock ? t('outOfStock') : 'ADD TO CART'}
+              </button>
+
+              <button
+                type="button"
+                disabled={isOutOfStock}
+                onClick={() => handleAddAndMaybeBuy(true)}
+                className="w-full py-3.5 text-xs font-semibold uppercase tracking-widest rounded-full bg-[#C25943] text-white hover:bg-[#AA4A36] disabled:opacity-45 transition-colors"
+              >
+                BUY IT NOW
+              </button>
+            </div>
+
+            {isOutOfStock && (
+              <button
+                type="button"
+                disabled={alertSaving}
+                onClick={handleBackInStockAlert}
+                className="w-full py-2.5 text-xs font-semibold rounded-full border border-[#F06A28] text-[#F06A28] inline-flex items-center justify-center gap-2"
+              >
+                <Bell className="w-4 h-4" />
+                <span>{alertSaving ? 'Activating Alert...' : 'Notify Me When Back in Stock'}</span>
+              </button>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-[#64748B]">
+              <button
+                type="button"
+                onClick={() => toggleWishlist(product.id)}
+                className="inline-flex items-center gap-1.5 hover:text-[#1E242B] dark:hover:text-white"
+              >
+                <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current text-[#F06A28]' : ''}`} />
+                <span>{isWishlisted ? 'Saved in Wishlist' : 'Add to Wishlist'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(window.location.href);
+                  showToast('Product link copied!', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 hover:text-[#1E242B] dark:hover:text-white"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Share</span>
+              </button>
+
+              <a
+                href={`https://wa.me/923065257564?text=${encodeURIComponent(`Assalam-o-Alaikum, I want details about ${product.nameEn} (${product.code})`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-[#F06A28] font-medium hover:underline"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp 03065257564</span>
+              </a>
+            </div>
+
+            {description && (
+              <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] space-y-1.5">
+                <p className="text-xs font-semibold text-[#1E242B] dark:text-white">Description</p>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">{description}</p>
+              </div>
+            )}
+
+            {/* Structured Product Specs */}
+            <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
+              {isWatch ? (
+                <>
+                  {product.watchBrand && <div><span className="text-[#64748B]">Brand:</span> <strong>{product.watchBrand}</strong></div>}
+                  {product.watchGender && <div><span className="text-[#64748B]">Gender:</span> <strong>{product.watchGender}</strong></div>}
+                  {product.movementType && <div><span className="text-[#64748B]">Movement:</span> <strong>{product.movementType}</strong></div>}
+                  {product.strapMaterial && <div><span className="text-[#64748B]">Strap:</span> <strong>{product.strapMaterial}</strong></div>}
+                  {product.dialColor && <div><span className="text-[#64748B]">Dial:</span> <strong>{product.dialColor}</strong></div>}
+                  {product.waterResistance && <div><span className="text-[#64748B]">Water Resistance:</span> <strong>{product.waterResistance}</strong></div>}
+                  {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">Warranty:</span> <strong>{product.warranty}</strong></div>}
+                </>
+              ) : (
+                <>
+                  {product.fabric && <div><span className="text-[#64748B]">Fabric:</span> <strong>{product.fabric}</strong></div>}
+                  {product.pieceType && <div><span className="text-[#64748B]">Type:</span> <strong>{product.pieceType}</strong></div>}
+                  {product.season && <div><span className="text-[#64748B]">Season:</span> <strong>{product.season}</strong></div>}
+                  {product.embroidery && <div><span className="text-[#64748B]">Work:</span> <strong>{product.embroidery}</strong></div>}
+                  {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">Shirt:</span> {product.shirtDetails}</div>}
+                  {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">Trouser:</span> {product.trouserDetails}</div>}
+                  {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">Dupatta:</span> {product.dupattaDetails}</div>}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Verified Reviews */}
+        <section className="pt-8 border-t border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-7 space-y-4">
+            <h2 className="font-display text-2xl font-semibold">
+              Verified Customer Reviews ({productReviews.length})
+            </h2>
+            {productReviews.length === 0 ? (
+              <p className="text-xs text-[#64748B]">
+                No verified reviews yet for this product.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {productReviews.map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-xs">{rev.authorName}</span>
+                      <span className="text-xs font-mono-tabular text-amber-500">{'★'.repeat(rev.rating)}</span>
+                    </div>
+                    <p className="text-xs text-[#475569] dark:text-[#94A3B8]">{rev.comment}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-5 p-6 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4 h-fit">
+            <h3 className="font-display text-xl font-semibold">Write a Review</h3>
+            {!user ? (
+              <p className="text-xs text-[#64748B]">
+                Please <Link to="/login" className="text-[#F06A28] underline">sign in</Link> with a verified purchase to leave a review.
+              </p>
+            ) : !canReviewOrderId ? (
+              <p className="text-xs text-[#64748B]">
+                Only customers who have ordered this NikZorah product can submit a verified review.
+              </p>
+            ) : (
+              <form onSubmit={handleReviewSubmit} className="space-y-3">
+                <select
+                  value={reviewRating}
+                  onChange={(e) => setReviewRating(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                >
+                  {[5, 4, 3, 2, 1].map((n) => (
+                    <option key={n} value={n}>{n} Stars</option>
+                  ))}
+                </select>
+                <textarea
+                  required
+                  rows={3}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Share your authentic review..."
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#1E242B] text-white"
+                >
+                  Submit Review
+                </button>
+              </form>
+            )}
+          </div>
+        </section>
+
+        {similarProducts.length > 0 && (
+          <section className="space-y-5 pt-6 border-t border-[#E5E7EB] dark:border-[#26313E]">
+            <h2 className="font-display text-2xl font-semibold">Similar Products</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {similarProducts.map((p) => (
+                <ProductCard key={p.id} product={p} />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {recentProducts.length > 0 && (
+          <section className="space-y-5 pt-6 border-t border-[#E5E7EB] dark:border-[#26313E]">
+            <h2 className="font-display text-2xl font-semibold">Recently Viewed</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {recentProducts.map((p) => (
+                <ProductCard key={p.id} product={p} />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImage(null)}
+            className="absolute top-5 end-5 p-2 rounded-full bg-white text-black"
+            aria-label="Close Fullscreen"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img src={lightboxImage} alt={title} className="max-h-[90vh] max-w-[90vw] object-contain rounded-lg" />
+        </div>
+      )}
+    </div>
+  );
+};

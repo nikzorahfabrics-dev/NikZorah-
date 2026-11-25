@@ -1,0 +1,518 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Public/account-tier metadata for a NikZorah user without raw PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "accountType": { "type": "string", "enum": ["customer", "wholesale", "reseller", "staff", "admin"] },
+        "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "vipTier": { "type": "string", "enum": ["Standard", "Silver", "Gold", "Platinum", "VIP"] },
+        "loyaltyPoints": { "type": "number" },
+        "referralCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "referredBy": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "accountType", "approvalStatus", "vipTier", "loyaltyPoints", "referralCode", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile for customer email, phone, addresses, and communication preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "addresses": { "type": "array" },
+        "language": { "type": "string", "enum": ["en", "ur"] },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "marketingConsent": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "updatedAt"]
+    },
+    "StaffRole": {
+      "title": "StaffRole",
+      "description": "RBAC staff role assignment enforced by Firestore security rules.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "product_manager", "order_manager", "inventory_manager", "customer_support", "marketing_manager", "accountant"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "active", "updatedAt"]
+    },
+    "AccountApplication": {
+      "title": "AccountApplication",
+      "description": "Wholesale or Reseller onboarding application requiring admin review.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "applicationType": { "type": "string", "enum": ["wholesale", "reseller"] },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "businessName": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 300 },
+        "businessType": { "type": "string", "maxLength": 120 },
+        "socialInfo": { "type": "string", "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "applicationType", "fullName", "phone", "email", "city", "status", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Dynamic NikZorah product category with subcategories, visibility toggles, and filter profile.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "nameUr": { "type": "string", "maxLength": 120 },
+        "descriptionEn": { "type": "string", "maxLength": 500 },
+        "descriptionUr": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 512 },
+        "bannerUrl": { "type": "string", "maxLength": 512 },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "visibleOnHome": { "type": "boolean" },
+        "showWhenEmpty": { "type": "boolean" },
+        "launchAt": { "type": "string", "maxLength": 40 },
+        "seoTitle": { "type": "string", "maxLength": 140 },
+        "seoDescription": { "type": "string", "maxLength": 320 },
+        "filterProfile": { "type": "string", "enum": ["fabrics", "watches", "general"] },
+        "subcategories": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "nameEn", "active", "sortOrder", "updatedAt"]
+    },
+    "Collection": {
+      "title": "Collection",
+      "description": "Seasonal or curated NikZorah collection.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "nameUr": { "type": "string", "maxLength": 120 },
+        "descriptionEn": { "type": "string", "maxLength": 600 },
+        "descriptionUr": { "type": "string", "maxLength": 600 },
+        "bannerUrl": { "type": "string", "maxLength": 512 },
+        "season": { "type": "string", "maxLength": 60 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "nameEn", "active", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Public NikZorah Fabrics & Watches catalog record (retail pricing only; trade pricing isolated).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "nameUr": { "type": "string", "maxLength": 160 },
+        "descriptionEn": { "type": "string", "maxLength": 3000 },
+        "descriptionUr": { "type": "string", "maxLength": 3000 },
+        "categorySlug": { "type": "string", "maxLength": 80 },
+        "subcategorySlug": { "type": "string", "maxLength": 80 },
+        "collectionSlug": { "type": "string", "maxLength": 80 },
+        "fabric": { "type": "string", "maxLength": 80 },
+        "pieceType": { "type": "string", "maxLength": 60 },
+        "season": { "type": "string", "maxLength": 60 },
+        "printType": { "type": "string", "maxLength": 80 },
+        "embroidery": { "type": "string", "maxLength": 120 },
+        "printDetails": { "type": "string", "maxLength": 200 },
+        "shirtDetails": { "type": "string", "maxLength": 400 },
+        "trouserDetails": { "type": "string", "maxLength": 400 },
+        "dupattaDetails": { "type": "string", "maxLength": 400 },
+        "length": { "type": "string", "maxLength": 100 },
+        "components": { "type": "string", "maxLength": 240 },
+        "careInstructions": { "type": "string", "maxLength": 500 },
+        "watchBrand": { "type": "string", "maxLength": 80 },
+        "watchModel": { "type": "string", "maxLength": 100 },
+        "watchGender": { "type": "string", "maxLength": 40 },
+        "watchType": { "type": "string", "maxLength": 60 },
+        "movementType": { "type": "string", "maxLength": 60 },
+        "displayType": { "type": "string", "maxLength": 60 },
+        "strapMaterial": { "type": "string", "maxLength": 80 },
+        "dialColor": { "type": "string", "maxLength": 60 },
+        "caseMaterial": { "type": "string", "maxLength": 80 },
+        "waterResistance": { "type": "string", "maxLength": 60 },
+        "warranty": { "type": "string", "maxLength": 120 },
+        "retailPrice": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "flashSaleStart": { "type": "string", "maxLength": 40 },
+        "flashSaleEnd": { "type": "string", "maxLength": 40 },
+        "stockQuantity": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "isPreOrder": { "type": "boolean" },
+        "expectedAvailability": { "type": "string", "maxLength": 100 },
+        "images": { "type": "array" },
+        "videoUrl": { "type": "string", "maxLength": 512 },
+        "view360Frames": { "type": "array" },
+        "colors": { "type": "array" },
+        "variants": { "type": "array" },
+        "salesCount": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "featured": { "type": "boolean" },
+        "isNewArrival": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "seoTitle": { "type": "string", "maxLength": 120 },
+        "seoDescription": { "type": "string", "maxLength": 320 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "nameEn", "categorySlug", "retailPrice", "stockQuantity", "published", "createdAt", "updatedAt"]
+    },
+    "TierPricing": {
+      "title": "TierPricing",
+      "description": "Protected wholesale or reseller pricing for a product.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tier": { "type": "string", "enum": ["wholesale", "reseller"] },
+        "price": { "type": "number" },
+        "suggestedSellingPrice": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "tier", "price", "updatedAt"]
+    },
+    "Cart": {
+      "title": "Cart",
+      "description": "User shopping cart.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "items": { "type": "array" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "items", "updatedAt"]
+    },
+    "Wishlist": {
+      "title": "Wishlist",
+      "description": "User synchronized wishlist.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "productIds", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer, wholesale, or reseller order with tracking and payment verification status.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderType": { "type": "string", "enum": ["retail", "wholesale", "reseller"] },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 200 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "deliveryInstructions": { "type": "string", "maxLength": 400 },
+        "courier": { "type": "string", "maxLength": 60 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "loyaltyRedeemed": { "type": "number" },
+        "deliveryCharges": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["COD", "JazzCash", "Easypaisa", "BankTransfer", "Card", "Raast"] },
+        "paymentStatus": { "type": "string", "enum": ["Unpaid", "PendingVerification", "Paid", "Failed", "Refunded"] },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "bankProofUrl": { "type": "string", "maxLength": 512 },
+        "orderStatus": { "type": "string", "enum": ["Pending", "Confirmed", "Processing", "Packed", "Dispatched", "Shipped", "Out for Delivery", "Delivered", "Cancelled", "Returned", "Refunded"] },
+        "tcsConsignmentNumber": { "type": "string", "maxLength": 80 },
+        "trackingHistory": { "type": "array" },
+        "cancellationRequested": { "type": "boolean" },
+        "cancellationReason": { "type": "string", "maxLength": 400 },
+        "returnRequested": { "type": "boolean" },
+        "returnReason": { "type": "string", "maxLength": 400 },
+        "resellerReferralCode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "userId", "orderType", "customerName", "phone", "city", "address", "items", "subtotal", "deliveryCharges", "total", "paymentMethod", "paymentStatus", "orderStatus", "createdAt", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "discountType": { "type": "string", "enum": ["percentage", "fixed"] },
+        "value": { "type": "number" },
+        "minOrderAmount": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountType", "value", "active", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Verified purchaser product review.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 3, "maxLength": 1500 },
+        "photos": { "type": "array" },
+        "approved": { "type": "boolean" },
+        "reported": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "orderId", "userId", "authorName", "rating", "comment", "approved", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support or live handover ticket.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "closed"] },
+        "assignedTo": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "TicketMessage": {
+      "title": "TicketMessage",
+      "description": "Message inside a support ticket.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["customer", "staff", "ai"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "attachmentUrl": { "type": "string", "maxLength": 512 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderRole", "text", "createdAt"]
+    },
+    "KnowledgeBaseArticle": {
+      "title": "KnowledgeBaseArticle",
+      "description": "Admin-approved verified facts for the NikZorah AI assistant.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "topic": { "type": "string", "maxLength": 80 },
+        "contentEn": { "type": "string", "minLength": 5, "maxLength": 3000 },
+        "contentUr": { "type": "string", "maxLength": 3000 },
+        "published": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "contentEn", "published", "updatedAt"]
+    },
+    "Banner": {
+      "title": "Banner",
+      "description": "Promotional campaign banner managed by admin.",
+      "type": "object",
+      "properties": {
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "titleUr": { "type": "string", "maxLength": 160 },
+        "subtitleEn": { "type": "string", "maxLength": 300 },
+        "subtitleUr": { "type": "string", "maxLength": 300 },
+        "imageUrl": { "type": "string", "maxLength": 512 },
+        "linkUrl": { "type": "string", "maxLength": 240 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleEn", "active", "updatedAt"]
+    },
+    "NewsletterSubscriber": {
+      "title": "NewsletterSubscriber",
+      "description": "Consent-based newsletter subscriber.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "consent": { "type": "boolean" },
+        "language": { "type": "string", "enum": ["en", "ur"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "consent", "createdAt"]
+    },
+    "BackInStockAlert": {
+      "title": "BackInStockAlert",
+      "description": "Customer subscription for restock notifications.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "notified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "productId", "notified", "createdAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Business operating or inventory expense record.",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["Product Purchase", "Packaging", "Courier", "Payment Gateway Fees", "Advertising", "Marketing", "Staff Expenses", "Operating Expenses", "Other Expenses"] },
+        "description": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 32 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "description", "amount", "date", "recordedBy", "createdAt"]
+    },
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Admin-managed public storefront copy, announcement bar, policies, FAQ, and SEO.",
+      "type": "object",
+      "properties": {
+        "announcementEn": { "type": "string", "maxLength": 240 },
+        "announcementUr": { "type": "string", "maxLength": 240 },
+        "heroHeadlineEn": { "type": "string", "maxLength": 200 },
+        "heroHeadlineUr": { "type": "string", "maxLength": 200 },
+        "heroDescriptionEn": { "type": "string", "maxLength": 600 },
+        "heroDescriptionUr": { "type": "string", "maxLength": 600 },
+        "logoUrl": { "type": "string", "maxLength": 512 },
+        "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "aboutUsEn": { "type": "string", "maxLength": 4000 },
+        "aboutUsUr": { "type": "string", "maxLength": 4000 },
+        "shippingFeePkr": { "type": "number" },
+        "freeShippingThresholdPkr": { "type": "number" },
+        "loyaltyEarnRate": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["whatsappNumber", "shippingFeePkr", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin/security audit trail.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "targetPath": { "type": "string", "maxLength": 240 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User account tier and loyalty metadata."
+    },
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated user PII and preferences."
+    },
+    "/staffRoles/{uid}": {
+      "schema": { "$ref": "#/entities/StaffRole" },
+      "description": "Staff RBAC roles."
+    },
+    "/accountApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/AccountApplication" },
+      "description": "Wholesale and reseller verification applications."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Dynamic product categories."
+    },
+    "/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/Collection" },
+      "description": "Seasonal collections."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public retail product catalog."
+    },
+    "/products/{productId}/tierPricing/{tierId}": {
+      "schema": { "$ref": "#/entities/TierPricing" },
+      "description": "Wholesale and reseller restricted pricing."
+    },
+    "/carts/{userId}": {
+      "schema": { "$ref": "#/entities/Cart" },
+      "description": "User shopping carts."
+    },
+    "/wishlists/{userId}": {
+      "schema": { "$ref": "#/entities/Wishlist" },
+      "description": "User wishlists."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer, wholesale, and reseller orders."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Discount coupons."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Verified purchaser reviews."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support tickets."
+    },
+    "/supportTickets/{ticketId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/TicketMessage" },
+      "description": "Support ticket messages."
+    },
+    "/aiKnowledgeBase/{docId}": {
+      "schema": { "$ref": "#/entities/KnowledgeBaseArticle" },
+      "description": "Admin-approved AI knowledge base."
+    },
+    "/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/Banner" },
+      "description": "Marketing banners."
+    },
+    "/newsletterSubscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/NewsletterSubscriber" },
+      "description": "Newsletter consent subscriptions."
+    },
+    "/backInStockAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/BackInStockAlert" },
+      "description": "Restock notification alerts."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Business accounting expense records."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Storefront public configuration."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin audit log."
+    }
+  }
+}

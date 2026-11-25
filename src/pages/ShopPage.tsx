@@ -1,0 +1,495 @@
+import React, { useMemo, useState } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { SlidersHorizontal, LayoutGrid, List, Search, Plus } from 'lucide-react';
+import { useApp } from '../contexts/AppContext';
+import { productMatchesCategory } from '../contexts/AppContext';
+import { ProductCard } from '../components/ProductCard';
+import { QuickViewModal } from '../components/QuickViewModal';
+import type { ProductDoc } from '../types/nikzorah';
+
+type ShopMode = 'all' | 'collections' | 'new-arrivals' | 'best-sellers' | 'sale' | 'search';
+
+export const ShopPage: React.FC<{
+  mode?: ShopMode;
+  forcedCategory?: string;
+}> = ({ mode = 'all', forcedCategory }) => {
+  const { slug } = useParams();
+  const { search } = useLocation();
+  const urlParams = new URLSearchParams(search);
+  const urlQuery = urlParams.get('q') || '';
+
+  const {
+    products,
+    catalogLoading,
+    activeCategories,
+    language,
+    isAnyStaff,
+    t,
+  } = useApp();
+
+  const initialCat = forcedCategory || slug || 'all';
+  const [selectedCategory, setSelectedCategory] = useState(initialCat);
+  const [selectedSubcategory, setSelectedSubcategory] = useState('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in' | 'low' | 'out'>('all');
+  const [selectedBrandOrFabric, setSelectedBrandOrFabric] = useState<string>('all');
+  const [brandSearch, setBrandSearch] = useState('');
+  const [minPrice, setMinPrice] = useState<string>('');
+  const [maxPrice, setMaxPrice] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'newest' | 'price-asc' | 'price-desc' | 'best-selling'>('newest');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [quickViewProduct, setQuickViewProduct] = useState<ProductDoc | null>(null);
+  const [searchInput, setSearchInput] = useState(urlQuery);
+
+  React.useEffect(() => {
+    setSelectedCategory(forcedCategory || slug || 'all');
+    setSelectedSubcategory('all');
+  }, [forcedCategory, slug]);
+
+  React.useEffect(() => {
+    setSearchInput(urlQuery);
+  }, [urlQuery]);
+
+  const activeCategoryObj = activeCategories.find((c) => c.slug === selectedCategory);
+  const subcategoryOptions = (activeCategoryObj?.subcategories || []).filter((s) => s.active);
+
+  const brandFabricOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of products) {
+      const label = (p.watchBrand || p.fabric || '').trim();
+      if (label) counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries()).filter(([name]) =>
+      name.toLowerCase().includes(brandSearch.trim().toLowerCase())
+    );
+  }, [products, brandSearch]);
+
+  const availabilityCounts = useMemo(() => {
+    return {
+      in: products.filter((p) => p.stockQuantity > (p.lowStockThreshold || 5) || p.isPreOrder).length,
+      low: products.filter((p) => p.stockQuantity > 0 && p.stockQuantity <= (p.lowStockThreshold || 5)).length,
+      out: products.filter((p) => p.stockQuantity <= 0 && !p.isPreOrder).length,
+    };
+  }, [products]);
+
+  const maxCatalogPrice = useMemo(() => {
+    const prices = products.map((p) => p.salePrice || p.retailPrice);
+    return Math.max(50000, ...prices);
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    let list = [...products];
+
+    if (mode === 'new-arrivals') {
+      list = list.filter((p) => p.isNewArrival || p.featured);
+    } else if (mode === 'best-sellers') {
+      list = list.filter((p) => (p.salesCount || 0) > 0).sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
+    } else if (mode === 'sale') {
+      list = list.filter((p) => typeof p.salePrice === 'number' && p.salePrice > 0 && p.salePrice < p.retailPrice);
+    }
+
+    if (selectedCategory !== 'all') {
+      list = list.filter((p) => productMatchesCategory(p, selectedCategory));
+    }
+
+    if (selectedSubcategory !== 'all') {
+      list = list.filter((p) => p.subcategorySlug === selectedSubcategory || p.categorySlug === selectedSubcategory);
+    }
+
+    if (availabilityFilter === 'in') {
+      list = list.filter((p) => p.stockQuantity > (p.lowStockThreshold || 5) || p.isPreOrder);
+    } else if (availabilityFilter === 'low') {
+      list = list.filter((p) => p.stockQuantity > 0 && p.stockQuantity <= (p.lowStockThreshold || 5));
+    } else if (availabilityFilter === 'out') {
+      list = list.filter((p) => p.stockQuantity <= 0 && !p.isPreOrder);
+    }
+
+    if (selectedBrandOrFabric !== 'all') {
+      list = list.filter(
+        (p) => (p.watchBrand || p.fabric || '').trim().toLowerCase() === selectedBrandOrFabric.toLowerCase()
+      );
+    }
+
+    const minVal = minPrice ? Number(minPrice) : 0;
+    const maxVal = maxPrice ? Number(maxPrice) : Infinity;
+    list = list.filter((p) => {
+      const price = p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice;
+      return price >= minVal && price <= maxVal;
+    });
+
+    const q = searchInput.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (p) =>
+          p.nameEn.toLowerCase().includes(q) ||
+          (p.nameUr && p.nameUr.toLowerCase().includes(q)) ||
+          p.code.toLowerCase().includes(q) ||
+          (p.fabric && p.fabric.toLowerCase().includes(q)) ||
+          (p.watchBrand && p.watchBrand.toLowerCase().includes(q)) ||
+          (p.colors && p.colors.some((c) => c.toLowerCase().includes(q)))
+      );
+    }
+
+    if (sortBy === 'price-asc') {
+      list.sort((a, b) => (a.salePrice || a.retailPrice) - (b.salePrice || b.retailPrice));
+    } else if (sortBy === 'price-desc') {
+      list.sort((a, b) => (b.salePrice || b.retailPrice) - (a.salePrice || a.retailPrice));
+    } else if (sortBy === 'best-selling') {
+      list.sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
+    }
+
+    return list;
+  }, [
+    products,
+    mode,
+    selectedCategory,
+    selectedSubcategory,
+    availabilityFilter,
+    selectedBrandOrFabric,
+    minPrice,
+    maxPrice,
+    searchInput,
+    sortBy,
+  ]);
+
+  const pageTitle =
+    mode === 'new-arrivals'
+      ? t('newArrivals')
+      : mode === 'best-sellers'
+      ? t('bestSellers')
+      : mode === 'sale'
+      ? t('flashSales')
+      : activeCategoryObj
+      ? language === 'ur' && activeCategoryObj.nameUr
+        ? activeCategoryObj.nameUr
+        : activeCategoryObj.nameEn
+      : 'Products';
+
+  return (
+    <div className="bg-[#F8F9FB] dark:bg-[#0F1419] min-h-[80vh]">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {/* Top Title Header Row (Screenshot 2) */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-baseline gap-4">
+            <h1 className="text-2xl sm:text-3xl font-semibold text-[#1E242B] dark:text-white tracking-tight">
+              {pageTitle}
+            </h1>
+            <select
+              value={selectedCategory}
+              onChange={(e) => {
+                setSelectedCategory(e.target.value);
+                setSelectedSubcategory('all');
+              }}
+              aria-label="Category quick filter"
+              className="text-xs font-medium text-[#475569] dark:text-[#94A3B8] bg-transparent border border-[#E5E7EB] dark:border-[#26313E] rounded-lg px-2.5 py-1.5"
+            >
+              <option value="all">All products ({products.length})</option>
+              {activeCategories.map((c) => (
+                <option key={c.slug} value={c.slug}>
+                  {language === 'ur' && c.nameUr ? c.nameUr : c.nameEn}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute start-3 top-2.5 text-[#64748B]" />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search products or code..."
+                className="ps-8 pe-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] w-48 sm:w-64"
+              />
+            </div>
+
+            {isAnyStaff && (
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#1E242B] text-white hover:bg-[#F06A28] transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add product</span>
+              </Link>
+            )}
+          </div>
+        </div>
+
+        {/* Main 2-Column Sidebar + Product Grid (Screenshot 2) */}
+        <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
+          {/* Left Filter Sidebar */}
+          <aside className="space-y-4">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]">
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filter</span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-5 text-xs">
+              {/* Category List */}
+              <div className="space-y-2">
+                <p className="font-semibold text-[#1E242B] dark:text-white">Category</p>
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory('all');
+                      setSelectedSubcategory('all');
+                    }}
+                    className={`w-full flex items-center justify-between py-1 text-start ${
+                      selectedCategory === 'all' ? 'font-semibold text-[#F06A28]' : 'text-[#475569] dark:text-[#94A3B8]'
+                    }`}
+                  >
+                    <span>All</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                      {products.length}
+                    </span>
+                  </button>
+                  {activeCategories.map((cat) => {
+                    const count = products.filter((p) => productMatchesCategory(p, cat.slug)).length;
+                    return (
+                      <button
+                        key={cat.slug}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCategory(cat.slug);
+                          setSelectedSubcategory('all');
+                        }}
+                        className={`w-full flex items-center justify-between py-1 text-start ${
+                          selectedCategory === cat.slug
+                            ? 'font-semibold text-[#F06A28]'
+                            : 'text-[#475569] dark:text-[#94A3B8]'
+                        }`}
+                      >
+                        <span>{language === 'ur' && cat.nameUr ? cat.nameUr : cat.nameEn}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Subcategories if category selected */}
+              {subcategoryOptions.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
+                  <p className="font-semibold text-[#1E242B] dark:text-white">Subcategory</p>
+                  <select
+                    value={selectedSubcategory}
+                    onChange={(e) => setSelectedSubcategory(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                  >
+                    <option value="all">All Subcategories</option>
+                    {subcategoryOptions.map((s) => (
+                      <option key={s.slug} value={s.slug}>
+                        {language === 'ur' && s.nameUr ? s.nameUr : s.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Availability */}
+              <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
+                <p className="font-semibold text-[#1E242B] dark:text-white">Availability</p>
+                {(
+                  [
+                    { id: 'in', label: 'In stock', count: availabilityCounts.in },
+                    { id: 'low', label: 'Low stock', count: availabilityCounts.low },
+                    { id: 'out', label: 'Out of stock', count: availabilityCounts.out },
+                  ] as const
+                ).map((item) => (
+                  <label key={item.id} className="flex items-center justify-between cursor-pointer text-[#475569] dark:text-[#94A3B8]">
+                    <span className="inline-flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={availabilityFilter === item.id}
+                        onChange={() =>
+                          setAvailabilityFilter((prev) => (prev === item.id ? 'all' : item.id))
+                        }
+                      />
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                      {item.count}
+                    </span>
+                  </label>
+                ))}
+              </div>
+
+              {/* Price Range */}
+              <div className="space-y-2.5 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
+                <p className="font-semibold text-[#1E242B] dark:text-white">Price (PKR)</p>
+                <input
+                  type="range"
+                  min={0}
+                  max={maxCatalogPrice}
+                  step={500}
+                  value={maxPrice ? Number(maxPrice) : maxCatalogPrice}
+                  onChange={(e) => setMaxPrice(e.target.value)}
+                  className="w-full accent-[#1E242B] dark:accent-[#F06A28]"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    value={minPrice}
+                    onChange={(e) => setMinPrice(e.target.value)}
+                    placeholder="PKR 0"
+                    className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={maxPrice}
+                    onChange={(e) => setMaxPrice(e.target.value)}
+                    placeholder={`PKR ${maxCatalogPrice}`}
+                    className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              {/* Fabric / Brand Filter */}
+              {brandFabricOptions.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
+                  <p className="font-semibold text-[#1E242B] dark:text-white">Fabric / Brand</p>
+                  <input
+                    type="text"
+                    value={brandSearch}
+                    onChange={(e) => setBrandSearch(e.target.value)}
+                    placeholder="Search fabric or brand"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
+                  />
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {brandFabricOptions.map(([name, count]) => (
+                      <label key={name} className="flex items-center justify-between cursor-pointer text-[#475569] dark:text-[#94A3B8]">
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <input
+                            type="checkbox"
+                            checked={selectedBrandOrFabric === name}
+                            onChange={() =>
+                              setSelectedBrandOrFabric((prev) => (prev === name ? 'all' : name))
+                            }
+                          />
+                          <span className="truncate">{name}</span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                          {count}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(selectedCategory !== 'all' ||
+                availabilityFilter !== 'all' ||
+                selectedBrandOrFabric !== 'all' ||
+                minPrice ||
+                maxPrice ||
+                searchInput) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('all');
+                    setSelectedSubcategory('all');
+                    setAvailabilityFilter('all');
+                    setSelectedBrandOrFabric('all');
+                    setMinPrice('');
+                    setMaxPrice('');
+                    setSearchInput('');
+                  }}
+                  className="w-full py-1.5 text-[11px] font-semibold text-[#F06A28] hover:underline"
+                >
+                  Clear All Filters
+                </button>
+              )}
+            </div>
+          </aside>
+
+          {/* Right Product Grid Area */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Showing {filteredProducts.length > 0 ? `1–${filteredProducts.length}` : 0} of {products.length} products
+              </p>
+
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grid')}
+                    aria-label="Grid View"
+                    className={`p-1.5 rounded-md ${viewMode === 'grid' ? 'bg-[#F4F2EE] dark:bg-[#1A222B] text-[#1E242B] dark:text-white' : 'text-[#64748B]'}`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('list')}
+                    aria-label="List View"
+                    className={`p-1.5 rounded-md ${viewMode === 'list' ? 'bg-[#F4F2EE] dark:bg-[#1A222B] text-[#1E242B] dark:text-white' : 'text-[#64748B]'}`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as any)}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24]"
+                >
+                  <option value="newest">Sort by: Newest</option>
+                  <option value="price-asc">Price: Low to High</option>
+                  <option value="price-desc">Price: High to Low</option>
+                  <option value="best-selling">Best Selling</option>
+                </select>
+              </div>
+            </div>
+
+            {catalogLoading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-72 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] animate-pulse" />
+                ))}
+              </div>
+            ) : filteredProducts.length === 0 ? (
+              <div className="p-12 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-center space-y-3">
+                <h2 className="font-display text-2xl font-semibold">
+                  {products.length === 0 ? t('emptyCatalogTitle') : 'No Matching Products'}
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] max-w-md mx-auto">
+                  {products.length === 0
+                    ? t('emptyCatalogDesc')
+                    : 'Try adjusting your category, availability, or price filters.'}
+                </p>
+                {products.length === 0 && isAnyStaff && (
+                  <Link
+                    to="/admin"
+                    className="inline-block px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#1E242B] text-white"
+                  >
+                    {t('openAdminCatalog')}
+                  </Link>
+                )}
+              </div>
+            ) : viewMode === 'list' ? (
+              <div className="space-y-3">
+                {filteredProducts.map((p) => (
+                  <ProductCard key={p.id} product={p} layout="list" onQuickView={setQuickViewProduct} />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {filteredProducts.map((p) => (
+                  <ProductCard key={p.id} product={p} layout="grid" onQuickView={setQuickViewProduct} />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <QuickViewModal product={quickViewProduct} onClose={() => setQuickViewProduct(null)} />
+    </div>
+  );
+};

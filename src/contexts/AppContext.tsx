@@ -1,0 +1,756 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  handleFirestoreError,
+  OFFICIAL_WHATSAPP,
+  OperationType,
+} from '../lib/firebase';
+import { DEFAULT_CATEGORIES, LEGACY_FABRIC_SLUGS, TRANSLATIONS } from '../i18n/translations';
+import type {
+  BannerDoc,
+  CartItem,
+  CategoryDoc,
+  CollectionDoc,
+  KnowledgeBaseDoc,
+  Language,
+  ProductDoc,
+  PublicSettingsDoc,
+  ReviewDoc,
+  StaffRoleDoc,
+  StaffRoleType,
+  ThemeMode,
+  TierPricingDoc,
+  UserAccount,
+  UserPrivateProfile,
+} from '../types/nikzorah';
+
+export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
+  announcementEn: 'NikZorah · Luxury Pakistani Fabrics & Timeless Watches · Cash on Delivery Nationwide · WhatsApp 03065257564',
+  announcementUr: 'نک زورا · پاکستانی فیبرکس اور لگژری گھڑیاں · ملک بھر میں کیش آن ڈلیوری · واٹس ایپ 03065257564',
+  heroHeadlineEn: 'Style That Inspires',
+  heroHeadlineUr: 'ہر دھاگے اور لمحے میں نفاست و وقار',
+  heroDescriptionEn:
+    'Discover the latest NikZorah Pakistani fabrics and refined timepieces in PKR with Cash on Delivery nationwide.',
+  heroDescriptionUr:
+    'نک زورا کے ساتھ خالص پاکستانی فیبرکس، ان سٹچڈ سوٹ اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔',
+  logoUrl: '/assets/aistudio/NikZorah_Luxury_E-Commerce_Badge_532064a8.png',
+  whatsappNumber: OFFICIAL_WHATSAPP,
+  contactEmail: 'nikzorahfabrics@gmail.com',
+  aboutUsEn:
+    'NikZorah is an official Pakistani fashion and lifestyle store dedicated to fine unstitched fabrics and timeless wristwatches, crafted for effortless everyday elegance.',
+  aboutUsUr:
+    'نک زورا پاکستان کا ایک معیاری آن لائن فیشن اسٹور ہے جو خالص فیبرکس اور لگژری گھڑیوں کے لیے جانا جاتا ہے۔',
+  shippingFeePkr: 250,
+  freeShippingThresholdPkr: 10000,
+  loyaltyEarnRate: 1,
+};
+
+export function productMatchesCategory(product: ProductDoc, categorySlug: string): boolean {
+  if (!categorySlug || categorySlug === 'all') return true;
+  if (product.categorySlug === categorySlug) return true;
+  if (product.subcategorySlug === categorySlug) return true;
+  if (categorySlug === 'fabrics' && LEGACY_FABRIC_SLUGS.has(product.categorySlug)) return true;
+  return false;
+}
+
+interface AppContextValue {
+  language: Language;
+  setLanguage: (lang: Language) => void;
+  theme: ThemeMode;
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
+  t: (key: string) => string;
+  user: User | null;
+  authReady: boolean;
+  userAccount: UserAccount | null;
+  privateProfile: UserPrivateProfile | null;
+  staffRole: StaffRoleDoc | null;
+  isSuperAdmin: boolean;
+  isAnyStaff: boolean;
+  hasStaffPermission: (roles: StaffRoleType[]) => boolean;
+  isApprovedWholesale: boolean;
+  isApprovedReseller: boolean;
+  publicSettings: PublicSettingsDoc;
+  categories: CategoryDoc[];
+  activeCategories: CategoryDoc[];
+  collections: CollectionDoc[];
+  products: ProductDoc[];
+  catalogLoading: boolean;
+  tierPricing: Record<string, { wholesale?: TierPricingDoc; reseller?: TierPricingDoc }>;
+  banners: BannerDoc[];
+  reviews: ReviewDoc[];
+  knowledgeBase: KnowledgeBaseDoc[];
+  cart: CartItem[];
+  savedForLater: CartItem[];
+  addToCart: (item: CartItem) => void;
+  updateCartQty: (productId: string, variant: string | undefined, color: string | undefined, qty: number) => void;
+  removeFromCart: (productId: string, variant?: string, color?: string) => void;
+  saveForLater: (item: CartItem) => void;
+  moveSavedToCart: (item: CartItem) => void;
+  removeSavedForLater: (productId: string, variant?: string, color?: string) => void;
+  clearCart: () => void;
+  wishlistIds: string[];
+  toggleWishlist: (productId: string) => Promise<void>;
+  recentlyViewedIds: string[];
+  trackProductView: (productId: string) => void;
+  searchHistory: string[];
+  addSearchHistory: (term: string) => void;
+  cartDrawerOpen: boolean;
+  setCartDrawerOpen: (open: boolean) => void;
+  aiOpen: boolean;
+  setAiOpen: (open: boolean) => void;
+  aiPromptPreset: string | null;
+  openAiWithPrompt: (prompt: string) => void;
+  logout: () => Promise<void>;
+  toast: { message: string; type: 'info' | 'success' | 'error' } | null;
+  showToast: (message: string, type?: 'info' | 'success' | 'error') => void;
+  mapsApiKey: string;
+  mapsQuotaExceeded: boolean;
+  getEffectivePrice: (product: ProductDoc) => {
+    price: number;
+    originalPrice?: number;
+    tier: 'retail' | 'wholesale' | 'reseller';
+    suggestedSellingPrice?: number;
+  };
+}
+
+const AppContext = createContext<AppContextValue | undefined>(undefined);
+
+function generateReferralCode(uid: string): string {
+  return `NZ${uid.slice(0, 6).toUpperCase()}`;
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [language, setLanguageState] = useState<Language>(() => {
+    const saved = localStorage.getItem('nz_lang');
+    return saved === 'ur' ? 'ur' : 'en';
+  });
+  const [theme, setThemeState] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('nz_theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
+  const [privateProfile, setPrivateProfile] = useState<UserPrivateProfile | null>(null);
+  const [staffRole, setStaffRole] = useState<StaffRoleDoc | null>(null);
+
+  const [publicSettings, setPublicSettings] = useState<PublicSettingsDoc>(DEFAULT_PUBLIC_SETTINGS);
+  const [categories, setCategories] = useState<CategoryDoc[]>([]);
+  const [collections, setCollections] = useState<CollectionDoc[]>([]);
+  const [products, setProducts] = useState<ProductDoc[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [tierPricing, setTierPricing] = useState<
+    Record<string, { wholesale?: TierPricingDoc; reseller?: TierPricingDoc }>
+  >({});
+  const [banners, setBanners] = useState<BannerDoc[]>([]);
+  const [reviews, setReviews] = useState<ReviewDoc[]>([]);
+  const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseDoc[]>([]);
+
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('nz_cart');
+      return raw ? (JSON.parse(raw) as CartItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [savedForLater, setSavedForLater] = useState<CartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('nz_saved_later');
+      return raw ? (JSON.parse(raw) as CartItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('nz_wishlist');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('nz_recent');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('nz_search_hist');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiPromptPreset, setAiPromptPreset] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
+  const [mapsApiKey, setMapsApiKey] = useState<string>(
+    () => (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || ''
+  );
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  const showToast = (message: string, type: 'info' | 'success' | 'error' = 'info') => {
+    setToast({ message, type });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.message === message ? null : curr));
+    }, 4000);
+  };
+
+  useEffect(() => {
+    const onQuota = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    if (!mapsApiKey) {
+      fetch('/api/integrations/maps-config')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { apiKey?: string } | null) => {
+          if (d?.apiKey) setMapsApiKey(d.apiKey);
+        })
+        .catch(() => {});
+    }
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  // Sync HTML dir, lang, and dark class
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
+    localStorage.setItem('nz_lang', language);
+  }, [language]);
+
+  useEffect(() => {
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    localStorage.setItem('nz_theme', theme);
+  }, [theme]);
+
+  const setLanguage = (lang: Language) => setLanguageState(lang);
+  const setTheme = (mode: ThemeMode) => setThemeState(mode);
+  const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
+
+  const t = (key: string) => TRANSLATIONS[language][key] || TRANSLATIONS.en[key] || key;
+
+  // Auth listener & User Bootstrap
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setUserAccount(null);
+        setPrivateProfile(null);
+        setStaffRole(null);
+        return;
+      }
+
+      if (firebaseUser.emailVerified) {
+        const userRef = doc(db, 'users', firebaseUser.uid);
+        try {
+          const snap = await getDoc(userRef);
+          if (!snap.exists()) {
+            await setDoc(userRef, {
+              uid: firebaseUser.uid,
+              displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'NikZorah Guest',
+              photoURL: firebaseUser.photoURL || '',
+              accountType: 'customer',
+              approvalStatus: 'approved',
+              vipTier: 'Standard',
+              loyaltyPoints: 0,
+              referralCode: generateReferralCode(firebaseUser.uid),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          const privRef = doc(db, 'users', firebaseUser.uid, 'private', 'profile');
+          const privSnap = await getDoc(privRef);
+          if (!privSnap.exists()) {
+            await setDoc(privRef, {
+              userId: firebaseUser.uid,
+              email: firebaseUser.email || '',
+              phone: firebaseUser.phoneNumber || '',
+              addresses: [],
+              language,
+              theme,
+              marketingConsent: false,
+              notificationsEnabled: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('User profile bootstrap note:', err);
+        }
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Subscribe to user account, private profile, staff role, cart, wishlist when signed in
+  useEffect(() => {
+    if (!user) return;
+    const unsubAcc = onSnapshot(
+      doc(db, 'users', user.uid),
+      (snap) => {
+        if (snap.exists()) setUserAccount(snap.data() as UserAccount);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`)
+    );
+
+    const unsubPriv = onSnapshot(
+      doc(db, 'users', user.uid, 'private', 'profile'),
+      (snap) => {
+        if (snap.exists()) setPrivateProfile(snap.data() as UserPrivateProfile);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/profile`)
+    );
+
+    const unsubRole = onSnapshot(
+      doc(db, 'staffRoles', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setStaffRole(snap.data() as StaffRoleDoc);
+        } else {
+          setStaffRole(null);
+        }
+      },
+      () => setStaffRole(null)
+    );
+
+    const unsubWish = onSnapshot(
+      doc(db, 'wishlists', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as { productIds?: string[] };
+          if (Array.isArray(data.productIds)) setWishlistIds(data.productIds);
+        }
+      },
+      () => {}
+    );
+
+    const unsubCart = onSnapshot(
+      doc(db, 'carts', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as { items?: CartItem[] };
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            setCart(data.items);
+          }
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubAcc();
+      unsubPriv();
+      unsubRole();
+      unsubWish();
+      unsubCart();
+    };
+  }, [user]);
+
+  const isSuperAdmin = useMemo(() => {
+    if (!user?.emailVerified) return false;
+    if (user.email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+    return Boolean(staffRole?.active && staffRole.role === 'super_admin');
+  }, [user, staffRole]);
+
+  const isAnyStaff = useMemo(() => {
+    if (isSuperAdmin) return true;
+    return Boolean(user?.emailVerified && staffRole?.active);
+  }, [isSuperAdmin, user, staffRole]);
+
+  const hasStaffPermission = (roles: StaffRoleType[]) => {
+    if (isSuperAdmin) return true;
+    return Boolean(user?.emailVerified && staffRole?.active && roles.includes(staffRole.role));
+  };
+
+  const isApprovedWholesale = useMemo(
+    () => Boolean(user?.emailVerified && userAccount?.accountType === 'wholesale' && userAccount?.approvalStatus === 'approved'),
+    [user, userAccount]
+  );
+
+  const isApprovedReseller = useMemo(
+    () => Boolean(user?.emailVerified && userAccount?.accountType === 'reseller' && userAccount?.approvalStatus === 'approved'),
+    [user, userAccount]
+  );
+
+  // Public Storefront Subscriptions
+  useEffect(() => {
+    const unsubSettings = onSnapshot(
+      doc(db, 'appSettings', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          setPublicSettings({ ...DEFAULT_PUBLIC_SETTINGS, ...(snap.data() as Partial<PublicSettingsDoc>) });
+        }
+      },
+      () => {}
+    );
+
+    const unsubCats = onSnapshot(
+      query(collection(db, 'categories'), where('active', '==', true)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryDoc, 'id'>) }))
+          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+        setCategories(list);
+      },
+      () => {}
+    );
+
+    const unsubCols = onSnapshot(
+      query(collection(db, 'collections'), where('active', '==', true)),
+      (snap) => {
+        setCollections(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CollectionDoc, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubProds = onSnapshot(
+      query(collection(db, 'products'), where('published', '==', true)),
+      (snap) => {
+        setProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductDoc, 'id'>) })));
+        setCatalogLoading(false);
+      },
+      () => setCatalogLoading(false)
+    );
+
+    const unsubBanners = onSnapshot(
+      query(collection(db, 'banners'), where('active', '==', true)),
+      (snap) => {
+        setBanners(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BannerDoc, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubReviews = onSnapshot(
+      query(collection(db, 'reviews'), where('approved', '==', true)),
+      (snap) => {
+        setReviews(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReviewDoc, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubKb = onSnapshot(
+      query(collection(db, 'aiKnowledgeBase'), where('published', '==', true)),
+      (snap) => {
+        setKnowledgeBase(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KnowledgeBaseDoc, 'id'>) })));
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubSettings();
+      unsubCats();
+      unsubCols();
+      unsubProds();
+      unsubBanners();
+      unsubReviews();
+      unsubKb();
+    };
+  }, []);
+
+  // Load trade tier pricing ONLY if authorized wholesale/reseller/staff
+  useEffect(() => {
+    if (products.length === 0) return;
+    if (!isApprovedWholesale && !isApprovedReseller && !isAnyStaff) {
+      setTierPricing({});
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const nextMap: Record<string, { wholesale?: TierPricingDoc; reseller?: TierPricingDoc }> = {};
+      for (const p of products) {
+        const entry: { wholesale?: TierPricingDoc; reseller?: TierPricingDoc } = {};
+        if (isApprovedWholesale || isAnyStaff) {
+          try {
+            const ws = await getDoc(doc(db, 'products', p.id, 'tierPricing', 'wholesale'));
+            if (ws.exists()) entry.wholesale = ws.data() as TierPricingDoc;
+          } catch {}
+        }
+        if (isApprovedReseller || isAnyStaff) {
+          try {
+            const rs = await getDoc(doc(db, 'products', p.id, 'tierPricing', 'reseller'));
+            if (rs.exists()) entry.reseller = rs.data() as TierPricingDoc;
+          } catch {}
+        }
+        if (entry.wholesale || entry.reseller) {
+          nextMap[p.id] = entry;
+        }
+      }
+      if (!cancelled) setTierPricing(nextMap);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [products, isApprovedWholesale, isApprovedReseller, isAnyStaff]);
+
+  const persistCart = (nextCart: CartItem[]) => {
+    localStorage.setItem('nz_cart', JSON.stringify(nextCart));
+    if (user && user.emailVerified) {
+      setDoc(
+        doc(db, 'carts', user.uid),
+        {
+          userId: user.uid,
+          items: nextCart,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
+  };
+
+  const addToCart = (item: CartItem) => {
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (x) => x.productId === item.productId && x.variant === item.variant && x.color === item.color
+      );
+      const next =
+        idx >= 0
+          ? prev.map((x, i) => (i === idx ? { ...x, quantity: x.quantity + item.quantity, unitPrice: item.unitPrice } : x))
+          : [...prev, item];
+      persistCart(next);
+      return next;
+    });
+    setCartDrawerOpen(true);
+    showToast(language === 'ur' ? 'پروڈکٹ بیگ میں شامل ہو گئی' : 'Added to your NikZorah bag', 'success');
+  };
+
+  const updateCartQty = (productId: string, variant: string | undefined, color: string | undefined, qty: number) => {
+    setCart((prev) => {
+      const next =
+        qty <= 0
+          ? prev.filter((x) => !(x.productId === productId && x.variant === variant && x.color === color))
+          : prev.map((x) =>
+              x.productId === productId && x.variant === variant && x.color === color ? { ...x, quantity: qty } : x
+            );
+      persistCart(next);
+      return next;
+    });
+  };
+
+  const removeFromCart = (productId: string, variant?: string, color?: string) => {
+    setCart((prev) => {
+      const next = prev.filter((x) => !(x.productId === productId && x.variant === variant && x.color === color));
+      persistCart(next);
+      return next;
+    });
+  };
+
+  const persistSaved = (nextSaved: CartItem[]) => {
+    localStorage.setItem('nz_saved_later', JSON.stringify(nextSaved));
+  };
+
+  const saveForLater = (item: CartItem) => {
+    removeFromCart(item.productId, item.variant, item.color);
+    setSavedForLater((prev) => {
+      const exists = prev.some(
+        (x) => x.productId === item.productId && x.variant === item.variant && x.color === item.color
+      );
+      const next = exists ? prev : [item, ...prev].slice(0, 30);
+      persistSaved(next);
+      return next;
+    });
+    showToast(language === 'ur' ? 'بعد کے لیے محفوظ کر لیا گیا' : 'Saved for later', 'info');
+  };
+
+  const removeSavedForLater = (productId: string, variant?: string, color?: string) => {
+    setSavedForLater((prev) => {
+      const next = prev.filter((x) => !(x.productId === productId && x.variant === variant && x.color === color));
+      persistSaved(next);
+      return next;
+    });
+  };
+
+  const moveSavedToCart = (item: CartItem) => {
+    removeSavedForLater(item.productId, item.variant, item.color);
+    addToCart(item);
+  };
+
+  const clearCart = () => {
+    setCart([]);
+    persistCart([]);
+  };
+
+  const toggleWishlist = async (productId: string) => {
+    const next = wishlistIds.includes(productId)
+      ? wishlistIds.filter((id) => id !== productId)
+      : [...wishlistIds, productId];
+    setWishlistIds(next);
+    localStorage.setItem('nz_wishlist', JSON.stringify(next));
+    if (user && user.emailVerified) {
+      try {
+        await setDoc(doc(db, 'wishlists', user.uid), {
+          userId: user.uid,
+          productIds: next,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `wishlists/${user.uid}`);
+      }
+    }
+  };
+
+  const trackProductView = (productId: string) => {
+    setRecentlyViewedIds((prev) => {
+      const next = [productId, ...prev.filter((id) => id !== productId)].slice(0, 12);
+      localStorage.setItem('nz_recent', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const addSearchHistory = (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setSearchHistory((prev) => {
+      const next = [clean, ...prev.filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+      localStorage.setItem('nz_search_hist', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const openAiWithPrompt = (prompt: string) => {
+    setAiPromptPreset(prompt);
+    setAiOpen(true);
+  };
+
+  const logout = async () => {
+    await signOut(auth);
+    showToast(language === 'ur' ? 'آپ سائن آؤٹ ہو چکے ہیں' : 'Signed out successfully', 'info');
+  };
+
+  const getEffectivePrice = (product: ProductDoc) => {
+    const tiers = tierPricing[product.id];
+    if (isApprovedWholesale && tiers?.wholesale) {
+      return {
+        price: tiers.wholesale.price,
+        originalPrice: product.retailPrice,
+        tier: 'wholesale' as const,
+      };
+    }
+    if (isApprovedReseller && tiers?.reseller) {
+      return {
+        price: tiers.reseller.price,
+        originalPrice: product.retailPrice,
+        tier: 'reseller' as const,
+        suggestedSellingPrice: tiers.reseller.suggestedSellingPrice,
+      };
+    }
+    const hasSale = typeof product.salePrice === 'number' && product.salePrice > 0 && product.salePrice < product.retailPrice;
+    return {
+      price: hasSale ? (product.salePrice as number) : product.retailPrice,
+      originalPrice: hasSale ? product.retailPrice : product.originalPrice,
+      tier: 'retail' as const,
+    };
+  };
+
+  const activeCategories = useMemo(() => {
+    const source = categories.length > 0 ? categories : DEFAULT_CATEGORIES;
+    const now = Date.now();
+    return source
+      .filter((cat) => {
+        if (!cat.active) return false;
+        if (cat.launchAt) {
+          const launchMs = Date.parse(cat.launchAt);
+          if (Number.isFinite(launchMs) && launchMs > now) return false;
+        }
+        if (cat.showWhenEmpty === false) {
+          const hasProd = products.some((p) => productMatchesCategory(p, cat.slug));
+          if (!hasProd) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  }, [categories, products]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        language,
+        setLanguage,
+        theme,
+        setTheme,
+        toggleTheme,
+        t,
+        user,
+        authReady,
+        userAccount,
+        privateProfile,
+        staffRole,
+        isSuperAdmin,
+        isAnyStaff,
+        hasStaffPermission,
+        isApprovedWholesale,
+        isApprovedReseller,
+        publicSettings,
+        categories,
+        activeCategories,
+        collections,
+        products,
+        catalogLoading,
+        tierPricing,
+        banners,
+        reviews,
+        knowledgeBase,
+        cart,
+        savedForLater,
+        addToCart,
+        updateCartQty,
+        removeFromCart,
+        saveForLater,
+        moveSavedToCart,
+        removeSavedForLater,
+        clearCart,
+        wishlistIds,
+        toggleWishlist,
+        recentlyViewedIds,
+        trackProductView,
+        searchHistory,
+        addSearchHistory,
+        cartDrawerOpen,
+        setCartDrawerOpen,
+        aiOpen,
+        setAiOpen,
+        aiPromptPreset,
+        openAiWithPrompt,
+        logout,
+        toast,
+        showToast,
+        mapsApiKey,
+        mapsQuotaExceeded,
+        getEffectivePrice,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}
