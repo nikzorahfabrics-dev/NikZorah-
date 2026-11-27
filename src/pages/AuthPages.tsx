@@ -14,7 +14,9 @@ import {
 } from 'firebase/auth';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -48,7 +50,7 @@ function formatAuthError(err: unknown): {
   if (code.includes('unauthorized-domain')) {
     return {
       message:
-        'This app domain is not listed under Firebase Authentication Authorized Domains yet. Add the current hostname in Firebase Console → Authentication → Settings → Authorized domains.',
+        'This domain is not authorized in Firebase Authentication yet. Add the hostname below under Firebase Console → Authentication → Settings → Authorized domains, or sign in with Email/Password below.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: true,
     };
@@ -136,11 +138,33 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [providerDisabledNotice, setProviderDisabledNotice] = useState<'email' | 'phone' | null>(null);
   const [domainNotice, setDomainNotice] = useState(false);
+  const [copiedHost, setCopiedHost] = useState<string | null>(null);
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
 
   const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
   const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const suggestedDomains = React.useMemo(() => {
+    const hosts: string[] = [];
+    if (currentHost) hosts.push(currentHost);
+    if (currentHost.startsWith('ais-dev-')) {
+      hosts.push(currentHost.replace(/^ais-dev-/, 'ais-pre-'));
+    } else if (currentHost.startsWith('ais-pre-')) {
+      hosts.push(currentHost.replace(/^ais-pre-/, 'ais-dev-'));
+    }
+    return Array.from(new Set(hosts));
+  }, [currentHost]);
+
+  const handleCopyHost = async (host: string) => {
+    try {
+      await navigator.clipboard.writeText(host);
+      setCopiedHost(host);
+      showToast(`Copied: ${host}`, 'success');
+      setTimeout(() => setCopiedHost((prev) => (prev === host ? null : prev)), 2500);
+    } catch {
+      showToast('Select and copy the hostname manually.', 'info');
+    }
+  };
 
   useEffect(() => {
     setTab(initialTab);
@@ -239,6 +263,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       setConfirmResult(result);
       showToast('Verification OTP sent to your phone.', 'success');
     } catch (err) {
+      if (recaptchaRef.current) {
+        try {
+          recaptchaRef.current.clear();
+        } catch {
+          // ignore cleanup errors
+        }
+        recaptchaRef.current = null;
+      }
       const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err);
       setErrorMsg(message);
       if (isOperationNotAllowed) setProviderDisabledNotice('phone');
@@ -438,19 +470,48 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               <p className="leading-relaxed">{errorMsg}</p>
             </div>
             {(providerDisabledNotice || domainNotice) && (
-              <div className="pt-2 border-t border-red-200/80 dark:border-red-900/60 space-y-2 text-[11px]">
+              <div className="pt-2 border-t border-red-200/80 dark:border-red-900/60 space-y-2.5 text-[11px]">
                 <p className="font-semibold text-[#1E242B] dark:text-white">
                   {domainNotice
-                    ? 'Authorize Domain in Firebase Console:'
+                    ? `Authorize Domain in Firebase Console (${firebaseConfig.projectId}):`
                     : `Enable ${providerDisabledNotice === 'email' ? 'Email/Password' : 'Phone'} in Firebase Console:`}
                 </p>
                 {domainNotice ? (
-                  <ol className="list-decimal list-inside space-y-1 text-[#475569] dark:text-slate-300">
-                    <li>Open Authentication → Settings → Authorized domains.</li>
-                    <li>
-                      Add <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-[#0F1419] font-mono-tabular">{currentHost}</code> and click Add.
-                    </li>
-                  </ol>
+                  <div className="space-y-2 text-[#475569] dark:text-slate-300">
+                    <ol className="list-decimal list-inside space-y-1">
+                      <li>Open Firebase Console → Authentication → Settings → Authorized domains.</li>
+                      <li>Click <strong>Add domain</strong> and paste the domain(s) below:</li>
+                    </ol>
+                    <div className="space-y-1.5">
+                      {suggestedDomains.map((host) => (
+                        <div
+                          key={host}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-[#0F1419] border border-red-200/70 dark:border-red-900/60"
+                        >
+                          <code className="font-mono-tabular text-[11px] text-[#1E242B] dark:text-white truncate">
+                            {host}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyHost(host)}
+                            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[#1E242B] dark:text-white hover:text-[#F06A28] font-medium"
+                          >
+                            {copiedHost === host ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 ) : (
                   <ol className="list-decimal list-inside space-y-1 text-[#475569] dark:text-slate-300">
                     <li>Open Firebase Console → Authentication → Sign-in method.</li>
@@ -460,7 +521,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                     <li>Also ensure Authorized domains includes <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-[#0F1419] font-mono-tabular">{currentHost}</code>.</li>
                   </ol>
                 )}
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 pt-0.5">
                   {!domainNotice && (
                     <button
                       type="button"
@@ -474,11 +535,24 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                     href={domainNotice ? firebaseAuthSettingsUrl : firebaseProvidersUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] text-[#1E242B] dark:text-white font-medium hover:border-[#F06A28]"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#F06A28] text-white font-semibold hover:bg-[#D9581A]"
                   >
-                    <span>{domainNotice ? 'Authorized Domains' : 'Sign-in Providers'}</span>
+                    <span>{domainNotice ? 'Open Authorized Domains' : 'Open Sign-in Providers'}</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
+                  {domainNotice && tab !== 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('login');
+                        setErrorMsg(null);
+                        setDomainNotice(false);
+                      }}
+                      className="px-3 py-1.5 rounded-md border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] text-[#1E242B] dark:text-white font-medium hover:border-[#F06A28]"
+                    >
+                      Use Email / Password
+                    </button>
+                  )}
                 </div>
               </div>
             )}
