@@ -11,10 +11,13 @@ import {
   Moon,
   ShieldCheck,
   Languages,
+  ChevronDown,
+  MessageCircle,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from './BrandLogo';
 import { SafeImage } from './SafeImage';
+import { buildWhatsAppUrl } from './WhatsAppButton';
 
 export const Navbar: React.FC = () => {
   const {
@@ -29,12 +32,15 @@ export const Navbar: React.FC = () => {
     products,
     cart,
     wishlistIds,
+    publicSettings,
     setCartDrawerOpen,
     searchHistory,
     addSearchHistory,
   } = useApp();
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const navigate = useNavigate();
@@ -64,6 +70,9 @@ export const Navbar: React.FC = () => {
     navigate(`/search?q=${encodeURIComponent(searchText.trim())}`);
   };
 
+  const getCategoryPath = (slug: string) =>
+    slug === 'fabrics' || slug === 'watches' ? `/${slug}` : `/categories/${slug}`;
+
   return (
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0F1419]/95 backdrop-blur-md border-b border-[#E5E7EB] dark:border-[#26313E]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
@@ -82,44 +91,141 @@ export const Navbar: React.FC = () => {
           </Link>
         </div>
 
-        {/* Center: Clean single-line navigation links */}
-        <nav className="hidden lg:flex items-center gap-7 text-[13px] font-medium text-[#475569] dark:text-[#94A3B8]">
+        {/* Center: Strictly 4 clean links — Home, Categories (with full dropdown details), Contact, About */}
+        <nav className="hidden lg:flex items-center gap-8 text-[13px] font-medium text-[#475569] dark:text-[#94A3B8]">
           <Link
-            to="/shop"
+            to="/"
             className="hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
-            {t('navShop')}
+            {t('navHome')}
           </Link>
-          {activeCategories.map((cat) => (
-            <Link
-              key={cat.slug}
-              to={cat.slug === 'fabrics' || cat.slug === 'watches' ? `/${cat.slug}` : `/categories/${cat.slug}`}
-              className="hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+
+          <div
+            className="relative"
+            onMouseEnter={() => setCategoriesOpen(true)}
+            onMouseLeave={() => setCategoriesOpen(false)}
+          >
+            <button
+              type="button"
+              onClick={() => setCategoriesOpen((prev) => !prev)}
+              aria-expanded={categoriesOpen}
+              className="inline-flex items-center gap-1 py-2 hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              {language === 'ur' && cat.nameUr ? cat.nameUr : cat.nameEn}
-            </Link>
-          ))}
-          <Link
-            to="/new-arrivals"
-            className="hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            {t('navNewArrivals')}
-          </Link>
-          <Link
-            to="/about"
-            className="hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            {t('navAbout')}
-          </Link>
+              <span>{t('navCategories')}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                  categoriesOpen ? 'rotate-180 text-[#F06A28]' : ''
+                }`}
+              />
+            </button>
+
+            {categoriesOpen && (
+              <div className="absolute start-0 top-full pt-1 z-50">
+                <div className="w-[440px] p-5 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-xl space-y-4">
+                  <div className="flex items-center justify-between border-b border-[#E5E7EB] dark:border-[#26313E] pb-3">
+                    <Link
+                      to="/shop"
+                      onClick={() => setCategoriesOpen(false)}
+                      className="text-xs font-semibold text-[#F06A28] hover:underline"
+                    >
+                      {t('navShop')} →
+                    </Link>
+                    <div className="flex items-center gap-3 text-[11px]">
+                      <Link
+                        to="/new-arrivals"
+                        onClick={() => setCategoriesOpen(false)}
+                        className="hover:text-[#1E242B] dark:hover:text-white"
+                      >
+                        {t('navNewArrivals')}
+                      </Link>
+                      <Link
+                        to="/best-sellers"
+                        onClick={() => setCategoriesOpen(false)}
+                        className="hover:text-[#1E242B] dark:hover:text-white"
+                      >
+                        {t('bestSellers')}
+                      </Link>
+                      <Link
+                        to="/sale"
+                        onClick={() => setCategoriesOpen(false)}
+                        className="hover:text-[#1E242B] dark:hover:text-white"
+                      >
+                        {t('navSale')}
+                      </Link>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4 max-h-72 overflow-y-auto pr-1">
+                    {activeCategories.map((cat) => {
+                      const activeSubs = (cat.subcategories || []).filter((s) => s.active);
+                      return (
+                        <div key={cat.slug} className="space-y-2">
+                          <Link
+                            to={getCategoryPath(cat.slug)}
+                            onClick={() => setCategoriesOpen(false)}
+                            className="block text-xs font-semibold text-[#1E242B] dark:text-white hover:text-[#F06A28]"
+                          >
+                            {language === 'ur' && cat.nameUr ? cat.nameUr : cat.nameEn}
+                          </Link>
+                          {activeSubs.length > 0 && (
+                            <ul className="space-y-1">
+                              {activeSubs.slice(0, 7).map((sub) => (
+                                <li key={sub.slug}>
+                                  <Link
+                                    to={`${getCategoryPath(cat.slug)}?sub=${encodeURIComponent(sub.slug)}`}
+                                    onClick={() => setCategoriesOpen(false)}
+                                    className="block text-[11px] text-[#64748B] dark:text-[#94A3B8] hover:text-[#F06A28] transition-colors"
+                                  >
+                                    {language === 'ur' && sub.nameUr ? sub.nameUr : sub.nameEn}
+                                  </Link>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] flex items-center justify-between text-[11px]">
+                    <Link
+                      to="/track-order"
+                      onClick={() => setCategoriesOpen(false)}
+                      className="text-[#64748B] hover:text-[#1E242B] dark:hover:text-white"
+                    >
+                      {t('trackOrder')}
+                    </Link>
+                    <a
+                      href={buildWhatsAppUrl(publicSettings.whatsappNumber)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#25D366] hover:underline"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{t('whatsappButton')}</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <Link
             to="/contact"
             className="hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             {t('navContact')}
           </Link>
+
+          <Link
+            to="/about"
+            className="hover:text-[#1E242B] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            {t('navAbout')}
+          </Link>
         </nav>
 
-        {/* Right: Minimal Utility Icons matching Screenshot 1 */}
+        {/* Right: Minimal Utility Icons & Direct WhatsApp */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 text-[#1E242B] dark:text-[#F1F5F9]">
           <button
             type="button"
@@ -283,59 +389,116 @@ export const Navbar: React.FC = () => {
         </div>
       )}
 
-      {/* Mobile Drawer */}
+      {/* Mobile Drawer: Home, Categories (expandable with all browsing details), Contact, About */}
       {mobileOpen && (
         <div className="lg:hidden border-t border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] px-4 py-4 space-y-2.5">
-          <div className="grid grid-cols-2 gap-2 text-sm font-medium">
-            <Link to="/shop" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
-              {t('navShop')}
+          <div className="space-y-1 text-sm font-medium">
+            <Link
+              to="/"
+              onClick={() => setMobileOpen(false)}
+              className="block py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]"
+            >
+              {t('navHome')}
             </Link>
-            {activeCategories.map((cat) => (
-              <Link
-                key={cat.slug}
-                to={cat.slug === 'fabrics' || cat.slug === 'watches' ? `/${cat.slug}` : `/categories/${cat.slug}`}
-                onClick={() => setMobileOpen(false)}
-                className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]"
+
+            <div className="rounded-lg bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]">
+              <button
+                type="button"
+                onClick={() => setMobileCategoriesOpen((prev) => !prev)}
+                className="w-full flex items-center justify-between py-2.5 px-3 text-sm font-medium"
               >
-                {language === 'ur' && cat.nameUr ? cat.nameUr : cat.nameEn}
-              </Link>
-            ))}
-            <Link to="/new-arrivals" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
-              {t('navNewArrivals')}
-            </Link>
-            <Link to="/best-sellers" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
-              {t('bestSellers')}
-            </Link>
-            <Link to="/about" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
-              {t('navAbout')}
-            </Link>
-            <Link to="/contact" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
+                <span>{t('navCategories')}</span>
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform ${mobileCategoriesOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+              {mobileCategoriesOpen && (
+                <div className="px-3 pb-3 grid grid-cols-2 gap-1.5 text-xs">
+                  <Link
+                    to="/shop"
+                    onClick={() => setMobileOpen(false)}
+                    className="py-1.5 px-2.5 rounded-md bg-white dark:bg-[#0F1419] font-semibold text-[#F06A28]"
+                  >
+                    {t('navShop')}
+                  </Link>
+                  {activeCategories.map((cat) => (
+                    <Link
+                      key={cat.slug}
+                      to={getCategoryPath(cat.slug)}
+                      onClick={() => setMobileOpen(false)}
+                      className="py-1.5 px-2.5 rounded-md bg-white dark:bg-[#0F1419]"
+                    >
+                      {language === 'ur' && cat.nameUr ? cat.nameUr : cat.nameEn}
+                    </Link>
+                  ))}
+                  <Link
+                    to="/new-arrivals"
+                    onClick={() => setMobileOpen(false)}
+                    className="py-1.5 px-2.5 rounded-md bg-white dark:bg-[#0F1419]"
+                  >
+                    {t('navNewArrivals')}
+                  </Link>
+                  <Link
+                    to="/track-order"
+                    onClick={() => setMobileOpen(false)}
+                    className="py-1.5 px-2.5 rounded-md bg-white dark:bg-[#0F1419]"
+                  >
+                    {t('trackOrder')}
+                  </Link>
+                </div>
+              )}
+            </div>
+
+            <Link
+              to="/contact"
+              onClick={() => setMobileOpen(false)}
+              className="block py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]"
+            >
               {t('navContact')}
             </Link>
-            <Link to="/track-order" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
-              {t('trackOrder')}
+
+            <Link
+              to="/about"
+              onClick={() => setMobileOpen(false)}
+              className="block py-2 px-3 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]"
+            >
+              {t('navAbout')}
             </Link>
+
             {isAnyStaff && (
-              <Link to="/admin" onClick={() => setMobileOpen(false)} className="py-2 px-3 rounded-lg bg-[#EEF2FF] text-[#3B5BDB]">
+              <Link
+                to="/admin"
+                onClick={() => setMobileOpen(false)}
+                className="block py-2 px-3 rounded-lg bg-[#EEF2FF] text-[#3B5BDB]"
+              >
                 {t('adminPortal')}
               </Link>
             )}
           </div>
-          <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] flex items-center justify-between text-xs">
+
+          <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] flex items-center justify-between gap-2 text-xs">
             <button
               type="button"
               onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
               className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
             >
-              {language === 'en' ? 'Switch to اردو' : 'Switch to English'}
+              {language === 'en' ? 'اردو' : 'English'}
             </button>
+            <a
+              href={buildWhatsAppUrl(publicSettings.whatsappNumber)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#25D366] text-white font-semibold"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>{t('whatsappButton')}</span>
+            </a>
             <button
               type="button"
               onClick={toggleTheme}
               className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] inline-flex items-center gap-1.5"
             >
               {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
             </button>
           </div>
         </div>

@@ -1,11 +1,8 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { MessageCircle, Truck, Search, CheckCircle2, Mail, Copy, Phone } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { MessageCircle, Mail, Copy, Phone } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
-import { db } from '../lib/firebase';
 import { NikZorahCoverageMap } from '../components/GoogleMapsSupport';
-import type { OrderDoc } from '../types/nikzorah';
+import { TrackOrderForm } from '../components/TrackOrderForm';
 
 const BUSINESS_WHATSAPP = '03065257564';
 const BUSINESS_EMAIL = 'nikzorahfabrics@gmail.com';
@@ -199,40 +196,7 @@ export const ContactPage: React.FC = () => {
 };
 
 export const TrackOrderPage: React.FC = () => {
-  const { user, t } = useApp();
-  const [orderNumber, setOrderNumber] = useState('');
-  const [consignmentNumber, setConsignmentNumber] = useState('');
-  const [matchedOrder, setMatchedOrder] = useState<OrderDoc | null>(null);
-  const [tcsMessage, setTcsMessage] = useState<string | null>(null);
-  const [searching, setSearching] = useState(false);
-
-  const handleTrack = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSearching(true);
-    setMatchedOrder(null);
-    setTcsMessage(null);
-    try {
-      if (orderNumber.trim() && user) {
-        const snap = await getDocs(
-          query(
-            collection(db, 'orders'),
-            where('userId', '==', user.uid),
-            where('orderNumber', '==', orderNumber.trim())
-          )
-        );
-        if (!snap.empty) {
-          setMatchedOrder({ id: snap.docs[0].id, ...(snap.docs[0].data() as Omit<OrderDoc, 'id'>) });
-        }
-      }
-      if (consignmentNumber.trim()) {
-        const res = await fetch(`/api/tcs/track/${encodeURIComponent(consignmentNumber.trim())}`);
-        const data = await res.json();
-        setTcsMessage(data.error || data.message);
-      }
-    } finally {
-      setSearching(false);
-    }
-  };
+  const { t } = useApp();
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14 space-y-8">
@@ -240,91 +204,11 @@ export const TrackOrderPage: React.FC = () => {
         <p className="text-xs uppercase tracking-widest text-[#F06A28] font-semibold">TCS &amp; Dispatch</p>
         <h1 className="font-display text-4xl font-semibold">{t('trackOrder')}</h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          Sign in to view your live NikZorah order timeline or verify a TCS consignment number.
+          Enter your Firestore <span className="font-mono-tabular">order_id</span> or order number to view live shipment status, or check a TCS consignment number.
         </p>
       </div>
 
-      <form
-        onSubmit={handleTrack}
-        className="p-6 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="text-xs font-medium block mb-1">NikZorah Order Number</label>
-            <input
-              type="text"
-              value={orderNumber}
-              onChange={(e) => setOrderNumber(e.target.value)}
-              placeholder="e.g. NZ-2026-..."
-              className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-medium block mb-1">TCS Consignment Number</label>
-            <input
-              type="text"
-              value={consignmentNumber}
-              onChange={(e) => setConsignmentNumber(e.target.value)}
-              placeholder="Enter TCS CN#"
-              className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
-            />
-          </div>
-        </div>
-        <button
-          type="submit"
-          disabled={searching}
-          className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
-        >
-          <Search className="w-4 h-4" />
-          <span>{searching ? 'Checking...' : 'Check Status'}</span>
-        </button>
-      </form>
-
-      {!user && (
-        <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-          For privacy protection, private order lookups require signing into your{' '}
-          <Link to="/login" className="text-[#F06A28] underline">
-            NikZorah account
-          </Link>
-          .
-        </p>
-      )}
-
-      {matchedOrder && (
-        <div className="p-6 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-2xl font-semibold font-mono-tabular">{matchedOrder.orderNumber}</h2>
-            <span className="text-xs font-semibold text-[#F06A28]">
-              {matchedOrder.orderStatus} · {matchedOrder.paymentStatus}
-            </span>
-          </div>
-          {matchedOrder.tcsConsignmentNumber && (
-            <p className="text-xs font-mono-tabular flex items-center gap-2">
-              <Truck className="w-4 h-4" />
-              <span>TCS Consignment: {matchedOrder.tcsConsignmentNumber}</span>
-            </p>
-          )}
-          {matchedOrder.trackingHistory && matchedOrder.trackingHistory.length > 0 && (
-            <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
-              {matchedOrder.trackingHistory.map((ev, i) => (
-                <div key={i} className="flex items-start gap-2.5 text-xs">
-                  <CheckCircle2 className="w-4 h-4 text-[#F06A28] mt-0.5 shrink-0" />
-                  <div>
-                    <p className="font-semibold">{ev.status} — {ev.location}</p>
-                    <p className="text-[#64748B] dark:text-[#94A3B8]">{ev.note} · {ev.timestamp}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {tcsMessage && (
-        <div className="p-4 rounded-xl bg-[#F4F2EE] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-xs">
-          {tcsMessage}
-        </div>
-      )}
+      <TrackOrderForm />
 
       <NikZorahCoverageMap />
     </div>

@@ -99,7 +99,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
     return (
       <article className="group flex flex-col sm:flex-row bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] rounded-xl overflow-hidden hover:shadow-md transition-all">
         <Link to={`/product/${product.id}`} className="relative sm:w-52 aspect-[4/3] sm:aspect-square bg-[#F4F2EE] dark:bg-[#1A222B] shrink-0 overflow-hidden">
-          <SafeImage src={primaryImage} alt={title} className="w-full h-full object-cover" />
+          <SafeImage src={primaryImage} alt={title} showSkeleton className="w-full h-full object-cover" />
           {badge && (
             <span className={`absolute top-3 start-3 px-2 py-0.5 text-[11px] font-semibold rounded-md ${badge.cls}`}>
               {badge.label}
@@ -168,6 +168,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
           src={primaryImage}
           alt={title}
           fallbackLabel={title}
+          showSkeleton
           className={`w-full h-full object-cover transition-all duration-500 ${
             secondaryImage ? 'group-hover:opacity-0' : 'group-hover:scale-[1.03]'
           }`}
@@ -304,3 +305,5 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
     </article>
   );
 };
+
+export { ProductCardSkeleton } from './ProductCardSkeleton';

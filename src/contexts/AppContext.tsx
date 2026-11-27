@@ -13,11 +13,16 @@ import {
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  COLLECTION_WHATSAPP,
   db,
   handleFirestoreError,
   OFFICIAL_WHATSAPP,
   OperationType,
 } from '../lib/firebase';
+import {
+  initializeCatalogCollections,
+  subscribeStorefrontCatalog,
+} from '../lib/firestore';
 import { DEFAULT_CATEGORIES, LEGACY_FABRIC_SLUGS, TRANSLATIONS } from '../i18n/translations';
 import type {
   BannerDoc,
@@ -31,6 +36,7 @@ import type {
   ReviewDoc,
   StaffRoleDoc,
   StaffRoleType,
+  SubcategoryDoc,
   ThemeMode,
   TierPricingDoc,
   UserAccount,
@@ -46,8 +52,9 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
     'Discover the latest NikZorah Pakistani fabrics and refined timepieces in PKR with Cash on Delivery nationwide.',
   heroDescriptionUr:
     'نک زورا کے ساتھ خالص پاکستانی فیبرکس، ان سٹچڈ سوٹ اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔',
-  logoUrl: '/assets/aistudio/NikZorah_Luxury_E-Commerce_Badge_532064a8.png',
+  logoUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg',
   whatsappNumber: OFFICIAL_WHATSAPP,
+  collectionWhatsappNumber: COLLECTION_WHATSAPP,
   contactEmail: 'nikzorahfabrics@gmail.com',
   aboutUsEn:
     'NikZorah is an official Pakistani fashion and lifestyle store dedicated to fine unstitched fabrics and timeless wristwatches, crafted for effortless everyday elegance.',
@@ -85,10 +92,12 @@ interface AppContextValue {
   isApprovedReseller: boolean;
   publicSettings: PublicSettingsDoc;
   categories: CategoryDoc[];
+  subcategories: SubcategoryDoc[];
   activeCategories: CategoryDoc[];
   collections: CollectionDoc[];
   products: ProductDoc[];
   catalogLoading: boolean;
+  initializeCatalogSchema: (force?: boolean) => Promise<void>;
   tierPricing: Record<string, { wholesale?: TierPricingDoc; reseller?: TierPricingDoc }>;
   banners: BannerDoc[];
   reviews: ReviewDoc[];
@@ -151,6 +160,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [publicSettings, setPublicSettings] = useState<PublicSettingsDoc>(DEFAULT_PUBLIC_SETTINGS);
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
+  const [subcategories, setSubcategories] = useState<SubcategoryDoc[]>([]);
   const [collections, setCollections] = useState<CollectionDoc[]>([]);
   const [products, setProducts] = useState<ProductDoc[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -387,6 +397,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Boolean(user?.emailVerified && staffRole?.active && roles.includes(staffRole.role));
   };
 
+  const initializeCatalogSchema = async (force = false) => {
+    const canWrite = Boolean(
+      user?.emailVerified &&
+        (user.email === BOOTSTRAPPED_ADMIN_EMAIL ||
+          (staffRole?.active && (staffRole.role === 'super_admin' || staffRole.role === 'product_manager')))
+    );
+    await initializeCatalogCollections({ force, allowSeedWrites: canWrite });
+  };
+
+  // Verify Firestore schema collections ('products', 'categories', 'subcategories') on startup,
+  // and seed structural categories/subcategories once verified owner signs in (with zero fake products).
+  useEffect(() => {
+    const isVerifiedOwner = Boolean(
+      user?.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL
+    );
+    initializeCatalogCollections({
+      force: false,
+      allowSeedWrites: isVerifiedOwner,
+    }).catch(() => {});
+  }, [user?.uid, user?.emailVerified, user?.email]);
+
   const isApprovedWholesale = useMemo(
     () => Boolean(user?.emailVerified && userAccount?.accountType === 'wholesale' && userAccount?.approvalStatus === 'approved'),
     [user, userAccount]
@@ -409,16 +440,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       () => {}
     );
 
-    const unsubCats = onSnapshot(
-      query(collection(db, 'categories'), where('active', '==', true)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryDoc, 'id'>) }))
-          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-        setCategories(list);
-      },
-      () => {}
-    );
+    const unsubCatalog = subscribeStorefrontCatalog({
+      onCategories: setCategories,
+      onSubcategories: setSubcategories,
+      onProducts: setProducts,
+      onProductsDone: () => setCatalogLoading(false),
+    });
 
     const unsubCols = onSnapshot(
       query(collection(db, 'collections'), where('active', '==', true)),
@@ -426,15 +453,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCollections(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CollectionDoc, 'id'>) })));
       },
       () => {}
-    );
-
-    const unsubProds = onSnapshot(
-      query(collection(db, 'products'), where('published', '==', true)),
-      (snap) => {
-        setProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductDoc, 'id'>) })));
-        setCatalogLoading(false);
-      },
-      () => setCatalogLoading(false)
     );
 
     const unsubBanners = onSnapshot(
@@ -463,9 +481,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       unsubSettings();
-      unsubCats();
+      unsubCatalog();
       unsubCols();
-      unsubProds();
       unsubBanners();
       unsubReviews();
       unsubKb();
@@ -683,8 +700,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return true;
       })
+      .map((cat) => {
+        const subDocs = subcategories.filter((s) => s.categorySlug === cat.slug && s.active);
+        if (subDocs.length === 0) return cat;
+        const merged = new Map<string, { slug: string; nameEn: string; nameUr?: string; active: boolean; sortOrder?: number }>();
+        (cat.subcategories || []).forEach((s) => merged.set(s.slug, s));
+        subDocs.forEach((s) =>
+          merged.set(s.slug, {
+            slug: s.slug,
+            nameEn: s.nameEn,
+            nameUr: s.nameUr,
+            active: s.active,
+            sortOrder: s.sortOrder,
+          })
+        );
+        return {
+          ...cat,
+          subcategories: Array.from(merged.values()).sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)),
+        };
+      })
       .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-  }, [categories, products]);
+  }, [categories, subcategories, products]);
 
   return (
     <AppContext.Provider
@@ -707,10 +743,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isApprovedReseller,
         publicSettings,
         categories,
+        subcategories,
         activeCategories,
         collections,
         products,
         catalogLoading,
+        initializeCatalogSchema,
         tierPricing,
         banners,
         reviews,

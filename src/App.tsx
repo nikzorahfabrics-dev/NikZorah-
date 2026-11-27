@@ -7,6 +7,7 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { WhatsAppButton } from './components/WhatsAppButton';
 import { HomePage } from './pages/HomePage';
 import { ShopPage } from './pages/ShopPage';
 import { ProductDetailsPage } from './pages/ProductDetailsPage';
@@ -116,6 +117,7 @@ const AppShell: React.FC = () => {
       </motion.div>
       {!isAdminRoute && <Footer />}
       {!isAdminRoute && <MobileBottomNav />}
+      <WhatsAppButton />
       <CartDrawer />
       <ToastBanner />
     </div>

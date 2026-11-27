@@ -98,6 +98,24 @@
       },
       "required": ["slug", "nameEn", "active", "sortOrder", "updatedAt"]
     },
+    "Subcategory": {
+      "title": "Subcategory",
+      "description": "Dynamic NikZorah subcategory linked to a parent categorySlug.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "categorySlug": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "nameUr": { "type": "string", "maxLength": 120 },
+        "descriptionEn": { "type": "string", "maxLength": 500 },
+        "descriptionUr": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 512 },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "categorySlug", "nameEn", "active", "sortOrder", "updatedAt"]
+    },
     "Collection": {
       "title": "Collection",
       "description": "Seasonal or curated NikZorah collection.",
@@ -445,6 +463,10 @@
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/Category" },
       "description": "Dynamic product categories."
+    },
+    "/subcategories/{subcategoryId}": {
+      "schema": { "$ref": "#/entities/Subcategory" },
+      "description": "Dynamic product subcategories linked to parent categories."
     },
     "/collections/{collectionId}": {
       "schema": { "$ref": "#/entities/Collection" },

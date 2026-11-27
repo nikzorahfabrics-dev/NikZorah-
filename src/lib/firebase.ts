@@ -16,6 +16,7 @@ export const facebookProvider = new FacebookAuthProvider();
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'nikzorahfabrics@gmail.com';
 export const OFFICIAL_WHATSAPP = '03065257564';
+export const COLLECTION_WHATSAPP = '03427111718';
 
 export enum OperationType {
   CREATE = 'create',

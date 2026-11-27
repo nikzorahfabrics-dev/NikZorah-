@@ -67,6 +67,7 @@ function getIntegrationStatus() {
     whatsappDirect: {
       name: 'Official WhatsApp Direct Link (03065257564)',
       officialNumber: '03065257564',
+      collectionNumber: '03427111718',
       configured: true,
       requiredEnv: [],
     },
@@ -634,11 +635,65 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     res.sendStatus(403);
   });
 
+  const whatsappWebhookFeed: Array<{
+    id: string;
+    text: string;
+    imageUrl?: string;
+    receivedAt: string;
+  }> = [];
+
+  app.get('/api/whatsapp/collection-updates', (_req: Request, res: Response) => {
+    const configured = Boolean(
+      process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
+    );
+    res.json({
+      configured,
+      sourceNumber: '03427111718',
+      updates: whatsappWebhookFeed.slice(0, 12),
+    });
+  });
+
   app.post('/api/whatsapp/webhook', (req: Request, res: Response) => {
     if (!process.env.WHATSAPP_ACCESS_TOKEN || !process.env.WHATSAPP_PHONE_NUMBER_ID) {
       res.status(503).json({ configured: false, error: 'WhatsApp Cloud API credentials not configured.' });
       return;
     }
+
+    try {
+      const payload = req.body as {
+        entry?: Array<{
+          changes?: Array<{
+            value?: {
+              messages?: Array<{
+                id?: string;
+                text?: { body?: string };
+                image?: { caption?: string };
+              }>;
+            };
+          }>;
+        }>;
+      };
+      for (const entry of payload.entry || []) {
+        for (const change of entry.changes || []) {
+          for (const msg of change.value?.messages || []) {
+            const text = msg.text?.body || msg.image?.caption || '';
+            if (text.trim()) {
+              whatsappWebhookFeed.unshift({
+                id: msg.id || `msg_${Date.now()}`,
+                text: text.trim().slice(0, 1500),
+                receivedAt: new Date().toISOString(),
+              });
+              if (whatsappWebhookFeed.length > 24) {
+                whatsappWebhookFeed.pop();
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed webhook envelopes while acknowledging Meta delivery
+    }
+
     res.sendStatus(200);
   });
 

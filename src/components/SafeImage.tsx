@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 
 interface SafeImageProps {
@@ -6,10 +6,23 @@ interface SafeImageProps {
   alt: string;
   className?: string;
   fallbackLabel?: string;
+  showSkeleton?: boolean;
 }
 
-export const SafeImage: React.FC<SafeImageProps> = ({ src, alt, className = '', fallbackLabel }) => {
+export const SafeImage: React.FC<SafeImageProps> = ({
+  src,
+  alt,
+  className = '',
+  fallbackLabel,
+  showSkeleton = false,
+}) => {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    setLoaded(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -27,13 +40,28 @@ export const SafeImage: React.FC<SafeImageProps> = ({ src, alt, className = '', 
   }
 
   return (
-    <img
-      src={src}
-      alt={alt}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className={className}
-      loading="lazy"
-    />
+    <>
+      {showSkeleton && !loaded && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 z-[1] animate-pulse bg-gradient-to-r from-[#ECEAE5] via-[#F7F5F2] to-[#ECEAE5] dark:from-[#1A222B] dark:via-[#242F3D] dark:to-[#1A222B]"
+        />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setFailed(true);
+          setLoaded(true);
+        }}
+        className={`${className} ${
+          showSkeleton && !loaded ? 'opacity-0' : ''
+        }`}
+      />
+    </>
   );
 };

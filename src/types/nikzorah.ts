@@ -85,6 +85,20 @@ export interface SubcategoryDef {
   sortOrder?: number;
 }
 
+export interface SubcategoryDoc {
+  id: string;
+  slug: string;
+  categorySlug: string;
+  nameEn: string;
+  nameUr?: string;
+  descriptionEn?: string;
+  descriptionUr?: string;
+  imageUrl?: string;
+  sortOrder: number;
+  active: boolean;
+  updatedAt?: unknown;
+}
+
 export interface CategoryDoc {
   id: string;
   slug: string;
@@ -357,6 +371,7 @@ export interface PublicSettingsDoc {
   heroDescriptionUr: string;
   logoUrl?: string;
   whatsappNumber: string;
+  collectionWhatsappNumber?: string;
   contactEmail: string;
   aboutUsEn: string;
   aboutUsUr: string;

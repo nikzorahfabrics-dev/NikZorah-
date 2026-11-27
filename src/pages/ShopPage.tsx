@@ -1,11 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { SlidersHorizontal, LayoutGrid, List, Search, Plus } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { productMatchesCategory } from '../contexts/AppContext';
 import { ProductCard } from '../components/ProductCard';
+import { ProductCardSkeleton } from '../components/ProductCardSkeleton';
 import { QuickViewModal } from '../components/QuickViewModal';
 import type { ProductDoc } from '../types/nikzorah';
+
+const INITIAL_PRODUCT_BATCH = 8;
+const PRODUCT_BATCH_STEP = 8;
 
 type ShopMode = 'all' | 'collections' | 'new-arrivals' | 'best-sellers' | 'sale' | 'search';
 
@@ -17,6 +21,7 @@ export const ShopPage: React.FC<{
   const { search } = useLocation();
   const urlParams = new URLSearchParams(search);
   const urlQuery = urlParams.get('q') || '';
+  const urlSub = urlParams.get('sub') || 'all';
 
   const {
     products,
@@ -29,7 +34,7 @@ export const ShopPage: React.FC<{
 
   const initialCat = forcedCategory || slug || 'all';
   const [selectedCategory, setSelectedCategory] = useState(initialCat);
-  const [selectedSubcategory, setSelectedSubcategory] = useState('all');
+  const [selectedSubcategory, setSelectedSubcategory] = useState(urlSub);
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in' | 'low' | 'out'>('all');
   const [selectedBrandOrFabric, setSelectedBrandOrFabric] = useState<string>('all');
   const [brandSearch, setBrandSearch] = useState('');
@@ -39,11 +44,14 @@ export const ShopPage: React.FC<{
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [quickViewProduct, setQuickViewProduct] = useState<ProductDoc | null>(null);
   const [searchInput, setSearchInput] = useState(urlQuery);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_PRODUCT_BATCH);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     setSelectedCategory(forcedCategory || slug || 'all');
-    setSelectedSubcategory('all');
-  }, [forcedCategory, slug]);
+    setSelectedSubcategory(urlSub);
+  }, [forcedCategory, slug, urlSub]);
 
   React.useEffect(() => {
     setSearchInput(urlQuery);
@@ -150,6 +158,52 @@ export const ShopPage: React.FC<{
     searchInput,
     sortBy,
   ]);
+
+  useEffect(() => {
+    setVisibleCount(INITIAL_PRODUCT_BATCH);
+    setIsLoadingMore(false);
+  }, [
+    mode,
+    selectedCategory,
+    selectedSubcategory,
+    availabilityFilter,
+    selectedBrandOrFabric,
+    minPrice,
+    maxPrice,
+    searchInput,
+    sortBy,
+  ]);
+
+  const hasMoreProducts = visibleCount < filteredProducts.length;
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !hasMoreProducts || catalogLoading) return;
+
+    let timeoutId: number | undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry?.isIntersecting || isLoadingMore) return;
+        setIsLoadingMore(true);
+        timeoutId = window.setTimeout(() => {
+          setVisibleCount((prev) => Math.min(filteredProducts.length, prev + PRODUCT_BATCH_STEP));
+          setIsLoadingMore(false);
+        }, 260);
+      },
+      { rootMargin: '220px' }
+    );
+
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+      if (timeoutId) window.clearTimeout(timeoutId);
+    };
+  }, [hasMoreProducts, catalogLoading, isLoadingMore, filteredProducts.length]);
 
   const pageTitle =
     mode === 'new-arrivals'
@@ -411,7 +465,8 @@ export const ShopPage: React.FC<{
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Showing {filteredProducts.length > 0 ? `1–${filteredProducts.length}` : 0} of {products.length} products
+                Showing {visibleProducts.length > 0 ? `1–${visibleProducts.length}` : 0} of{' '}
+                {filteredProducts.length} products
               </p>
 
               <div className="flex items-center gap-2">
@@ -448,11 +503,19 @@ export const ShopPage: React.FC<{
             </div>
 
             {catalogLoading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {[1, 2, 3, 4].map((i) => (
-                  <div key={i} className="h-72 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] animate-pulse" />
-                ))}
-              </div>
+              viewMode === 'list' ? (
+                <div className="space-y-3">
+                  {[1, 2, 3, 4].map((i) => (
+                    <ProductCardSkeleton key={i} layout="list" />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                    <ProductCardSkeleton key={i} layout="grid" />
+                  ))}
+                </div>
+              )
             ) : filteredProducts.length === 0 ? (
               <div className="p-12 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-center space-y-3">
                 <h2 className="font-display text-2xl font-semibold">
@@ -474,15 +537,35 @@ export const ShopPage: React.FC<{
               </div>
             ) : viewMode === 'list' ? (
               <div className="space-y-3">
-                {filteredProducts.map((p) => (
+                {visibleProducts.map((p) => (
                   <ProductCard key={p.id} product={p} layout="list" onQuickView={setQuickViewProduct} />
                 ))}
+                {isLoadingMore &&
+                  [1, 2].map((i) => <ProductCardSkeleton key={`more-list-${i}`} layout="list" />)}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {filteredProducts.map((p) => (
+                {visibleProducts.map((p) => (
                   <ProductCard key={p.id} product={p} layout="grid" onQuickView={setQuickViewProduct} />
                 ))}
+                {isLoadingMore &&
+                  [1, 2, 3, 4].map((i) => <ProductCardSkeleton key={`more-grid-${i}`} layout="grid" />)}
+              </div>
+            )}
+
+            {!catalogLoading && hasMoreProducts && (
+              <div ref={loadMoreSentinelRef} className="pt-4 flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleCount((prev) =>
+                      Math.min(filteredProducts.length, prev + PRODUCT_BATCH_STEP)
+                    )
+                  }
+                  className="px-5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] text-[#1E242B] dark:text-white hover:border-[#F06A28] hover:text-[#F06A28] transition-colors"
+                >
+                  Load More ({filteredProducts.length - visibleProducts.length} remaining)
+                </button>
               </div>
             )}
           </div>

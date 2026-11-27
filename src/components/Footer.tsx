@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Mail, MessageCircle, Phone } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from './BrandLogo';
+import { NewsletterSignup } from './NewsletterSignup';
 
 const BUSINESS_WHATSAPP = '03065257564';
 const BUSINESS_EMAIL = 'nikzorahfabrics@gmail.com';
@@ -13,8 +14,8 @@ export const Footer: React.FC = () => {
 
   return (
     <footer className="bg-[#1E242B] text-[#F8FAFC] dark:bg-[#090D12] border-t border-[#E5E7EB]/10">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10">
-        <div className="space-y-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10">
+        <div className="lg:col-span-4 space-y-4">
           <BrandLogo size="lg" inverted />
           <p className="text-sm text-slate-300 leading-relaxed max-w-xs">
             {t('footerAbout')}
@@ -53,7 +54,7 @@ export const Footer: React.FC = () => {
           </div>
         </div>
 
-        <div>
+        <div className="lg:col-span-2">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">{t('quickLinks')}</h3>
           <ul className="space-y-2.5 text-sm text-slate-300">
             <li><Link to="/shop" className="hover:text-[#F06A28] transition-colors">{t('navShop')}</Link></li>
@@ -73,26 +74,32 @@ export const Footer: React.FC = () => {
           </ul>
         </div>
 
-        <div>
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">Customer Care</h3>
-          <ul className="space-y-2.5 text-sm text-slate-300">
-            <li><Link to="/track-order" className="hover:text-[#F06A28] transition-colors">{t('trackOrder')}</Link></li>
-            <li><Link to="/account" className="hover:text-[#F06A28] transition-colors">{t('account')}</Link></li>
-            <li><Link to="/wishlist" className="hover:text-[#F06A28] transition-colors">{t('wishlist')}</Link></li>
-            <li><Link to="/about" className="hover:text-[#F06A28] transition-colors">{t('navAbout')}</Link></li>
-            <li><Link to="/contact" className="hover:text-[#F06A28] transition-colors">{t('navContact')}</Link></li>
-          </ul>
+        <div className="lg:col-span-3 grid grid-cols-2 gap-6">
+          <div>
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">Customer Care</h3>
+            <ul className="space-y-2.5 text-sm text-slate-300">
+              <li><Link to="/track-order" className="hover:text-[#F06A28] transition-colors">{t('trackOrder')}</Link></li>
+              <li><Link to="/account" className="hover:text-[#F06A28] transition-colors">{t('account')}</Link></li>
+              <li><Link to="/wishlist" className="hover:text-[#F06A28] transition-colors">{t('wishlist')}</Link></li>
+              <li><Link to="/about" className="hover:text-[#F06A28] transition-colors">{t('navAbout')}</Link></li>
+              <li><Link to="/contact" className="hover:text-[#F06A28] transition-colors">{t('navContact')}</Link></li>
+            </ul>
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">{t('policies')}</h3>
+            <ul className="space-y-2.5 text-sm text-slate-300">
+              <li><Link to="/shipping-policy" className="hover:text-[#F06A28] transition-colors">{t('shippingPolicy')}</Link></li>
+              <li><Link to="/return-policy" className="hover:text-[#F06A28] transition-colors">{t('returnPolicy')}</Link></li>
+              <li><Link to="/privacy-policy" className="hover:text-[#F06A28] transition-colors">{t('privacyPolicy')}</Link></li>
+              <li><Link to="/terms" className="hover:text-[#F06A28] transition-colors">{t('termsConditions')}</Link></li>
+              <li><Link to="/faq" className="hover:text-[#F06A28] transition-colors">{t('faq')}</Link></li>
+            </ul>
+          </div>
         </div>
 
-        <div>
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">{t('policies')}</h3>
-          <ul className="space-y-2.5 text-sm text-slate-300">
-            <li><Link to="/shipping-policy" className="hover:text-[#F06A28] transition-colors">{t('shippingPolicy')}</Link></li>
-            <li><Link to="/return-policy" className="hover:text-[#F06A28] transition-colors">{t('returnPolicy')}</Link></li>
-            <li><Link to="/privacy-policy" className="hover:text-[#F06A28] transition-colors">{t('privacyPolicy')}</Link></li>
-            <li><Link to="/terms" className="hover:text-[#F06A28] transition-colors">{t('termsConditions')}</Link></li>
-            <li><Link to="/faq" className="hover:text-[#F06A28] transition-colors">{t('faq')}</Link></li>
-          </ul>
+        <div className="lg:col-span-3 space-y-4">
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-white">{t('newsletterTitle')}</h3>
+          <NewsletterSignup variant="footer" />
         </div>
       </div>
 

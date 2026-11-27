@@ -1,9 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Sparkles, Trash2, Upload, Truck, Layers, Clock, Check } from 'lucide-react';
 import {
-  addDoc,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  Truck,
+  Layers,
+  Clock,
+  Check,
+  MessageCircle,
+  ExternalLink,
+  Wand2,
+} from 'lucide-react';
+import {
   collection,
-  deleteDoc,
   doc,
   serverTimestamp,
   setDoc,
@@ -11,7 +21,23 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { useApp } from '../../contexts/AppContext';
-import { db, handleFirestoreError, OperationType, storage } from '../../lib/firebase';
+import {
+  COLLECTION_WHATSAPP,
+  db,
+  handleFirestoreError,
+  OperationType,
+  storage,
+} from '../../lib/firebase';
+import {
+  buildWhatsAppCollectionLink,
+  parseWhatsappCollectionMessage,
+} from '../../lib/whatsapp';
+import {
+  removeCatalogCategory,
+  removeInventoryProduct,
+  saveCategoryWithSubcategories,
+  saveInventoryProduct,
+} from '../../lib/firestore';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_COLLECTIONS,
@@ -38,7 +64,7 @@ export const AdminCategoriesTab: React.FC<{
   allCategories: CategoryDoc[];
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ allCategories, onAudit }) => {
-  const { showToast } = useApp();
+  const { showToast, initializeCatalogSchema } = useApp();
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -88,28 +114,9 @@ export const AdminCategoriesTab: React.FC<{
   const handleSeedInitialCategories = async () => {
     setSeeding(true);
     try {
-      for (const cat of DEFAULT_CATEGORIES) {
-        await setDoc(doc(db, 'categories', cat.slug), {
-          slug: cat.slug,
-          nameEn: cat.nameEn,
-          nameUr: cat.nameUr || '',
-          descriptionEn: cat.descriptionEn || '',
-          descriptionUr: cat.descriptionUr || '',
-          imageUrl: cat.imageUrl || '',
-          bannerUrl: cat.bannerUrl || '',
-          sortOrder: cat.sortOrder,
-          active: cat.active,
-          visibleOnHome: cat.visibleOnHome ?? true,
-          showWhenEmpty: cat.showWhenEmpty ?? true,
-          filterProfile: cat.filterProfile || 'general',
-          seoTitle: cat.seoTitle || '',
-          seoDescription: cat.seoDescription || '',
-          subcategories: cat.subcategories || [],
-          updatedAt: serverTimestamp(),
-        });
-      }
-      onAudit('SEED_CATEGORIES', 'categories', 'Initialized Fabrics & Watches default categories');
-      showToast('Fabrics & Watches categories initialized in Firestore.', 'success');
+      await initializeCatalogSchema(true);
+      onAudit('SEED_CATEGORIES', 'categories', 'Initialized categories & subcategories schema in Firestore');
+      showToast('Categories & Subcategories initialized in Firestore.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'categories');
     } finally {
@@ -154,7 +161,8 @@ export const AdminCategoriesTab: React.FC<{
     }
 
     try {
-      await setDoc(doc(db, 'categories', cleanSlug), {
+      const boundedSubs = subcategories.slice(0, 30);
+      await saveCategoryWithSubcategories(cleanSlug, {
         slug: cleanSlug,
         nameEn: catForm.nameEn.trim(),
         nameUr: catForm.nameUr.trim(),
@@ -170,15 +178,14 @@ export const AdminCategoriesTab: React.FC<{
         launchAt: catForm.launchAt.trim(),
         seoTitle: catForm.seoTitle.trim(),
         seoDescription: catForm.seoDescription.trim(),
-        subcategories: subcategories.slice(0, 30),
-        updatedAt: serverTimestamp(),
+        subcategories: boundedSubs,
       });
       onAudit(
         editingSlug ? 'UPDATE_CATEGORY' : 'CREATE_CATEGORY',
         `categories/${cleanSlug}`,
         `Saved category ${catForm.nameEn} (active=${catForm.active})`
       );
-      showToast(`Category "${catForm.nameEn}" saved.`, 'success');
+      showToast(`Category "${catForm.nameEn}" & subcategories saved.`, 'success');
       resetForm();
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `categories/${cleanSlug}`);
@@ -535,7 +542,7 @@ export const AdminCategoriesTab: React.FC<{
                     <button
                       type="button"
                       onClick={async () => {
-                        await deleteDoc(doc(db, 'categories', c.id || c.slug));
+                        await removeCatalogCategory(c.id || c.slug);
                         setConfirmDeleteSlug(null);
                         onAudit('DELETE_CATEGORY', `categories/${c.slug}`, `Deleted category ${c.nameEn}`);
                         showToast('Category deleted.', 'info');
@@ -605,11 +612,15 @@ export const AdminProductsTab: React.FC<{
   searchQuery?: string;
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ allProducts, allCategories, searchQuery = '', onAudit }) => {
-  const { categories, collections, tierPricing, showToast } = useApp();
+  const { categories, collections, tierPricing, publicSettings, showToast } = useApp();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [draftingCopy, setDraftingCopy] = useState(false);
+  const [waPostText, setWaPostText] = useState('');
+  const [waConfirming, setWaConfirming] = useState(false);
+
+  const collectionWaNumber = publicSettings.collectionWhatsappNumber || COLLECTION_WHATSAPP;
 
   const catOptions =
     allCategories && allCategories.length > 0
@@ -692,22 +703,32 @@ export const AdminProductsTab: React.FC<{
   }, [allProducts, searchQuery]);
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
     setUploading(true);
     try {
-      const storageRef = ref(storage, `products/${Date.now()}_${file.name}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const storageRef = ref(storage, `products/${Date.now()}_${file.name}`);
+        await uploadBytes(storageRef, file);
+        const url = await getDownloadURL(storageRef);
+        uploadedUrls.push(url);
+      }
       setForm((prev) => ({
         ...prev,
-        imagesText: prev.imagesText ? `${prev.imagesText}\n${url}` : url,
+        imagesText: prev.imagesText
+          ? `${prev.imagesText}\n${uploadedUrls.join('\n')}`
+          : uploadedUrls.join('\n'),
       }));
-      showToast('Original product photo uploaded to Firebase Storage.', 'success');
+      showToast(
+        `${uploadedUrls.length} product photo${uploadedUrls.length > 1 ? 's' : ''} uploaded to Firebase Storage.`,
+        'success'
+      );
     } catch {
       showToast('Upload failed. Ensure Firebase Storage is enabled or paste an image URL.', 'error');
     } finally {
       setUploading(false);
+      e.target.value = '';
     }
   };
 
@@ -826,31 +847,16 @@ export const AdminProductsTab: React.FC<{
     };
 
     try {
-      let productId = editingId;
-      if (editingId) {
-        await updateDoc(doc(db, 'products', editingId), payload);
-        onAudit('UPDATE_PRODUCT', `products/${editingId}`, `Updated product ${form.code}`);
-      } else {
-        const refDoc = await addDoc(collection(db, 'products'), {
-          ...payload,
-          salesCount: 0,
-          viewsCount: 0,
-          createdAt: serverTimestamp(),
-        });
-        productId = refDoc.id;
-        onAudit('CREATE_PRODUCT', `products/${productId}`, `Created product ${form.code}`);
-      }
-
-      // Store unit cost price in tierPricing subcollection cleanly for P&L compatibility
-      if (productId && Number(form.costPrice) > 0) {
-        await setDoc(doc(db, 'products', productId, 'tierPricing', 'wholesale'), {
-          productId,
-          tier: 'wholesale',
-          price: 0,
-          costPrice: Number(form.costPrice),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      const savedId = await saveInventoryProduct(
+        editingId,
+        payload,
+        Number(form.costPrice) > 0 ? Number(form.costPrice) : undefined
+      );
+      onAudit(
+        editingId ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT',
+        `products/${savedId}`,
+        `${editingId ? 'Updated' : 'Created'} product ${form.code}`
+      );
 
       setEditingId(null);
       setForm(initialForm);
@@ -918,7 +924,7 @@ export const AdminProductsTab: React.FC<{
 
   const handleDelete = async (id: string, code: string) => {
     try {
-      await deleteDoc(doc(db, 'products', id));
+      await removeInventoryProduct(id);
       setConfirmDeleteId(null);
       onAudit('DELETE_PRODUCT', `products/${id}`, `Deleted ${code}`);
       showToast('Product deleted.', 'info');
@@ -927,8 +933,177 @@ export const AdminProductsTab: React.FC<{
     }
   };
 
+  const applyWhatsappToForm = () => {
+    if (!waPostText.trim()) {
+      showToast('Paste the collection details you want to add first.', 'error');
+      return;
+    }
+    const parsed = parseWhatsappCollectionMessage(waPostText);
+    const hasCategory = catOptions.some((c) => c.slug === parsed.categorySlug);
+    setForm((prev) => ({
+      ...prev,
+      code: parsed.code || prev.code,
+      nameEn: parsed.nameEn || prev.nameEn,
+      categorySlug: hasCategory ? parsed.categorySlug : prev.categorySlug,
+      fabric: parsed.fabric,
+      pieceType: parsed.pieceType,
+      retailPrice: parsed.retailPrice || prev.retailPrice,
+      colorsText: parsed.colorsText,
+      variantsText: parsed.variantsText,
+      descriptionEn: parsed.descriptionEn,
+      imagesText: parsed.imagesText
+        ? prev.imagesText
+          ? `${prev.imagesText}\n${parsed.imagesText}`
+          : parsed.imagesText
+        : prev.imagesText,
+    }));
+    showToast('Exact details loaded into the product form. Review and click Save to publish.', 'success');
+  };
+
+  const handleAllDetailsApprovedDirectAdd = async () => {
+    if (!waPostText.trim()) {
+      showToast('Paste the collection details and attach pictures first.', 'error');
+      return;
+    }
+    const parsed = parseWhatsappCollectionMessage(waPostText);
+    const hasCategory = catOptions.some((c) => c.slug === parsed.categorySlug);
+    const mergedCode = parsed.code || form.code.trim();
+    const mergedName = parsed.nameEn || form.nameEn.trim();
+    const mergedPrice = parsed.retailPrice || Number(form.retailPrice);
+    const mergedImages = Array.from(
+      new Set([
+        ...form.imagesText.split('\n').map((s) => s.trim()).filter(Boolean),
+        ...parsed.imagesText.split('\n').map((s) => s.trim()).filter(Boolean),
+      ])
+    );
+
+    if (!mergedCode || !mergedName || !mergedPrice || mergedImages.length === 0) {
+      applyWhatsappToForm();
+      showToast(
+        'Loaded into form — ensure Product Code, Name, Price, and at least 1 picture are set, then save.',
+        'info'
+      );
+      return;
+    }
+
+    setWaConfirming(true);
+    try {
+      const colors = parsed.colorsText.split(',').map((s) => s.trim()).filter(Boolean);
+      const variants = parsed.variantsText.split(',').map((s) => s.trim()).filter(Boolean);
+      const savedId = await saveInventoryProduct(null, {
+        code: mergedCode,
+        nameEn: mergedName,
+        nameUr: '',
+        descriptionEn: parsed.descriptionEn,
+        descriptionUr: '',
+        categorySlug: hasCategory ? parsed.categorySlug : form.categorySlug,
+        subcategorySlug: '',
+        collectionSlug: '',
+        fabric: parsed.fabric,
+        pieceType: parsed.pieceType,
+        season: '',
+        retailPrice: mergedPrice,
+        originalPrice: 0,
+        salePrice: 0,
+        stockQuantity: Math.max(0, Number(form.stockQuantity) || 0),
+        lowStockThreshold: Math.max(1, Number(form.lowStockThreshold) || 5),
+        isPreOrder: false,
+        images: mergedImages,
+        colors,
+        variants,
+        featured: false,
+        isNewArrival: true,
+        published: true,
+        updatedAt: serverTimestamp(),
+      });
+      onAudit(
+        'OWNER_APPROVED_WA_ADD',
+        `products/${savedId}`,
+        `Added ${mergedCode} (${mergedImages.length} photos) on owner confirmation`
+      );
+      setWaPostText('');
+      setForm(initialForm);
+      showToast(`All details add OK — "${mergedName}" (${mergedCode}) added directly with ${mergedImages.length} photo(s).`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'products');
+    } finally {
+      setWaConfirming(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Manual Daily Collection Helper (03427111718) */}
+      <div className={`${cardCls} p-6 space-y-4 border-l-4 border-l-[#25D366]`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
+                <MessageCircle className="w-3.5 h-3.5" />
+                Collection WhatsApp: {collectionWaNumber}
+              </span>
+            </div>
+            <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
+              Manual Collection Entry Helper ({collectionWaNumber})
+            </h2>
+            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] max-w-2xl leading-relaxed">
+              Nothing is ever imported automatically from WhatsApp. Paste your exact details from{' '}
+              <span className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                {collectionWaNumber}
+              </span>{' '}
+              and attach collection pictures, then either preview in the form or click{' '}
+              <strong>All Details Add OK</strong> to publish directly.
+            </p>
+          </div>
+          <a
+            href={buildWhatsAppCollectionLink(undefined, collectionWaNumber)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#25D366] text-white hover:bg-[#1EBE5D] transition-colors shrink-0"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Open WhatsApp {collectionWaNumber}</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
+
+        <textarea
+          rows={4}
+          value={waPostText}
+          onChange={(e) => setWaPostText(e.target.value)}
+          placeholder={`Paste the exact product details & image links from ${collectionWaNumber} here...`}
+          className={`${inputCls} w-full`}
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={applyWhatsappToForm}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white hover:border-[#F06A28] hover:text-[#F06A28] transition-colors"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>Load Exact Details into Form</span>
+            </button>
+            <button
+              type="button"
+              disabled={waConfirming}
+              onClick={handleAllDetailsApprovedDirectAdd}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white transition-colors disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{waConfirming ? 'Adding...' : 'All Details Add OK — Publish Direct'}</span>
+            </button>
+          </div>
+
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] text-[#1E242B] dark:text-white cursor-pointer">
+            <Upload className="w-3.5 h-3.5 text-[#6366F1]" />
+            <span>{uploading ? 'Uploading photos...' : 'Attach Collection Pictures'}</span>
+            <input type="file" accept="image/*" multiple onChange={handleImageUpload} className="hidden" />
+          </label>
+        </div>
+      </div>
+
       <form onSubmit={handleSaveProduct} className={`${cardCls} p-6 space-y-5`}>
         <div className="flex items-center justify-between">
           <div>

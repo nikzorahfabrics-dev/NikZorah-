@@ -12,31 +12,108 @@ import {
   updateProfile,
   type ConfirmationResult,
 } from 'firebase/auth';
-import { Mail, Lock, Phone, User as UserIcon, Eye, EyeOff, CheckCircle2, RefreshCw } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  Phone,
+  RefreshCw,
+  User as UserIcon,
+} from 'lucide-react';
 import { auth } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from '../components/BrandLogo';
 
 type AuthTab = 'login' | 'register' | 'otp' | 'forgot';
 
-function formatAuthError(err: unknown): string {
+function formatAuthError(err: unknown): {
+  message: string;
+  isOperationNotAllowed: boolean;
+  isUnauthorizedDomain: boolean;
+} {
   const code = (err as { code?: string })?.code || '';
+  if (code.includes('operation-not-allowed')) {
+    return {
+      message:
+        'This sign-in method (Email/Password or Phone) is not enabled in Firebase Authentication yet. You can continue immediately with Google below, or enable this provider in Firebase Console.',
+      isOperationNotAllowed: true,
+      isUnauthorizedDomain: false,
+    };
+  }
+  if (code.includes('unauthorized-domain')) {
+    return {
+      message:
+        'This app domain is not listed under Firebase Authentication Authorized Domains yet. Add the current hostname in Firebase Console → Authentication → Settings → Authorized domains.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: true,
+    };
+  }
   if (code.includes('wrong-password') || code.includes('invalid-credential')) {
-    return 'Incorrect email or password. Please check your credentials and try again.';
+    return {
+      message: 'Incorrect email or password. Please check your credentials and try again.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
+  }
+  if (code.includes('invalid-email')) {
+    return {
+      message: 'Please enter a valid email address.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
   }
   if (code.includes('user-not-found')) {
-    return 'No NikZorah account found with this email address.';
+    return {
+      message: 'No NikZorah account found with this email address.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
   }
   if (code.includes('email-already-in-use')) {
-    return 'An account with this email already exists. Try signing in instead.';
+    return {
+      message: 'An account with this email already exists. Try signing in instead.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
   }
   if (code.includes('weak-password')) {
-    return 'Password should be at least 6 characters long.';
+    return {
+      message: 'Password should be at least 6 characters long.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
+  }
+  if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
+    return {
+      message: 'Google sign-in popup was closed before completing. Please try again.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
+  }
+  if (code.includes('popup-blocked')) {
+    return {
+      message: 'Sign-in popup was blocked by your browser. Please allow popups and try again.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
   }
   if (code.includes('too-many-requests')) {
-    return 'Too many attempts. Please wait a few moments before trying again.';
+    return {
+      message: 'Too many attempts. Please wait a few moments before trying again.',
+      isOperationNotAllowed: false,
+      isUnauthorizedDomain: false,
+    };
   }
-  return (err as { message?: string })?.message || 'Authentication failed. Please try again.';
+  return {
+    message: (err as { message?: string })?.message || 'Authentication failed. Please try again.',
+    isOperationNotAllowed: false,
+    isUnauthorizedDomain: false,
+  };
 }
 
 export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'login' }) => {
@@ -57,15 +134,23 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [providerDisabledNotice, setProviderDisabledNotice] = useState<'email' | 'phone' | null>(null);
+  const [domainNotice, setDomainNotice] = useState(false);
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
+
+  const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
 
   useEffect(() => {
     setTab(initialTab);
     setErrorMsg(null);
+    setProviderDisabledNotice(null);
+    setDomainNotice(false);
   }, [initialTab]);
 
   useEffect(() => {
-    if (user?.emailVerified) {
+    if (user && (user.emailVerified || !user.email)) {
       navigate(redirectPath, { replace: true });
     }
   }, [user, navigate, redirectPath]);
@@ -73,15 +158,22 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setErrorMsg(null);
+    setProviderDisabledNotice(null);
+    setDomainNotice(false);
     try {
       const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
       await signInWithPopup(auth, provider);
-      showToast('Signed in to NikZorah.', 'success');
-      navigate(redirectPath);
+      showToast(
+        language === 'ur' ? 'نک زورا میں خوش آمدید۔' : 'Signed in to NikZorah.',
+        'success'
+      );
+      navigate(redirectPath, { replace: true });
     } catch (err) {
-      const msg = formatAuthError(err);
-      setErrorMsg(msg);
-      showToast(msg, 'error');
+      const { message, isUnauthorizedDomain } = formatAuthError(err);
+      setErrorMsg(message);
+      if (isUnauthorizedDomain) setDomainNotice(true);
+      showToast(message, 'error');
     } finally {
       setLoading(false);
     }
@@ -90,6 +182,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setProviderDisabledNotice(null);
+    setDomainNotice(false);
 
     if (tab === 'register' && password !== confirmPassword) {
       setErrorMsg('Passwords do not match.');
@@ -104,7 +198,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           showToast('Please verify your email address to unlock checkout.', 'info');
         } else {
           showToast('Welcome back to NikZorah.', 'success');
-          navigate(redirectPath);
+          navigate(redirectPath, { replace: true });
         }
       } else if (tab === 'register') {
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
@@ -119,9 +213,11 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         setTab('login');
       }
     } catch (err) {
-      const msg = formatAuthError(err);
-      setErrorMsg(msg);
-      showToast(msg, 'error');
+      const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err);
+      setErrorMsg(message);
+      if (isOperationNotAllowed) setProviderDisabledNotice('email');
+      if (isUnauthorizedDomain) setDomainNotice(true);
+      showToast(message, 'error');
     } finally {
       setLoading(false);
     }
@@ -131,6 +227,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     e.preventDefault();
     setLoading(true);
     setErrorMsg(null);
+    setProviderDisabledNotice(null);
+    setDomainNotice(false);
     try {
       if (!recaptchaRef.current) {
         recaptchaRef.current = new RecaptchaVerifier(auth, 'nz-recaptcha-container', {
@@ -141,9 +239,11 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       setConfirmResult(result);
       showToast('Verification OTP sent to your phone.', 'success');
     } catch (err) {
-      const msg = formatAuthError(err);
-      setErrorMsg(msg);
-      showToast(msg, 'error');
+      const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err);
+      setErrorMsg(message);
+      if (isOperationNotAllowed) setProviderDisabledNotice('phone');
+      if (isUnauthorizedDomain) setDomainNotice(true);
+      showToast(message, 'error');
     } finally {
       setLoading(false);
     }
@@ -157,10 +257,10 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     try {
       await confirmResult.confirm(otpCode.trim());
       showToast('Phone number verified and signed in.', 'success');
-      navigate(redirectPath);
+      navigate(redirectPath, { replace: true });
     } catch (err) {
-      const msg = formatAuthError(err);
-      setErrorMsg(msg);
+      const { message } = formatAuthError(err);
+      setErrorMsg(message);
       showToast('Invalid verification code.', 'error');
     } finally {
       setLoading(false);
@@ -177,7 +277,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           <div className="space-y-1.5">
             <h1 className="font-display text-2xl font-semibold">Verify Your Email</h1>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-              We sent a verification link to <strong className="text-[#1E242B] dark:text-white">{user.email}</strong>. Verify your email so you can place orders and track deliveries.
+              We sent a verification link to{' '}
+              <strong className="text-[#1E242B] dark:text-white">{user.email}</strong>. Verify your
+              email so you can place orders and track deliveries.
             </p>
           </div>
           <div className="space-y-2.5">
@@ -230,16 +332,20 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
 
   return (
     <div className="min-h-[78vh] bg-[#F8F9FB] dark:bg-[#0F1419] py-12 px-4 flex items-center justify-center">
-      <div className="max-w-md w-full p-7 sm:p-8 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-sm space-y-6">
+      <div className="max-w-md w-full p-7 sm:p-8 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-sm space-y-5">
         <div className="text-center space-y-2">
           <div className="inline-flex justify-center">
             <BrandLogo size="md" />
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold pt-1">
             {tab === 'login'
-              ? language === 'ur' ? 'نک زورا میں سائن ان کریں' : 'Sign In to NikZorah'
+              ? language === 'ur'
+                ? 'نک زورا میں سائن ان کریں'
+                : 'Sign In to NikZorah'
               : tab === 'register'
-              ? language === 'ur' ? 'نیا اکاؤنٹ بنائیں' : 'Create Your Account'
+              ? language === 'ur'
+                ? 'نیا اکاؤنٹ بنائیں'
+                : 'Create Your Account'
               : tab === 'otp'
               ? 'Phone Verification'
               : 'Reset Password'}
@@ -247,6 +353,53 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
             Manage your orders, wishlist, saved addresses, and Cash on Delivery checkout.
           </p>
+        </div>
+
+        {/* Instant 1-Click Google Sign-In / Sign-Up (Enabled by Default) */}
+        <button
+          type="button"
+          onClick={handleGoogleSignIn}
+          disabled={loading}
+          className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#1E242B] text-white hover:bg-[#11171E] dark:bg-white dark:text-[#1E242B] dark:hover:bg-[#F4F2EE] transition-colors inline-flex items-center justify-center gap-2.5 shadow-xs disabled:opacity-50"
+        >
+          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="#4285F4"
+              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+            />
+            <path
+              fill="#34A853"
+              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+            />
+            <path
+              fill="#EA4335"
+              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+            />
+          </svg>
+          <span>
+            {tab === 'register'
+              ? language === 'ur'
+                ? 'گوگل کے ساتھ نیا اکاؤنٹ بنائیں'
+                : 'Sign Up with Google (Instant)'
+              : language === 'ur'
+              ? 'گوگل کے ساتھ سائن ان کریں'
+              : 'Continue with Google'}
+          </span>
+        </button>
+
+        <div className="relative py-0.5">
+          <div className="absolute inset-0 flex items-center">
+            <div className="w-full border-t border-[#E5E7EB] dark:border-[#26313E]" />
+          </div>
+          <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
+            <span className="bg-white dark:bg-[#161D24] px-3 text-[#64748B]">
+              Or use email / phone
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#F4F2EE] dark:bg-[#1A222B] text-xs font-medium">
@@ -264,6 +417,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               onClick={() => {
                 setTab(item.id);
                 setErrorMsg(null);
+                setProviderDisabledNotice(null);
+                setDomainNotice(false);
               }}
               className={`py-2 rounded-lg transition-colors whitespace-nowrap ${
                 tab === item.id
@@ -277,8 +432,56 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         </div>
 
         {errorMsg && (
-          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-            {errorMsg}
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">{errorMsg}</p>
+            </div>
+            {(providerDisabledNotice || domainNotice) && (
+              <div className="pt-2 border-t border-red-200/80 dark:border-red-900/60 space-y-2 text-[11px]">
+                <p className="font-semibold text-[#1E242B] dark:text-white">
+                  {domainNotice
+                    ? 'Authorize Domain in Firebase Console:'
+                    : `Enable ${providerDisabledNotice === 'email' ? 'Email/Password' : 'Phone'} in Firebase Console:`}
+                </p>
+                {domainNotice ? (
+                  <ol className="list-decimal list-inside space-y-1 text-[#475569] dark:text-slate-300">
+                    <li>Open Authentication → Settings → Authorized domains.</li>
+                    <li>
+                      Add <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-[#0F1419] font-mono-tabular">{currentHost}</code> and click Add.
+                    </li>
+                  </ol>
+                ) : (
+                  <ol className="list-decimal list-inside space-y-1 text-[#475569] dark:text-slate-300">
+                    <li>Open Firebase Console → Authentication → Sign-in method.</li>
+                    <li>
+                      Enable <strong>{providerDisabledNotice === 'email' ? 'Email/Password' : 'Phone'}</strong> and click Save.
+                    </li>
+                    <li>Also ensure Authorized domains includes <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-[#0F1419] font-mono-tabular">{currentHost}</code>.</li>
+                  </ol>
+                )}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {!domainNotice && (
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      className="px-3 py-1.5 rounded-md bg-[#F06A28] text-white font-semibold hover:bg-[#D9581A]"
+                    >
+                      Sign In with Google
+                    </button>
+                  )}
+                  <a
+                    href={domainNotice ? firebaseAuthSettingsUrl : firebaseProvidersUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] text-[#1E242B] dark:text-white font-medium hover:border-[#F06A28]"
+                  >
+                    <span>{domainNotice ? 'Authorized Domains' : 'Sign-in Providers'}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -400,30 +603,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         )}
 
         <div id="nz-recaptcha-container" />
-
-        <div className="relative py-1">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-[#E5E7EB] dark:border-[#26313E]" />
-          </div>
-          <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
-            <span className="bg-white dark:bg-[#161D24] px-3 text-[#64748B]">Or</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={loading}
-          className="w-full py-2.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] hover:bg-[#F8F9FB] dark:hover:bg-[#1A222B] transition-colors inline-flex items-center justify-center gap-2.5"
-        >
-          <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-          </svg>
-          <span>Continue with Google</span>
-        </button>
 
         <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] text-center text-[11px] text-[#64748B]">
           Need assistance?{' '}

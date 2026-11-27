@@ -178,6 +178,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSubcategory(data) {
+      return data.keys().hasAll(['slug', 'categorySlug', 'nameEn', 'active', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly([
+          'slug', 'categorySlug', 'nameEn', 'nameUr', 'descriptionEn', 'descriptionUr',
+          'imageUrl', 'sortOrder', 'active', 'updatedAt'
+        ])
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 80
+        && data.categorySlug is string && data.categorySlug.size() >= 2 && data.categorySlug.size() <= 80
+        && data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 100
+        && optStr(data, 'nameUr', 120)
+        && optStr(data, 'descriptionEn', 500)
+        && optStr(data, 'descriptionUr', 500)
+        && optStr(data, 'imageUrl', 512)
+        && data.sortOrder is number
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCollection(data) {
       return data.keys().hasAll(['slug', 'nameEn', 'active', 'updatedAt'])
         && data.keys().hasOnly(['slug', 'nameEn', 'nameUr', 'descriptionEn', 'descriptionUr', 'bannerUrl', 'season', 'active', 'updatedAt'])
@@ -418,6 +436,14 @@ service cloud.firestore {
       allow list: if resource.data.active == true || isProductStaff();
       allow create, update: if isValidId(categoryId) && isProductStaff() && isValidCategory(incoming()) && incoming().updatedAt == request.time;
       allow delete: if isValidId(categoryId) && isProductStaff();
+    }
+
+    // Subcategories
+    match /subcategories/{subcategoryId} {
+      allow get: if isValidId(subcategoryId) && (resource.data.active == true || isProductStaff());
+      allow list: if resource.data.active == true || isProductStaff();
+      allow create, update: if isValidId(subcategoryId) && isProductStaff() && isValidSubcategory(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(subcategoryId) && isProductStaff();
     }
 
     // Collections

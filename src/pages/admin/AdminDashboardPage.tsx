@@ -1639,7 +1639,15 @@ export const AdminDashboardPage: React.FC = () => {
                 <input
                   value={cmsForm.whatsappNumber}
                   onChange={(e) => setCmsForm({ ...cmsForm, whatsappNumber: e.target.value })}
-                  placeholder="WhatsApp Number"
+                  placeholder="Customer Care WhatsApp (03065257564)"
+                  className={`${inputCls} font-mono-tabular`}
+                />
+                <input
+                  value={cmsForm.collectionWhatsappNumber || ''}
+                  onChange={(e) =>
+                    setCmsForm({ ...cmsForm, collectionWhatsappNumber: e.target.value })
+                  }
+                  placeholder="Daily Collection WhatsApp (03427111718)"
                   className={`${inputCls} font-mono-tabular`}
                 />
                 <input

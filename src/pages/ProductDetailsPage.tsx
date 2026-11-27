@@ -86,7 +86,9 @@ export const ProductDetailsPage: React.FC = () => {
   const [quantity, setQuantity] = useState(1);
 
   const [reviewRating, setReviewRating] = useState(5);
+  const [hoverRating, setHoverRating] = useState(0);
   const [reviewComment, setReviewComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
   const [canReviewOrderId, setCanReviewOrderId] = useState<string | null>(null);
   const [alertSaving, setAlertSaving] = useState(false);
 
@@ -189,21 +191,30 @@ export const ProductDetailsPage: React.FC = () => {
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !canReviewOrderId) return;
+    const cleanComment = reviewComment.trim();
+    if (cleanComment.length < 3 || cleanComment.length > 1500) {
+      showToast('Please write between 3 and 1,500 characters for your review.', 'error');
+      return;
+    }
+    setSubmittingReview(true);
     try {
       await addDoc(collection(db, 'reviews'), {
         productId: product.id,
         orderId: canReviewOrderId,
         userId: user.uid,
-        authorName: userAccount?.displayName || user.displayName || 'NikZorah Client',
-        rating: reviewRating,
-        comment: reviewComment.trim(),
+        authorName: (userAccount?.displayName || user.displayName || 'NikZorah Client').slice(0, 100),
+        rating: Math.min(5, Math.max(1, reviewRating)),
+        comment: cleanComment,
         approved: false,
         createdAt: serverTimestamp(),
       });
       setReviewComment('');
-      showToast('Review submitted for moderation.', 'success');
+      setReviewRating(5);
+      showToast('Thank you! Your review has been submitted for verification.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'reviews');
+    } finally {
+      setSubmittingReview(false);
     }
   };
 
@@ -328,7 +339,7 @@ export const ProductDetailsPage: React.FC = () => {
                       <Star
                         key={i}
                         className={`w-4 h-4 ${
-                          i < Math.round(avgRating || 5)
+                          productReviews.length > 0 && i < Math.round(avgRating)
                             ? 'fill-current text-amber-400'
                             : 'text-slate-200 dark:text-slate-700'
                         }`}
@@ -336,7 +347,9 @@ export const ProductDetailsPage: React.FC = () => {
                     ))}
                   </div>
                   <span className="text-xs text-[#64748B] font-mono-tabular">
-                    ({productReviews.length})
+                    {productReviews.length > 0
+                      ? `${avgRating.toFixed(1)} (${productReviews.length})`
+                      : '(0 reviews)'}
                   </span>
                 </div>
                 <span className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
@@ -566,68 +579,174 @@ export const ProductDetailsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Verified Reviews */}
-        <section className="pt-8 border-t border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-7 space-y-4">
-            <h2 className="font-display text-2xl font-semibold">
-              Verified Customer Reviews ({productReviews.length})
-            </h2>
+        {/* Star-Rating & Verified Customer Reviews */}
+        <section className="pt-10 border-t border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-7 space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2 className="font-display text-2xl font-semibold">
+                  Customer Ratings &amp; Reviews
+                </h2>
+                <p className="text-xs text-[#64748B] mt-1">
+                  {isWatch
+                    ? 'Verified feedback on dial finish, strap comfort, and timekeeping.'
+                    : 'Verified feedback on fabric hand-feel, embroidery, print clarity, and drape.'}
+                </p>
+              </div>
+              {productReviews.length > 0 && (
+                <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]">
+                  <span className="font-mono-tabular text-2xl font-semibold text-[#1E242B] dark:text-white">
+                    {avgRating.toFixed(1)}
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-0.5 text-amber-400">
+                      {Array.from({ length: 5 }).map((_, i) => (
+                        <Star
+                          key={i}
+                          className={`w-3.5 h-3.5 ${
+                            i < Math.round(avgRating)
+                              ? 'fill-current text-amber-400'
+                              : 'text-slate-200 dark:text-slate-700'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-[#64748B] font-mono-tabular">
+                      {productReviews.length} verified {productReviews.length === 1 ? 'review' : 'reviews'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {productReviews.length > 0 && (
+              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-1.5">
+                {[5, 4, 3, 2, 1].map((star) => {
+                  const count = productReviews.filter((r) => Math.round(r.rating) === star).length;
+                  const pct = Math.round((count / productReviews.length) * 100);
+                  return (
+                    <div key={star} className="flex items-center gap-2.5 text-xs">
+                      <span className="w-8 font-mono-tabular text-[#475569] dark:text-[#94A3B8]">
+                        {star}★
+                      </span>
+                      <div className="flex-1 h-2 rounded-full bg-[#E5E7EB] dark:bg-[#26313E] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#F06A28]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="w-8 text-right font-mono-tabular text-[#64748B]">{count}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {productReviews.length === 0 ? (
-              <p className="text-xs text-[#64748B]">
-                No verified reviews yet for this product.
-              </p>
+              <div className="p-6 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B]">
+                No verified reviews yet for this {isWatch ? 'watch' : 'fabric'}. Be the first verified buyer to share feedback!
+              </div>
             ) : (
               <div className="space-y-3">
                 {productReviews.map((rev) => (
                   <div
                     key={rev.id}
-                    className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-1.5"
+                    className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-xs">{rev.authorName}</span>
-                      <span className="text-xs font-mono-tabular text-amber-500">{'★'.repeat(rev.rating)}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-xs text-[#1E242B] dark:text-white">
+                        {rev.authorName}
+                      </span>
+                      <div className="flex items-center gap-0.5 text-amber-400">
+                        {Array.from({ length: 5 }).map((_, i) => (
+                          <Star
+                            key={i}
+                            className={`w-3.5 h-3.5 ${
+                              i < rev.rating ? 'fill-current text-amber-400' : 'text-slate-200 dark:text-slate-700'
+                            }`}
+                          />
+                        ))}
+                      </div>
                     </div>
-                    <p className="text-xs text-[#475569] dark:text-[#94A3B8]">{rev.comment}</p>
+                    <p className="text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed">{rev.comment}</p>
                   </div>
                 ))}
               </div>
             )}
           </div>
 
-          <div className="lg:col-span-5 p-6 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4 h-fit">
-            <h3 className="font-display text-xl font-semibold">Write a Review</h3>
-            {!user ? (
-              <p className="text-xs text-[#64748B]">
-                Please <Link to="/login" className="text-[#F06A28] underline">sign in</Link> with a verified purchase to leave a review.
+          <div className="lg:col-span-5 p-6 rounded-2xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4 h-fit">
+            <div>
+              <h3 className="font-display text-xl font-semibold">Rate &amp; Review This Item</h3>
+              <p className="text-xs text-[#64748B] mt-1">
+                {isWatch
+                  ? 'Share your thoughts on build quality, dial finish, and strap comfort.'
+                  : 'Share your thoughts on fabric feel, color accuracy, and stitching suitability.'}
               </p>
+            </div>
+
+            {!user ? (
+              <div className="space-y-3 text-xs text-[#64748B]">
+                <p>
+                  Please <Link to={`/login?redirect=/product/${product.id}`} className="text-[#F06A28] font-medium underline">sign in</Link> with a verified purchase to rate and review this item.
+                </p>
+              </div>
             ) : !canReviewOrderId ? (
-              <p className="text-xs text-[#64748B]">
-                Only customers who have ordered this NikZorah product can submit a verified review.
+              <p className="text-xs text-[#64748B] leading-relaxed">
+                Verified buyers who have ordered this NikZorah {isWatch ? 'watch' : 'fabric'} can submit a star rating and review right here.
               </p>
             ) : (
-              <form onSubmit={handleReviewSubmit} className="space-y-3">
-                <select
-                  value={reviewRating}
-                  onChange={(e) => setReviewRating(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
-                >
-                  {[5, 4, 3, 2, 1].map((n) => (
-                    <option key={n} value={n}>{n} Stars</option>
-                  ))}
-                </select>
+              <form onSubmit={handleReviewSubmit} className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-[#1E242B] dark:text-white">
+                    Your Rating ({hoverRating || reviewRating}/5)
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((starValue) => {
+                      const active = starValue <= (hoverRating || reviewRating);
+                      return (
+                        <button
+                          key={starValue}
+                          type="button"
+                          onMouseEnter={() => setHoverRating(starValue)}
+                          onMouseLeave={() => setHoverRating(0)}
+                          onClick={() => setReviewRating(starValue)}
+                          aria-label={`Rate ${starValue} out of 5 stars`}
+                          className="p-1 rounded-md transition-transform hover:scale-110"
+                        >
+                          <Star
+                            className={`w-6 h-6 ${
+                              active
+                                ? 'fill-current text-amber-400'
+                                : 'text-slate-300 dark:text-slate-700'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <textarea
                   required
+                  minLength={3}
+                  maxLength={1500}
                   rows={3}
                   value={reviewComment}
                   onChange={(e) => setReviewComment(e.target.value)}
-                  placeholder="Share your authentic review..."
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                  placeholder={
+                    isWatch
+                      ? 'How do you find the dial, strap, and overall finish?'
+                      : 'How was the fabric quality, color, and feel?'
+                  }
+                  className="w-full px-3 py-2.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#1E242B] text-white"
+                  disabled={submittingReview}
+                  className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white transition-colors disabled:opacity-50"
                 >
-                  Submit Review
+                  {submittingReview ? 'Submitting...' : 'Submit Review'}
                 </button>
               </form>
             )}
