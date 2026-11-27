@@ -191,18 +191,22 @@ export async function saveCategoryWithSubcategories(
 export async function saveInventoryProduct(
   productId: string | null,
   payload: Record<string, unknown>,
-  costPrice?: number
+  costPrice?: number,
+  tierPrices?: { wholesalePrice?: number; resellerPrice?: number }
 ): Promise<string> {
+  const cleanPayload = Object.fromEntries(
+    Object.entries(payload).filter(([, value]) => value !== undefined)
+  );
   try {
     let savedId = productId;
     if (productId) {
       await updateDoc(doc(db, PRODUCTS_COLLECTION, productId), {
-        ...payload,
+        ...cleanPayload,
         updatedAt: serverTimestamp(),
       });
     } else {
       const refDoc = await addDoc(collection(db, PRODUCTS_COLLECTION), {
-        ...payload,
+        ...cleanPayload,
         salesCount: 0,
         viewsCount: 0,
         createdAt: serverTimestamp(),
@@ -211,12 +215,31 @@ export async function saveInventoryProduct(
       savedId = refDoc.id;
     }
 
-    if (savedId && typeof costPrice === 'number' && costPrice > 0) {
+    const wholesalePrice =
+      typeof tierPrices?.wholesalePrice === 'number' && tierPrices.wholesalePrice > 0
+        ? tierPrices.wholesalePrice
+        : 0;
+    const resellerPrice =
+      typeof tierPrices?.resellerPrice === 'number' && tierPrices.resellerPrice > 0
+        ? tierPrices.resellerPrice
+        : 0;
+    const validCost = typeof costPrice === 'number' && costPrice > 0 ? costPrice : 0;
+
+    if (savedId && (wholesalePrice > 0 || validCost > 0)) {
       await setDoc(doc(db, PRODUCTS_COLLECTION, savedId, 'tierPricing', 'wholesale'), {
         productId: savedId,
         tier: 'wholesale',
-        price: 0,
-        costPrice,
+        price: wholesalePrice,
+        ...(validCost > 0 ? { costPrice: validCost } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (savedId && resellerPrice > 0) {
+      await setDoc(doc(db, PRODUCTS_COLLECTION, savedId, 'tierPricing', 'reseller'), {
+        productId: savedId,
+        tier: 'reseller',
+        price: resellerPrice,
         updatedAt: serverTimestamp(),
       });
     }

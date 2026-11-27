@@ -213,26 +213,56 @@ service cloud.firestore {
     function isValidProduct(data) {
       return data.keys().hasAll(['code', 'nameEn', 'categorySlug', 'retailPrice', 'stockQuantity', 'published', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'code', 'nameEn', 'nameUr', 'descriptionEn', 'descriptionUr', 'categorySlug', 'subcategorySlug', 'collectionSlug',
-          'fabric', 'embroidery', 'printDetails', 'pieceType', 'season', 'printType',
+          'code', 'nameEn', 'nameUr', 'brand', 'collectionName', 'productType', 'tags',
+          'shortDescriptionEn', 'shortDescriptionUr', 'descriptionEn', 'descriptionUr',
+          'marketingDescriptionEn', 'marketingDescriptionUr',
+          'categorySlug', 'subcategorySlug', 'collectionSlug',
+          'fabric', 'shirtFabric', 'dupattaFabric', 'trouserFabric', 'fabricQuality', 'fabricDetails', 'fabricMeasurements',
+          'embroidery', 'neckDesign', 'embroideryDetails', 'sleevesDetails', 'frontDesign', 'backDesign', 'dupattaDesign', 'trouserDesign',
+          'printDetails', 'pieceType', 'season', 'printType',
           'shirtDetails', 'trouserDetails', 'dupattaDetails', 'length', 'components', 'careInstructions',
           'watchBrand', 'watchModel', 'watchGender', 'watchType', 'movementType', 'displayType',
           'strapMaterial', 'dialColor', 'caseMaterial', 'waterResistance', 'warranty',
           'retailPrice', 'originalPrice', 'salePrice', 'flashSaleStart', 'flashSaleEnd',
-          'stockQuantity', 'lowStockThreshold', 'isPreOrder', 'expectedAvailability', 'images', 'videoUrl',
-          'view360Frames', 'colors', 'variants', 'salesCount', 'viewsCount', 'featured', 'isNewArrival',
+          'stockQuantity', 'lowStockThreshold', 'isPreOrder', 'expectedAvailability',
+          'images', 'organizedImages', 'videoUrl', 'productVideos',
+          'view360Frames', 'colors', 'variants',
+          'originalSupplierDetails', 'aiVisualAnalysis', 'aiGeneratedDescriptions',
+          'approvalStatus', 'approvedBy', 'approvedAt', 'createdBy',
+          'salesCount', 'viewsCount', 'featured', 'isNewArrival',
           'published', 'seoTitle', 'seoDescription', 'createdAt', 'updatedAt'
         ])
         && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
         && data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 160
         && optStr(data, 'nameUr', 160)
-        && optStr(data, 'descriptionEn', 3000)
-        && optStr(data, 'descriptionUr', 3000)
+        && optStr(data, 'brand', 100)
+        && optStr(data, 'collectionName', 120)
+        && optStr(data, 'productType', 80)
+        && (!data.keys().hasAny(['tags']) || (data.tags is list && data.tags.size() <= 24 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && optStr(data, 'shortDescriptionEn', 600)
+        && optStr(data, 'shortDescriptionUr', 600)
+        && optStr(data, 'descriptionEn', 3500)
+        && optStr(data, 'descriptionUr', 3500)
+        && optStr(data, 'marketingDescriptionEn', 2500)
+        && optStr(data, 'marketingDescriptionUr', 2500)
         && data.categorySlug is string && data.categorySlug.size() >= 1 && data.categorySlug.size() <= 80
         && optStr(data, 'subcategorySlug', 80)
         && optStr(data, 'collectionSlug', 80)
         && optStr(data, 'fabric', 80)
-        && optStr(data, 'embroidery', 120)
+        && optStr(data, 'shirtFabric', 120)
+        && optStr(data, 'dupattaFabric', 120)
+        && optStr(data, 'trouserFabric', 120)
+        && optStr(data, 'fabricQuality', 160)
+        && optStr(data, 'fabricDetails', 800)
+        && optStr(data, 'fabricMeasurements', 400)
+        && optStr(data, 'embroidery', 160)
+        && optStr(data, 'neckDesign', 200)
+        && optStr(data, 'embroideryDetails', 400)
+        && optStr(data, 'sleevesDetails', 240)
+        && optStr(data, 'frontDesign', 300)
+        && optStr(data, 'backDesign', 300)
+        && optStr(data, 'dupattaDesign', 300)
+        && optStr(data, 'trouserDesign', 300)
         && optStr(data, 'printDetails', 200)
         && optStr(data, 'pieceType', 60)
         && optStr(data, 'season', 60)
@@ -264,10 +294,19 @@ service cloud.firestore {
         && optBool(data, 'isPreOrder')
         && optStr(data, 'expectedAvailability', 100)
         && (!data.keys().hasAny(['images']) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || data.images[0] is string)))
+        && (!data.keys().hasAny(['organizedImages']) || (data.organizedImages is list && data.organizedImages.size() <= 12 && (data.organizedImages.size() == 0 || data.organizedImages[0] is map)))
         && optStr(data, 'videoUrl', 512)
+        && (!data.keys().hasAny(['productVideos']) || (data.productVideos is list && data.productVideos.size() <= 4 && (data.productVideos.size() == 0 || data.productVideos[0] is string)))
         && (!data.keys().hasAny(['view360Frames']) || (data.view360Frames is list && data.view360Frames.size() <= 36 && (data.view360Frames.size() == 0 || data.view360Frames[0] is string)))
         && (!data.keys().hasAny(['colors']) || (data.colors is list && data.colors.size() <= 16 && (data.colors.size() == 0 || data.colors[0] is string)))
         && (!data.keys().hasAny(['variants']) || (data.variants is list && data.variants.size() <= 24 && (data.variants.size() == 0 || data.variants[0] is string)))
+        && optStr(data, 'originalSupplierDetails', 5000)
+        && (!data.keys().hasAny(['aiVisualAnalysis']) || data.aiVisualAnalysis is map)
+        && (!data.keys().hasAny(['aiGeneratedDescriptions']) || data.aiGeneratedDescriptions is map)
+        && (!data.keys().hasAny(['approvalStatus']) || data.approvalStatus in ['draft', 'approved'])
+        && optStr(data, 'approvedBy', 128)
+        && optStr(data, 'approvedAt', 40)
+        && optStr(data, 'createdBy', 128)
         && optNum(data, 'salesCount')
         && optNum(data, 'viewsCount')
         && optBool(data, 'featured')

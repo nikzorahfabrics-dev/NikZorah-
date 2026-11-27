@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   MessageSquare,
   X,
@@ -10,14 +10,65 @@ import {
   VolumeX,
   Headphones,
   MessageCircle,
+  Sparkles,
+  ExternalLink,
 } from 'lucide-react';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db } from '../lib/firebase';
+import { SafeImage } from './SafeImage';
+import type { ProductDoc } from '../types/nikzorah';
 
 interface ChatMessage {
   role: 'user' | 'model';
   text: string;
+  matchedProducts?: ProductDoc[];
+}
+
+function serializeProductForAi(p: ProductDoc) {
+  return {
+    id: p.id,
+    code: p.code,
+    nameEn: p.nameEn,
+    nameUr: p.nameUr,
+    brand: p.brand || p.watchBrand,
+    collectionName: p.collectionName,
+    collectionSlug: p.collectionSlug,
+    categorySlug: p.categorySlug,
+    subcategorySlug: p.subcategorySlug,
+    pieceType: p.pieceType,
+    season: p.season,
+    fabric: p.fabric,
+    shirtFabric: p.shirtFabric,
+    dupattaFabric: p.dupattaFabric,
+    trouserFabric: p.trouserFabric,
+    fabricQuality: p.fabricQuality,
+    fabricDetails: p.fabricDetails,
+    fabricMeasurements: p.fabricMeasurements,
+    embroidery: p.embroidery,
+    neckDesign: p.neckDesign,
+    embroideryDetails: p.embroideryDetails,
+    sleevesDetails: p.sleevesDetails,
+    frontDesign: p.frontDesign,
+    backDesign: p.backDesign,
+    dupattaDesign: p.dupattaDesign,
+    trouserDesign: p.trouserDesign,
+    colors: p.colors,
+    variants: p.variants,
+    components: p.components,
+    careInstructions: p.careInstructions,
+    shortDescriptionEn: p.shortDescriptionEn,
+    descriptionEn: p.descriptionEn?.slice(0, 350),
+    watchBrand: p.watchBrand,
+    watchGender: p.watchGender,
+    strapMaterial: p.strapMaterial,
+    movementType: p.movementType,
+    retailPrice: p.retailPrice,
+    salePrice: p.salePrice,
+    stockQuantity: p.stockQuantity,
+    isPreOrder: p.isPreOrder,
+    expectedAvailability: p.expectedAvailability,
+  };
 }
 
 export const AiAssistantWidget: React.FC = () => {
@@ -32,6 +83,18 @@ export const AiAssistantWidget: React.FC = () => {
     publicSettings,
   } = useApp();
 
+  const location = useLocation();
+
+  const currentProduct = useMemo(() => {
+    const match = location.pathname.match(/^\/product\/([^/]+)/);
+    if (!match) return null;
+    const slugOrId = decodeURIComponent(match[1]);
+    return (
+      products.find((p) => p.id === slugOrId || p.code.toLowerCase() === slugOrId.toLowerCase()) ||
+      null
+    );
+  }, [location.pathname, products]);
+
   const [assistantLang, setAssistantLang] = useState<'en' | 'ur' | 'roman-ur'>(
     language === 'ur' ? 'ur' : 'en'
   );
@@ -40,8 +103,8 @@ export const AiAssistantWidget: React.FC = () => {
       role: 'model',
       text:
         language === 'ur'
-          ? 'السلام علیکم! میں نک زورا اے آئی شاپنگ اسسٹنٹ ہوں۔ آپ مجھ سے دستیاب ملبوسات، قیمتوں، آرڈرز یا ہول سیل/ری سیلر پالیسی کے بارے میں پوچھ سکتے ہیں۔'
-          : 'Assalam-o-Alaikum! I am the NikZorah AI Concierge. Ask me about verified catalog suits, fabrics, wholesale/reseller programs, or your order status.',
+          ? 'السلام علیکم! میں نک زورا اے آئی ہیلپر ہوں۔ آپ مجھ سے کسی بھی سوٹ یا گھڑی کے کپڑے، کڑھائی، رنگ، قیمت، اسٹاک اور کیش آن ڈیلیوری کی تفصیل پوچھ سکتے ہیں۔'
+          : 'Assalam-o-Alaikum! I am the NikZorah AI Helper. Ask me in English, Roman Urdu, or اردو about any product’s fabric, embroidery, colors, price, stock, or Cash on Delivery!',
     },
   ]);
   const [input, setInput] = useState('');
@@ -74,6 +137,21 @@ export const AiAssistantWidget: React.FC = () => {
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, aiOpen]);
+
+  const quickPrompts = useMemo(() => {
+    if (currentProduct) {
+      return [
+        `Tell me complete fabric & embroidery details of ${currentProduct.nameEn}`,
+        `Is ki price aur delivery charges kya hain?`,
+        `What pieces & colors are included?`,
+      ];
+    }
+    return [
+      'Show available 3-piece unstitched suits & prices',
+      'Kya Cash on Delivery aur free shipping available hai?',
+      'Which winter velvet or khaddar suits are in stock?',
+    ];
+  }, [currentProduct]);
 
   const speakText = async (text: string) => {
     if (!ttsEnabled) return;
@@ -193,14 +271,23 @@ export const AiAssistantWidget: React.FC = () => {
     }
   };
 
-  const sendMessage = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const text = input.trim();
+  const findReferencedProducts = (replyText: string): ProductDoc[] => {
+    const lower = replyText.toLowerCase();
+    const matched = products.filter(
+      (p) =>
+        (p.code && lower.includes(p.code.toLowerCase())) ||
+        (p.nameEn && p.nameEn.length > 6 && lower.includes(p.nameEn.toLowerCase()))
+    );
+    return matched.slice(0, 3);
+  };
+
+  const sendMessage = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
     if (!text || loading) return;
 
     const nextHistory = [...messages, { role: 'user' as const, text }];
     setMessages(nextHistory);
-    setInput('');
+    if (!overrideText) setInput('');
     setLoading(true);
 
     try {
@@ -208,7 +295,6 @@ export const AiAssistantWidget: React.FC = () => {
         orderNumber: string;
         orderStatus: string;
         paymentStatus: string;
-        tcsConsignmentNumber?: string;
       }> = [];
 
       if (user && user.emailVerified) {
@@ -222,10 +308,11 @@ export const AiAssistantWidget: React.FC = () => {
               orderNumber: o.orderNumber,
               orderStatus: o.orderStatus,
               paymentStatus: o.paymentStatus,
-              tcsConsignmentNumber: o.tcsConsignmentNumber,
             };
           });
-        } catch {}
+        } catch {
+          // Non-blocking order lookup
+        }
       }
 
       const res = await fetch('/api/ai/assistant', {
@@ -234,22 +321,14 @@ export const AiAssistantWidget: React.FC = () => {
         body: JSON.stringify({
           message: text,
           language: assistantLang,
-          history: messages.slice(-6),
-          catalogContext: products.slice(0, 50).map((p) => ({
-            id: p.id,
-            code: p.code,
-            nameEn: p.nameEn,
-            nameUr: p.nameUr,
-            categorySlug: p.categorySlug,
-            collectionSlug: p.collectionSlug,
-            fabric: p.fabric,
-            embroidery: p.embroidery,
-            retailPrice: p.retailPrice,
-            salePrice: p.salePrice,
-            stockQuantity: p.stockQuantity,
-            isPreOrder: p.isPreOrder,
-            expectedAvailability: p.expectedAvailability,
-          })),
+          history: messages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+          currentProduct: currentProduct ? serializeProductForAi(currentProduct) : null,
+          shippingConfig: {
+            shippingFeePkr: publicSettings.shippingFeePkr,
+            freeShippingThresholdPkr: publicSettings.freeShippingThresholdPkr,
+            paymentMethod: 'Cash on Delivery (COD)',
+          },
+          catalogContext: products.slice(0, 50).map(serializeProductForAi),
           knowledgeBase: knowledgeBase.map((k) => ({
             title: k.title,
             contentEn: k.contentEn,
@@ -265,7 +344,16 @@ export const AiAssistantWidget: React.FC = () => {
         data.reply ||
         data.error ||
         `I could not verify that detail right now. Please contact our team on WhatsApp ${publicSettings.whatsappNumber}.`;
-      setMessages((prev) => [...prev, { role: 'model', text: reply }]);
+
+      const referenced = findReferencedProducts(reply);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'model',
+          text: reply,
+          matchedProducts: referenced.length > 0 ? referenced : undefined,
+        },
+      ]);
       speakText(reply);
     } catch {
       setMessages((prev) => [
@@ -286,74 +374,90 @@ export const AiAssistantWidget: React.FC = () => {
         <button
           type="button"
           onClick={() => setAiOpen(true)}
-          aria-label="Open NikZorah AI Concierge"
-          className="fixed bottom-5 end-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#0B3B2E] text-[#FAF8F3] dark:bg-[#C5A059] dark:text-[#0A120F] shadow-lg hover:scale-[1.02] transition-transform text-xs font-medium"
+          aria-label="Open NikZorah AI Helper Chatbot"
+          className="fixed bottom-36 md:bottom-20 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#1E242B] text-white dark:bg-white dark:text-[#0F1419] shadow-md ring-1 ring-black/10 dark:ring-white/15 hover:-translate-y-0.5 transition-all text-xs font-semibold whitespace-nowrap"
         >
-          <MessageSquare className="w-4 h-4" />
-          <span>NikZorah Concierge</span>
+          <Sparkles className="w-4 h-4 text-[#F06A28]" />
+          <span>{language === 'ur' ? 'اے آئی ہیلپر' : 'AI Shopping Helper'}</span>
         </button>
       )}
 
       {aiOpen && (
-        <div className="fixed bottom-5 end-5 z-50 w-[92vw] max-w-md h-[540px] max-h-[82vh] bg-[#FAF8F3] dark:bg-[#111C18] border border-[#171717]/15 dark:border-[#C5A059]/30 rounded-xl shadow-2xl flex flex-col overflow-hidden">
-          <div className="px-4 py-3 bg-[#0B3B2E] text-[#FAF8F3] dark:bg-[#06281F] flex items-center justify-between gap-2">
-            <div>
-              <h3 className="font-display text-base font-semibold">NikZorah AI Concierge</h3>
-              <p className="text-[11px] text-[#FAF8F3]/75">Verified Catalog · English / اردو / Roman Urdu</p>
+        <div
+          role="dialog"
+          aria-label="NikZorah Customer AI Helper"
+          className="fixed bottom-20 md:bottom-6 right-4 sm:right-5 z-50 w-[92vw] max-w-md h-[560px] max-h-[82vh] bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-white/15 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        >
+          {/* Header */}
+          <div className="px-4 py-3.5 bg-[#1E242B] text-white dark:bg-[#0F1419] flex items-center justify-between gap-2 border-b border-white/10">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#F06A28]/20 text-[#F06A28] flex items-center justify-center shrink-0">
+                <MessageSquare className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-display text-sm font-semibold truncate">
+                  NikZorah AI Helper
+                </h3>
+                <p className="text-[11px] text-white/70 truncate">
+                  Product Details · English / اردو / Roman Urdu
+                </p>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
               {ttsSupported && (
                 <button
                   type="button"
                   onClick={() => setTtsEnabled((v) => !v)}
                   title={ttsEnabled ? 'Disable voice reply' : 'Enable voice reply'}
-                  className="p-1.5 rounded hover:bg-white/10"
+                  aria-label="Toggle voice reply"
+                  className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
                 >
-                  {ttsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  {ttsEnabled ? <Volume2 className="w-4 h-4 text-[#F06A28]" /> : <VolumeX className="w-4 h-4" />}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setAiOpen(false)}
-                aria-label="Close AI assistant"
-                className="p-1.5 rounded hover:bg-white/10"
+                aria-label="Close AI helper"
+                className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          <div className="px-4 py-2 border-b border-[#171717]/10 dark:border-[#F4EFE6]/10 flex items-center justify-between gap-2 text-xs bg-[#F3EFE6] dark:bg-[#0E1814]">
+          {/* Language Switch & Quick Links */}
+          <div className="px-4 py-2 border-b border-[#E5E7EB] dark:border-white/10 flex items-center justify-between gap-2 text-xs bg-[#F8F9FB] dark:bg-[#0F1419]">
             <div className="flex items-center gap-1">
               {(['en', 'ur', 'roman-ur'] as const).map((lng) => (
                 <button
                   key={lng}
                   type="button"
                   onClick={() => setAssistantLang(lng)}
-                  className={`px-2 py-1 rounded text-[11px] font-medium ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
                     assistantLang === lng
-                      ? 'bg-[#0B3B2E] text-[#FAF8F3] dark:bg-[#C5A059] dark:text-[#0A120F]'
-                      : 'text-[#5C5852] dark:text-[#A6A196]'
+                      ? 'bg-[#F06A28] text-white'
+                      : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#1E242B] dark:hover:text-white'
                   }`}
                 >
                   {lng === 'en' ? 'English' : lng === 'ur' ? 'اردو' : 'Roman Urdu'}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5 shrink-0">
               <Link
                 to="/account/support"
                 onClick={() => setAiOpen(false)}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0B3B2E] dark:text-[#C5A059] hover:underline"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E242B] dark:text-slate-200 hover:text-[#F06A28]"
               >
                 <Headphones className="w-3 h-3" />
-                <span>Human Support</span>
+                <span>Support</span>
               </Link>
               <a
                 href={`https://wa.me/92${publicSettings.whatsappNumber.replace(/^0/, '')}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0B3B2E] dark:text-[#C5A059] hover:underline"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F06A28] hover:underline"
               >
                 <MessageCircle className="w-3 h-3" />
                 <span>WhatsApp</span>
@@ -361,47 +465,117 @@ export const AiAssistantWidget: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {/* Active Product Banner when browsing a Product Detail Page */}
+          {currentProduct && (
+            <div className="px-4 py-2 bg-[#FFF7ED] dark:bg-[#F06A28]/10 border-b border-[#F06A28]/20 flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#1E242B] dark:text-white truncate font-medium">
+                Viewing: {currentProduct.nameEn}
+              </span>
+              <span className="font-mono-tabular text-[#F06A28] shrink-0">
+                {currentProduct.code}
+              </span>
+            </div>
+          )}
+
+          {/* Chat Messages */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-white dark:bg-[#161D24]">
             {messages.map((m, idx) => (
-              <div key={idx} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div
-                  className={`max-w-[85%] rounded-lg px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
-                    m.role === 'user'
-                      ? 'bg-[#0B3B2E] text-[#FAF8F3] dark:bg-[#C5A059] dark:text-[#0A120F]'
-                      : 'bg-white dark:bg-[#0E1814] border border-[#171717]/10 dark:border-[#F4EFE6]/10'
-                  }`}
-                >
-                  {m.text}
+              <div key={idx} className="space-y-2">
+                <div className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    dir={assistantLang === 'ur' && m.role === 'model' ? 'auto' : 'ltr'}
+                    className={`max-w-[86%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                      m.role === 'user'
+                        ? 'bg-[#1E242B] text-white dark:bg-[#F06A28] dark:text-white'
+                        : 'bg-[#F8F9FB] dark:bg-[#0F1419] text-[#1E242B] dark:text-slate-100 border border-[#E5E7EB] dark:border-white/10'
+                    }`}
+                  >
+                    {m.text}
+                  </div>
                 </div>
+
+                {m.matchedProducts && m.matchedProducts.length > 0 && (
+                  <div className="space-y-1.5 pl-1">
+                    {m.matchedProducts.map((mp) => (
+                      <Link
+                        key={mp.id}
+                        to={`/product/${mp.id}`}
+                        onClick={() => setAiOpen(false)}
+                        className="flex items-center justify-between gap-2.5 p-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0F1419] hover:border-[#F06A28] transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {mp.images?.[0] ? (
+                            <SafeImage
+                              src={mp.images[0]}
+                              alt={mp.nameEn}
+                              className="w-10 h-12 rounded-lg object-cover shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-12 rounded-lg bg-[#E5E7EB] dark:bg-white/10 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
+                              {mp.nameEn}
+                            </p>
+                            <p className="text-[11px] font-mono-tabular text-[#F06A28]">
+                              PKR {(mp.salePrice && mp.salePrice > 0 ? mp.salePrice : mp.retailPrice).toLocaleString()} · {mp.code}
+                            </p>
+                          </div>
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                      </Link>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
+
+            {messages.length <= 1 && !loading && (
+              <div className="pt-1 flex flex-wrap gap-1.5">
+                {quickPrompts.map((qp) => (
+                  <button
+                    key={qp}
+                    type="button"
+                    onClick={() => sendMessage(qp)}
+                    className="text-left px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0F1419] text-[11px] text-[#475569] dark:text-[#94A3B8] hover:border-[#F06A28] hover:text-[#1E242B] dark:hover:text-white transition-colors"
+                  >
+                    {qp}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {loading && (
-              <div className="text-xs text-[#5C5852] dark:text-[#A6A196]">Verifying catalog &amp; details...</div>
+              <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Checking product details...
+              </div>
             )}
             <div ref={endRef} />
           </div>
 
+          {/* Input Bar */}
           <form
-            onSubmit={sendMessage}
-            className="p-3 border-t border-[#171717]/10 dark:border-[#F4EFE6]/10 flex items-center gap-2 bg-white dark:bg-[#0E1814]"
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendMessage();
+            }}
+            className="p-3 border-t border-[#E5E7EB] dark:border-white/10 flex items-center gap-2 bg-[#F8F9FB] dark:bg-[#0F1419]"
           >
-            {speechSupported || mediaRecorderSupported ? (
+            {(speechSupported || mediaRecorderSupported) && (
               <button
                 type="button"
                 onClick={toggleVoiceInput}
                 disabled={transcribing}
                 aria-label="Voice input"
                 title={listening ? 'Stop listening' : 'Speak in English or Urdu'}
-                className={`p-2 rounded-md border ${
+                className={`p-2 rounded-lg border transition-colors ${
                   listening
                     ? 'bg-red-600 text-white border-red-600'
-                    : 'border-[#171717]/15 dark:border-[#F4EFE6]/15 hover:bg-[#F3EFE6] dark:hover:bg-[#111C18]'
+                    : 'bg-white dark:bg-[#161D24] border-[#E5E7EB] dark:border-white/15 hover:border-[#F06A28]'
                 }`}
               >
                 {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
-            ) : (
-              <span className="text-[10px] text-[#5C5852] dark:text-[#A6A196] px-1">Text Mode</span>
             )}
             <input
               type="text"
@@ -411,15 +585,18 @@ export const AiAssistantWidget: React.FC = () => {
                 transcribing
                   ? 'Transcribing voice...'
                   : assistantLang === 'ur'
-                  ? 'سوٹ، قیمت یا آرڈر کے بارے میں پوچھیں...'
-                  : 'Ask about suits, fabrics, or orders...'
+                  ? 'سوٹ، کپڑے یا قیمت کے بارے میں پوچھیں...'
+                  : assistantLang === 'roman-ur'
+                  ? 'Suit, kapray ya price ki detail poochein...'
+                  : 'Ask about fabric, price, embroidery, or COD...'
               }
-              className="flex-1 bg-transparent text-xs outline-none px-2 py-1.5"
+              className="flex-1 bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-white/15 rounded-lg text-xs text-[#1E242B] dark:text-white outline-none focus:border-[#F06A28] px-3 py-2"
             />
             <button
               type="submit"
               disabled={loading || !input.trim()}
-              className="p-2 rounded-md bg-[#0B3B2E] text-[#FAF8F3] dark:bg-[#C5A059] dark:text-[#0A120F] disabled:opacity-40"
+              aria-label="Send message"
+              className="p-2 rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white disabled:opacity-45 transition-colors"
             >
               <Send className="w-4 h-4" />
             </button>

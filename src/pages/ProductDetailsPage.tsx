@@ -11,6 +11,7 @@ import {
   Play,
   Minus,
   Plus,
+  Sparkles,
 } from 'lucide-react';
 import {
   addDoc,
@@ -71,6 +72,7 @@ export const ProductDetailsPage: React.FC = () => {
     getEffectivePrice,
     trackProductView,
     recentlyViewedIds,
+    openAiWithPrompt,
     showToast,
     language,
     t,
@@ -142,8 +144,18 @@ export const ProductDetailsPage: React.FC = () => {
 
   const pricing = getEffectivePrice(product);
   const title = language === 'ur' && product.nameUr ? product.nameUr : product.nameEn;
+  const shortDesc =
+    language === 'ur' && product.shortDescriptionUr
+      ? product.shortDescriptionUr
+      : product.shortDescriptionEn;
   const description = language === 'ur' && product.descriptionUr ? product.descriptionUr : product.descriptionEn;
   const images = product.images && product.images.length > 0 ? product.images : [];
+  const videos =
+    product.productVideos && product.productVideos.length > 0
+      ? product.productVideos
+      : product.videoUrl
+      ? [product.videoUrl]
+      : [];
   const frames360 = product.view360Frames && product.view360Frames.length > 1 ? product.view360Frames : [];
   const isOutOfStock = product.stockQuantity <= 0 && !product.isPreOrder;
   const isLowStock = !isOutOfStock && product.stockQuantity <= (product.lowStockThreshold || 5);
@@ -302,28 +314,42 @@ export const ProductDetailsPage: React.FC = () => {
               </button>
             )}
 
-            {(frames360.length > 1 || product.videoUrl) && (
-              <div className="flex flex-wrap gap-2">
-                {frames360.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setShow360(!show360)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
-                  >
-                    <Rotate3d className="w-4 h-4" />
-                    <span>{show360 ? 'View Photo Grid' : '360° Interactive View'}</span>
-                  </button>
-                )}
-                {product.videoUrl && (
-                  <a
-                    href={product.videoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
-                  >
-                    <Play className="w-4 h-4" />
-                    <span>Watch Product Video</span>
-                  </a>
+            {(frames360.length > 1 || videos.length > 0) && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  {frames360.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setShow360(!show360)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
+                    >
+                      <Rotate3d className="w-4 h-4" />
+                      <span>{show360 ? 'View Photo Grid' : '360° Interactive View'}</span>
+                    </button>
+                  )}
+                  {product.videoUrl && (
+                    <a
+                      href={product.videoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
+                    >
+                      <Play className="w-4 h-4" />
+                      <span>Open Product Video</span>
+                    </a>
+                  )}
+                </div>
+                {videos.length > 0 && (
+                  <div className="grid grid-cols-1 gap-3">
+                    {videos.slice(0, 2).map((vidUrl, vIdx) => (
+                      <video
+                        key={vIdx}
+                        src={vidUrl}
+                        controls
+                        className="w-full rounded-xl border border-[#E5E7EB] dark:border-[#26313E] max-h-72 bg-black"
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -355,9 +381,21 @@ export const ProductDetailsPage: React.FC = () => {
                 <span className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
               </div>
 
+              {(product.brand || product.collectionName) && (
+                <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
+                  {[product.brand, product.collectionName].filter(Boolean).join(' · ')}
+                </p>
+              )}
+
               <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#1E242B] dark:text-white leading-tight">
                 {title}
               </h1>
+
+              {shortDesc && (
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed">
+                  {shortDesc}
+                </p>
+              )}
 
               <div className="flex items-baseline gap-3">
                 <span className="font-mono-tabular text-xl font-medium text-[#1E242B] dark:text-white">
@@ -534,6 +572,21 @@ export const ProductDetailsPage: React.FC = () => {
                 <span>Share</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() =>
+                  openAiWithPrompt(
+                    language === 'ur'
+                      ? `برائے مہربانی ${product.nameEn} (${product.code}) کے کپڑے، کڑھائی، قیمت اور تفصیلات بتائیں۔`
+                      : `Please tell me full details about ${product.nameEn} (${product.code}) including fabric, design, and delivery.`
+                  )
+                }
+                className="inline-flex items-center gap-1.5 text-[#1E242B] dark:text-white font-medium hover:text-[#F06A28] transition-colors"
+              >
+                <Sparkles className="w-4 h-4 text-[#F06A28]" />
+                <span>{language === 'ur' ? 'اے آئی سے تفصیل پوچھیں' : 'Ask AI About Details'}</span>
+              </button>
+
               <a
                 href={`https://wa.me/923065257564?text=${encodeURIComponent(`Assalam-o-Alaikum, I want details about ${product.nameEn} (${product.code})`)}`}
                 target="_blank"
@@ -548,7 +601,9 @@ export const ProductDetailsPage: React.FC = () => {
             {description && (
               <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] space-y-1.5">
                 <p className="text-xs font-semibold text-[#1E242B] dark:text-white">Description</p>
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">{description}</p>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-line">
+                  {description}
+                </p>
               </div>
             )}
 
@@ -556,7 +611,7 @@ export const ProductDetailsPage: React.FC = () => {
             <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
               {isWatch ? (
                 <>
-                  {product.watchBrand && <div><span className="text-[#64748B]">Brand:</span> <strong>{product.watchBrand}</strong></div>}
+                  {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">Brand:</span> <strong>{product.watchBrand || product.brand}</strong></div>}
                   {product.watchGender && <div><span className="text-[#64748B]">Gender:</span> <strong>{product.watchGender}</strong></div>}
                   {product.movementType && <div><span className="text-[#64748B]">Movement:</span> <strong>{product.movementType}</strong></div>}
                   {product.strapMaterial && <div><span className="text-[#64748B]">Strap:</span> <strong>{product.strapMaterial}</strong></div>}
@@ -566,13 +621,32 @@ export const ProductDetailsPage: React.FC = () => {
                 </>
               ) : (
                 <>
+                  {product.brand && <div><span className="text-[#64748B]">Brand:</span> <strong>{product.brand}</strong></div>}
+                  {product.collectionName && <div><span className="text-[#64748B]">Collection:</span> <strong>{product.collectionName}</strong></div>}
                   {product.fabric && <div><span className="text-[#64748B]">Fabric:</span> <strong>{product.fabric}</strong></div>}
                   {product.pieceType && <div><span className="text-[#64748B]">Type:</span> <strong>{product.pieceType}</strong></div>}
                   {product.season && <div><span className="text-[#64748B]">Season:</span> <strong>{product.season}</strong></div>}
-                  {product.embroidery && <div><span className="text-[#64748B]">Work:</span> <strong>{product.embroidery}</strong></div>}
+                  {product.shirtFabric && <div><span className="text-[#64748B]">Shirt Fabric:</span> <strong>{product.shirtFabric}</strong></div>}
+                  {product.dupattaFabric && <div><span className="text-[#64748B]">Dupatta Fabric:</span> <strong>{product.dupattaFabric}</strong></div>}
+                  {product.trouserFabric && <div><span className="text-[#64748B]">Trouser Fabric:</span> <strong>{product.trouserFabric}</strong></div>}
+                  {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">Fabric Quality:</span> <strong>{product.fabricQuality}</strong></div>}
+                  {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">Measurements:</span> {product.fabricMeasurements}</div>}
+                  {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">Neck Design:</span> {product.neckDesign}</div>}
+                  {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">Embroidery:</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
+                  {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">Sleeves:</span> {product.sleevesDetails}</div>}
+                  {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">Front Design:</span> {product.frontDesign}</div>}
+                  {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">Back Design:</span> {product.backDesign}</div>}
+                  {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">Dupatta Design:</span> {product.dupattaDesign}</div>}
+                  {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">Trouser Design:</span> {product.trouserDesign}</div>}
                   {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">Shirt:</span> {product.shirtDetails}</div>}
                   {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">Trouser:</span> {product.trouserDetails}</div>}
                   {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">Dupatta:</span> {product.dupattaDetails}</div>}
+                  {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">Fabric Details:</span> {product.fabricDetails}</div>}
+                  {product.tags && product.tags.length > 0 && (
+                    <div className="col-span-2 text-[11px] text-[#64748B]">
+                      {product.tags.join(' · ')}
+                    </div>
+                  )}
                 </>
               )}
             </div>

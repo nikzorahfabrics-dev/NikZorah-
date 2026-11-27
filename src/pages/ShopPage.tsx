@@ -6,6 +6,7 @@ import { productMatchesCategory } from '../contexts/AppContext';
 import { ProductCard } from '../components/ProductCard';
 import { ProductCardSkeleton } from '../components/ProductCardSkeleton';
 import { QuickViewModal } from '../components/QuickViewModal';
+import { fuzzySearchProducts } from '../lib/fuzzySearch';
 import type { ProductDoc } from '../types/nikzorah';
 
 const INITIAL_PRODUCT_BATCH = 8;
@@ -124,17 +125,9 @@ export const ShopPage: React.FC<{
       return price >= minVal && price <= maxVal;
     });
 
-    const q = searchInput.trim().toLowerCase();
+    const q = searchInput.trim();
     if (q) {
-      list = list.filter(
-        (p) =>
-          p.nameEn.toLowerCase().includes(q) ||
-          (p.nameUr && p.nameUr.toLowerCase().includes(q)) ||
-          p.code.toLowerCase().includes(q) ||
-          (p.fabric && p.fabric.toLowerCase().includes(q)) ||
-          (p.watchBrand && p.watchBrand.toLowerCase().includes(q)) ||
-          (p.colors && p.colors.some((c) => c.toLowerCase().includes(q)))
-      );
+      list = fuzzySearchProducts(list, q, list.length || 100).map((m) => m.product);
     }
 
     if (sortBy === 'price-asc') {

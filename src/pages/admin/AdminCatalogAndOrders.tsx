@@ -1,19 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import {
   Plus,
-  Sparkles,
   Trash2,
   Upload,
   Truck,
   Layers,
   Clock,
   Check,
-  MessageCircle,
-  ExternalLink,
+  Banknote,
+  CheckCircle2,
+  Pin,
+  PinOff,
+  ArrowUp,
+  ArrowDown,
+  RotateCcw,
   Wand2,
 } from 'lucide-react';
+import { AiProductEditorPanel, type AiProductEditUpdates } from '../../components/admin/AiProductEditorPanel';
 import {
   collection,
+  deleteField,
   doc,
   serverTimestamp,
   setDoc,
@@ -22,16 +28,11 @@ import {
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { useApp } from '../../contexts/AppContext';
 import {
-  COLLECTION_WHATSAPP,
   db,
   handleFirestoreError,
   OperationType,
   storage,
 } from '../../lib/firebase';
-import {
-  buildWhatsAppCollectionLink,
-  parseWhatsappCollectionMessage,
-} from '../../lib/whatsapp';
 import {
   removeCatalogCategory,
   removeInventoryProduct,
@@ -64,10 +65,11 @@ export const AdminCategoriesTab: React.FC<{
   allCategories: CategoryDoc[];
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ allCategories, onAudit }) => {
-  const { showToast, initializeCatalogSchema } = useApp();
+  const { showToast, initializeCatalogSchema, publicSettings, isSuperAdmin } = useApp();
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+  const [savingPins, setSavingPins] = useState(false);
 
   const [catForm, setCatForm] = useState({
     slug: '',
@@ -256,6 +258,88 @@ export const AdminCategoriesTab: React.FC<{
   };
 
   const existingSlugs = new Set(allCategories.map((c) => c.slug));
+  const categorySource = allCategories.length > 0 ? allCategories : DEFAULT_CATEGORIES;
+  const categoryBySlug = new Map(categorySource.map((c) => [c.slug, c]));
+
+  const hasCustomPins = Array.isArray(publicSettings.pinnedCategorySlugs);
+  const pinnedSlugs = hasCustomPins
+    ? (publicSettings.pinnedCategorySlugs || []).filter((slug) => categoryBySlug.has(slug))
+    : categorySource
+        .filter((c) => c.active && c.visibleOnHome !== false)
+        .map((c) => c.slug);
+
+  const pinnedCategoryList = pinnedSlugs
+    .map((slug) => categoryBySlug.get(slug))
+    .filter((c): c is CategoryDoc => Boolean(c));
+  const unpinnedCategoryList = categorySource.filter((c) => !pinnedSlugs.includes(c.slug));
+
+  const persistPinnedOrder = async (
+    nextSlugs: string[],
+    opts?: { toggledSlug?: string; nextVisibleOnHome?: boolean; resetToAuto?: boolean }
+  ) => {
+    setSavingPins(true);
+    try {
+      if (isSuperAdmin) {
+        const cleanSettings = Object.fromEntries(
+          Object.entries(publicSettings).filter(([, val]) => val !== undefined)
+        );
+        await setDoc(
+          doc(db, 'appSettings', 'public'),
+          {
+            ...cleanSettings,
+            pinnedCategorySlugs: opts?.resetToAuto ? deleteField() : nextSlugs,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+
+      if (opts?.toggledSlug && existingSlugs.has(opts.toggledSlug)) {
+        await updateDoc(doc(db, 'categories', opts.toggledSlug), {
+          visibleOnHome: Boolean(opts.nextVisibleOnHome),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      onAudit(
+        'UPDATE_FEATURED_COLLECTIONS',
+        'appSettings/public',
+        opts?.resetToAuto
+          ? 'Reset homepage Featured Collections to automatic active categories'
+          : `Pinned homepage categories: ${nextSlugs.join(', ') || 'none'}`
+      );
+      showToast(
+        opts?.resetToAuto
+          ? 'Featured Collections reset to default active order.'
+          : 'Homepage Featured Collections updated.',
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
+    } finally {
+      setSavingPins(false);
+    }
+  };
+
+  const handleTogglePin = async (cat: CategoryDoc) => {
+    const currentlyPinned = pinnedSlugs.includes(cat.slug);
+    const nextSlugs = currentlyPinned
+      ? pinnedSlugs.filter((s) => s !== cat.slug)
+      : [...pinnedSlugs, cat.slug];
+    await persistPinnedOrder(nextSlugs, {
+      toggledSlug: cat.slug,
+      nextVisibleOnHome: !currentlyPinned,
+    });
+  };
+
+  const handleMovePinned = async (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= pinnedSlugs.length) return;
+    const nextSlugs = [...pinnedSlugs];
+    const [moved] = nextSlugs.splice(index, 1);
+    nextSlugs.splice(targetIdx, 0, moved);
+    await persistPinnedOrder(nextSlugs);
+  };
 
   return (
     <div className="space-y-6">
@@ -265,7 +349,7 @@ export const AdminCategoriesTab: React.FC<{
             Categories &amp; Subcategories
           </h2>
           <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
-            Only <strong>active</strong> categories appear on the customer storefront, navigation, and filters. Fabrics &amp; Watches are active by default.
+            Only <strong>active</strong> categories appear on the customer storefront, navigation, and filters. Pin specific categories below to curate the homepage Featured Collections section.
           </p>
         </div>
         {(!existingSlugs.has('fabrics') || !existingSlugs.has('watches')) && (
@@ -279,6 +363,140 @@ export const AdminCategoriesTab: React.FC<{
             <span>{seeding ? 'Initializing...' : 'Initialize Fabrics & Watches'}</span>
           </button>
         )}
+      </div>
+
+      {/* Homepage Featured Collections Pinning & Ordering */}
+      <div className={`${cardCls} p-6 space-y-5`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
+              <Pin className="w-4 h-4 text-[#F06A28]" />
+              <span>Homepage Featured Collections (Pinned Categories)</span>
+            </h3>
+            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
+              Pin and order the exact product categories highlighted in the Featured Collections section on the homepage.
+            </p>
+          </div>
+          {hasCustomPins && (
+            <button
+              type="button"
+              disabled={savingPins}
+              onClick={() => persistPinnedOrder([], { resetToAuto: true })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] text-[#1E242B] dark:text-white disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset to Default</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Pinned Queue */}
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+              Pinned on Homepage ({pinnedCategoryList.length})
+            </p>
+            {pinnedCategoryList.length === 0 ? (
+              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-dashed border-[#E5E7EB] dark:border-white/10 text-xs text-[#64748B]">
+                No categories pinned. Pin a category from the right column to display Featured Collections on the homepage.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {pinnedCategoryList.map((cat, idx) => (
+                  <div
+                    key={cat.slug}
+                    className="p-3 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="font-mono-tabular text-xs font-semibold text-[#64748B] w-6 shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
+                          {cat.nameEn}
+                        </p>
+                        <p className="text-[11px] text-[#64748B] truncate">
+                          {cat.slug}
+                          {!cat.active ? ' · Disabled (activate to show publicly)' : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={savingPins || idx === 0}
+                        onClick={() => handleMovePinned(idx, -1)}
+                        className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] disabled:opacity-35"
+                        aria-label={`Move ${cat.nameEn} up`}
+                        title="Move up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingPins || idx === pinnedCategoryList.length - 1}
+                        onClick={() => handleMovePinned(idx, 1)}
+                        className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] disabled:opacity-35"
+                        aria-label={`Move ${cat.nameEn} down`}
+                        title="Move down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingPins}
+                        onClick={() => handleTogglePin(cat)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-medium disabled:opacity-50"
+                      >
+                        <PinOff className="w-3 h-3" />
+                        <span>Unpin</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Available to Pin */}
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+              Available Categories to Pin ({unpinnedCategoryList.length})
+            </p>
+            {unpinnedCategoryList.length === 0 ? (
+              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-dashed border-[#E5E7EB] dark:border-white/10 text-xs text-[#64748B]">
+                All configured categories are currently pinned to the homepage.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {unpinnedCategoryList.map((cat) => (
+                  <div
+                    key={cat.slug}
+                    className="p-3 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
+                        {cat.nameEn}
+                      </p>
+                      <p className="text-[11px] text-[#64748B] truncate">
+                        {cat.slug} · {cat.active ? 'Active' : 'Draft / Disabled'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingPins}
+                      onClick={() => handleTogglePin(cat)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E242B] dark:bg-[#6366F1] text-white text-[11px] font-medium hover:opacity-90 disabled:opacity-50 shrink-0"
+                    >
+                      <Pin className="w-3 h-3" />
+                      <span>Pin to Home</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Category Create / Edit Form */}
@@ -503,70 +721,90 @@ export const AdminCategoriesTab: React.FC<{
               <th className="p-3.5 font-medium">Category</th>
               <th className="p-3.5 font-medium">Profile</th>
               <th className="p-3.5 font-medium">Subcategories</th>
+              <th className="p-3.5 font-medium">Homepage Pin</th>
               <th className="p-3.5 font-medium">Status</th>
               <th className="p-3.5 font-medium">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
-            {allCategories.map((c) => (
-              <tr key={c.slug} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
-                <td className="p-3.5 font-mono-tabular">{c.sortOrder}</td>
-                <td className="p-3.5">
-                  <p className="font-semibold text-[#1E242B] dark:text-white">{c.nameEn}</p>
-                  <p className="font-mono-tabular text-[11px] text-[#64748B]">{c.slug}</p>
-                </td>
-                <td className="p-3.5 capitalize text-[#64748B]">{c.filterProfile || 'general'}</td>
-                <td className="p-3.5 font-mono-tabular">{(c.subcategories || []).length}</td>
-                <td className="p-3.5">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleActive(c)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
-                      c.active
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/40'
-                        : 'bg-gray-100 text-gray-600 border border-gray-200 dark:bg-white/10 dark:text-gray-300 dark:border-white/10'
-                    }`}
-                  >
-                    {c.active ? 'Active' : 'Disabled'}
-                  </button>
-                </td>
-                <td className="p-3.5 flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleEditCategory(c)}
-                    className="text-[#6366F1] font-medium hover:underline"
-                  >
-                    Edit
-                  </button>
-                  {confirmDeleteSlug === c.slug ? (
+            {allCategories.map((c) => {
+              const pinIndex = pinnedSlugs.indexOf(c.slug);
+              const isPinned = pinIndex >= 0;
+              return (
+                <tr key={c.slug} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
+                  <td className="p-3.5 font-mono-tabular">{c.sortOrder}</td>
+                  <td className="p-3.5">
+                    <p className="font-semibold text-[#1E242B] dark:text-white">{c.nameEn}</p>
+                    <p className="font-mono-tabular text-[11px] text-[#64748B]">{c.slug}</p>
+                  </td>
+                  <td className="p-3.5 capitalize text-[#64748B]">{c.filterProfile || 'general'}</td>
+                  <td className="p-3.5 font-mono-tabular">{(c.subcategories || []).length}</td>
+                  <td className="p-3.5">
                     <button
                       type="button"
-                      onClick={async () => {
-                        await removeCatalogCategory(c.id || c.slug);
-                        setConfirmDeleteSlug(null);
-                        onAudit('DELETE_CATEGORY', `categories/${c.slug}`, `Deleted category ${c.nameEn}`);
-                        showToast('Category deleted.', 'info');
-                      }}
-                      className="text-red-600 font-semibold inline-flex items-center gap-1"
+                      disabled={savingPins}
+                      onClick={() => handleTogglePin(c)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors disabled:opacity-50 ${
+                        isPinned
+                          ? 'bg-[#FFF5F0] text-[#D9581A] border-[#F06A28]/30 dark:bg-[#F06A28]/15 dark:text-[#FF9E6D] dark:border-[#F06A28]/30'
+                          : 'bg-white text-[#64748B] border-[#E5E7EB] hover:border-[#6366F1] dark:bg-[#0D1117] dark:text-[#9CA3AF] dark:border-white/10'
+                      }`}
                     >
-                      <Check className="w-3.5 h-3.5" /> Confirm
+                      <Pin className="w-3 h-3" />
+                      <span>{isPinned ? `Pinned #${pinIndex + 1}` : 'Pin'}</span>
                     </button>
-                  ) : (
+                  </td>
+                  <td className="p-3.5">
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteSlug(c.slug)}
-                      className="text-red-500 hover:text-red-600"
-                      aria-label={`Delete ${c.nameEn}`}
+                      onClick={() => handleToggleActive(c)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                        c.active
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/40'
+                          : 'bg-gray-100 text-gray-600 border border-gray-200 dark:bg-white/10 dark:text-gray-300 dark:border-white/10'
+                      }`}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {c.active ? 'Active' : 'Disabled'}
                     </button>
-                  )}
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="p-3.5 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleEditCategory(c)}
+                      className="text-[#6366F1] font-medium hover:underline"
+                    >
+                      Edit
+                    </button>
+                    {confirmDeleteSlug === c.slug ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await removeCatalogCategory(c.id || c.slug);
+                          setConfirmDeleteSlug(null);
+                          onAudit('DELETE_CATEGORY', `categories/${c.slug}`, `Deleted category ${c.nameEn}`);
+                          showToast('Category deleted.', 'info');
+                        }}
+                        className="text-red-600 font-semibold inline-flex items-center gap-1"
+                      >
+                        <Check className="w-3.5 h-3.5" /> Confirm
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSlug(c.slug)}
+                        className="text-red-500 hover:text-red-600"
+                        aria-label={`Delete ${c.nameEn}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
             {allCategories.length === 0 && (
               <tr>
-                <td colSpan={6} className="p-6 text-center text-[#64748B]">
+                <td colSpan={7} className="p-6 text-center text-[#64748B]">
                   Firestore categories collection is empty (storefront uses default Fabrics &amp; Watches structure). Click &ldquo;Initialize Fabrics &amp; Watches&rdquo; above to manage them here.
                 </td>
               </tr>
@@ -612,15 +850,11 @@ export const AdminProductsTab: React.FC<{
   searchQuery?: string;
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ allProducts, allCategories, searchQuery = '', onAudit }) => {
-  const { categories, collections, tierPricing, publicSettings, showToast } = useApp();
+  const { categories, collections, tierPricing, showToast } = useApp();
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [aiEditingProduct, setAiEditingProduct] = useState<ProductDoc | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [draftingCopy, setDraftingCopy] = useState(false);
-  const [waPostText, setWaPostText] = useState('');
-  const [waConfirming, setWaConfirming] = useState(false);
-
-  const collectionWaNumber = publicSettings.collectionWhatsappNumber || COLLECTION_WHATSAPP;
 
   const catOptions =
     allCategories && allCategories.length > 0
@@ -702,8 +936,7 @@ export const AdminProductsTab: React.FC<{
     );
   }, [allProducts, searchQuery]);
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
+  const uploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
     setUploading(true);
     try {
@@ -728,51 +961,13 @@ export const AdminProductsTab: React.FC<{
       showToast('Upload failed. Ensure Firebase Storage is enabled or paste an image URL.', 'error');
     } finally {
       setUploading(false);
-      e.target.value = '';
     }
   };
 
-  const handleDraftBilingualCopy = async () => {
-    if (!form.nameEn.trim()) {
-      showToast('Enter the English Product Name first.', 'error');
-      return;
-    }
-    setDraftingCopy(true);
-    try {
-      const res = await fetch('/api/ai/product-copy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: form.code,
-          nameEn: form.nameEn,
-          fabric: isWatchCategory ? form.watchBrand || form.watchType : form.fabric,
-          embroidery: isWatchCategory ? form.movementType : form.embroidery,
-          components: isWatchCategory ? `${form.strapMaterial} ${form.dialColor}` : form.components,
-          descriptionEn: form.descriptionEn,
-        }),
-      });
-      const data = (await res.json()) as {
-        nameUr?: string;
-        descriptionEn?: string;
-        descriptionUr?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        showToast(data.error || 'Could not draft bilingual copy.', 'error');
-        return;
-      }
-      setForm((prev) => ({
-        ...prev,
-        nameUr: data.nameUr || prev.nameUr,
-        descriptionEn: data.descriptionEn || prev.descriptionEn,
-        descriptionUr: data.descriptionUr || prev.descriptionUr,
-      }));
-      showToast('Urdu translation and refined copy drafted from your specs.', 'success');
-    } catch {
-      showToast('Unable to reach copy helper.', 'error');
-    } finally {
-      setDraftingCopy(false);
-    }
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await uploadFiles(files);
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -933,177 +1128,8 @@ export const AdminProductsTab: React.FC<{
     }
   };
 
-  const applyWhatsappToForm = () => {
-    if (!waPostText.trim()) {
-      showToast('Paste the collection details you want to add first.', 'error');
-      return;
-    }
-    const parsed = parseWhatsappCollectionMessage(waPostText);
-    const hasCategory = catOptions.some((c) => c.slug === parsed.categorySlug);
-    setForm((prev) => ({
-      ...prev,
-      code: parsed.code || prev.code,
-      nameEn: parsed.nameEn || prev.nameEn,
-      categorySlug: hasCategory ? parsed.categorySlug : prev.categorySlug,
-      fabric: parsed.fabric,
-      pieceType: parsed.pieceType,
-      retailPrice: parsed.retailPrice || prev.retailPrice,
-      colorsText: parsed.colorsText,
-      variantsText: parsed.variantsText,
-      descriptionEn: parsed.descriptionEn,
-      imagesText: parsed.imagesText
-        ? prev.imagesText
-          ? `${prev.imagesText}\n${parsed.imagesText}`
-          : parsed.imagesText
-        : prev.imagesText,
-    }));
-    showToast('Exact details loaded into the product form. Review and click Save to publish.', 'success');
-  };
-
-  const handleAllDetailsApprovedDirectAdd = async () => {
-    if (!waPostText.trim()) {
-      showToast('Paste the collection details and attach pictures first.', 'error');
-      return;
-    }
-    const parsed = parseWhatsappCollectionMessage(waPostText);
-    const hasCategory = catOptions.some((c) => c.slug === parsed.categorySlug);
-    const mergedCode = parsed.code || form.code.trim();
-    const mergedName = parsed.nameEn || form.nameEn.trim();
-    const mergedPrice = parsed.retailPrice || Number(form.retailPrice);
-    const mergedImages = Array.from(
-      new Set([
-        ...form.imagesText.split('\n').map((s) => s.trim()).filter(Boolean),
-        ...parsed.imagesText.split('\n').map((s) => s.trim()).filter(Boolean),
-      ])
-    );
-
-    if (!mergedCode || !mergedName || !mergedPrice || mergedImages.length === 0) {
-      applyWhatsappToForm();
-      showToast(
-        'Loaded into form — ensure Product Code, Name, Price, and at least 1 picture are set, then save.',
-        'info'
-      );
-      return;
-    }
-
-    setWaConfirming(true);
-    try {
-      const colors = parsed.colorsText.split(',').map((s) => s.trim()).filter(Boolean);
-      const variants = parsed.variantsText.split(',').map((s) => s.trim()).filter(Boolean);
-      const savedId = await saveInventoryProduct(null, {
-        code: mergedCode,
-        nameEn: mergedName,
-        nameUr: '',
-        descriptionEn: parsed.descriptionEn,
-        descriptionUr: '',
-        categorySlug: hasCategory ? parsed.categorySlug : form.categorySlug,
-        subcategorySlug: '',
-        collectionSlug: '',
-        fabric: parsed.fabric,
-        pieceType: parsed.pieceType,
-        season: '',
-        retailPrice: mergedPrice,
-        originalPrice: 0,
-        salePrice: 0,
-        stockQuantity: Math.max(0, Number(form.stockQuantity) || 0),
-        lowStockThreshold: Math.max(1, Number(form.lowStockThreshold) || 5),
-        isPreOrder: false,
-        images: mergedImages,
-        colors,
-        variants,
-        featured: false,
-        isNewArrival: true,
-        published: true,
-        updatedAt: serverTimestamp(),
-      });
-      onAudit(
-        'OWNER_APPROVED_WA_ADD',
-        `products/${savedId}`,
-        `Added ${mergedCode} (${mergedImages.length} photos) on owner confirmation`
-      );
-      setWaPostText('');
-      setForm(initialForm);
-      showToast(`All details add OK — "${mergedName}" (${mergedCode}) added directly with ${mergedImages.length} photo(s).`, 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'products');
-    } finally {
-      setWaConfirming(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
-      {/* Manual Daily Collection Helper (03427111718) */}
-      <div className={`${cardCls} p-6 space-y-4 border-l-4 border-l-[#25D366]`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
-                <MessageCircle className="w-3.5 h-3.5" />
-                Collection WhatsApp: {collectionWaNumber}
-              </span>
-            </div>
-            <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-              Manual Collection Entry Helper ({collectionWaNumber})
-            </h2>
-            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] max-w-2xl leading-relaxed">
-              Nothing is ever imported automatically from WhatsApp. Paste your exact details from{' '}
-              <span className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
-                {collectionWaNumber}
-              </span>{' '}
-              and attach collection pictures, then either preview in the form or click{' '}
-              <strong>All Details Add OK</strong> to publish directly.
-            </p>
-          </div>
-          <a
-            href={buildWhatsAppCollectionLink(undefined, collectionWaNumber)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#25D366] text-white hover:bg-[#1EBE5D] transition-colors shrink-0"
-          >
-            <MessageCircle className="w-3.5 h-3.5" />
-            <span>Open WhatsApp {collectionWaNumber}</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
-
-        <textarea
-          rows={4}
-          value={waPostText}
-          onChange={(e) => setWaPostText(e.target.value)}
-          placeholder={`Paste the exact product details & image links from ${collectionWaNumber} here...`}
-          className={`${inputCls} w-full`}
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={applyWhatsappToForm}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white hover:border-[#F06A28] hover:text-[#F06A28] transition-colors"
-            >
-              <Wand2 className="w-3.5 h-3.5" />
-              <span>Load Exact Details into Form</span>
-            </button>
-            <button
-              type="button"
-              disabled={waConfirming}
-              onClick={handleAllDetailsApprovedDirectAdd}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white transition-colors disabled:opacity-50"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>{waConfirming ? 'Adding...' : 'All Details Add OK — Publish Direct'}</span>
-            </button>
-          </div>
-
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] text-[#1E242B] dark:text-white cursor-pointer">
-            <Upload className="w-3.5 h-3.5 text-[#6366F1]" />
-            <span>{uploading ? 'Uploading photos...' : 'Attach Collection Pictures'}</span>
-            <input type="file" accept="image/*" multiple onChange={handleImageUpload} className="hidden" />
-          </label>
-        </div>
-      </div>
-
       <form onSubmit={handleSaveProduct} className={`${cardCls} p-6 space-y-5`}>
         <div className="flex items-center justify-between">
           <div>
@@ -1111,7 +1137,7 @@ export const AdminProductsTab: React.FC<{
               {editingId ? `Edit Product (${form.code})` : 'Add New NikZorah Product'}
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-              Publish retail fabrics, watches, and active category items directly to the NikZorah storefront.
+              Add fabrics, watches, and active category items manually to the NikZorah storefront.
             </p>
           </div>
           {editingId && (
@@ -1357,20 +1383,9 @@ export const AdminProductsTab: React.FC<{
         )}
 
         <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-medium text-[#1E242B] dark:text-white">
-              Bilingual Product Descriptions (EN &amp; اردو)
-            </label>
-            <button
-              type="button"
-              onClick={handleDraftBilingualCopy}
-              disabled={draftingCopy}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#6366F1]/40 text-[#6366F1] hover:bg-[#EEF2FF] dark:hover:bg-[#6366F1]/10 disabled:opacity-50"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{draftingCopy ? 'Drafting Urdu & Copy...' : 'Auto-Draft Urdu Translation'}</span>
-            </button>
-          </div>
+          <label className="text-xs font-medium text-[#1E242B] dark:text-white block">
+            Bilingual Product Descriptions (EN &amp; اردو)
+          </label>
           <textarea
             rows={2}
             value={form.descriptionEn}
@@ -1537,6 +1552,15 @@ export const AdminProductsTab: React.FC<{
                   >
                     Edit
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiEditingProduct(p)}
+                    className="inline-flex items-center gap-1 text-[#F06A28] font-medium hover:underline"
+                    title="Open AI Product Editor"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>AI Edit</span>
+                  </button>
                   {confirmDeleteId === p.id ? (
                     <button
                       type="button"
@@ -1570,6 +1594,60 @@ export const AdminProductsTab: React.FC<{
           </tbody>
         </table>
       </div>
+
+      {aiEditingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="w-full max-w-3xl my-auto">
+            <AiProductEditorPanel
+              title={`AI Product Editor — ${aiEditingProduct.nameEn} (${aiEditingProduct.code})`}
+              applyButtonLabel="Apply & Save to Catalog"
+              productDraft={aiEditingProduct as unknown as Record<string, unknown>}
+              originalSupplierDetails={aiEditingProduct.originalSupplierDetails || ''}
+              onClose={() => setAiEditingProduct(null)}
+              onApplyUpdates={async (updates: AiProductEditUpdates) => {
+                const payload: Record<string, unknown> = {};
+                const cleanKeys: Array<keyof AiProductEditUpdates> = [
+                  'nameEn',
+                  'nameUr',
+                  'shortDescriptionEn',
+                  'shortDescriptionUr',
+                  'descriptionEn',
+                  'descriptionUr',
+                  'marketingDescriptionEn',
+                  'marketingDescriptionUr',
+                  'shirtFabric',
+                  'dupattaFabric',
+                  'trouserFabric',
+                  'fabric',
+                  'fabricQuality',
+                  'fabricDetails',
+                  'fabricMeasurements',
+                  'tags',
+                ];
+                for (const key of cleanKeys) {
+                  const val = updates[key];
+                  if (val !== null && val !== undefined) {
+                    payload[key] = val;
+                  }
+                }
+                if (Object.keys(payload).length === 0) return;
+                try {
+                  await saveInventoryProduct(aiEditingProduct.id, payload);
+                  onAudit(
+                    'AI_EDIT_PRODUCT',
+                    `products/${aiEditingProduct.id}`,
+                    `AI edited ${aiEditingProduct.code}: ${updates.summaryNote || Object.keys(payload).join(', ')}`
+                  );
+                  showToast(`Saved AI updates to ${aiEditingProduct.code}.`, 'success');
+                  setAiEditingProduct(null);
+                } catch (err) {
+                  handleFirestoreError(err, OperationType.UPDATE, `products/${aiEditingProduct.id}`);
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1579,8 +1657,12 @@ export const AdminOrdersTab: React.FC<{
   searchQuery?: string;
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ orders, searchQuery = '', onAudit }) => {
-  const { showToast } = useApp();
+  const { showToast, publicSettings } = useApp();
   const [trackingInputs, setTrackingInputs] = useState<Record<string, string>>({});
+  const [courierInputs, setCourierInputs] = useState<Record<string, string>>({});
+  const [shippingInputs, setShippingInputs] = useState<Record<string, string>>({});
+  const [paymentRefInputs, setPaymentRefInputs] = useState<Record<string, string>>({});
+  const [checkpointNotes, setCheckpointNotes] = useState<Record<string, string>>({});
 
   const orderStatuses: OrderStatus[] = [
     'Pending',
@@ -1598,11 +1680,17 @@ export const AdminOrdersTab: React.FC<{
 
   const paymentStatuses: PaymentStatus[] = ['Unpaid', 'PendingVerification', 'Paid', 'Failed', 'Refunded'];
 
+  const presetCouriers = (
+    publicSettings.manualCourierOptions && publicSettings.manualCourierOptions.length > 0
+      ? publicSettings.manualCourierOptions
+      : ['Standard Nationwide Delivery', 'TCS Express (Manual Dispatch)', 'Leopards Courier (Manual Dispatch)', 'Local Rider Dispatch']
+  );
+
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return orders;
     return orders.filter((o) =>
-      `${o.orderNumber} ${o.customerName} ${o.phone} ${o.city} ${o.tcsConsignmentNumber || ''}`
+      `${o.orderNumber} ${o.customerName} ${o.phone} ${o.city} ${o.courier || ''} ${o.tcsConsignmentNumber || ''}`
         .toLowerCase()
         .includes(q)
     );
@@ -1624,9 +1712,14 @@ export const AdminOrdersTab: React.FC<{
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-          Orders, Returns &amp; TCS Shipments ({filteredOrders.length})
-        </h2>
+        <div>
+          <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
+            Orders, Manual Confirmation &amp; Courier Dispatch ({filteredOrders.length})
+          </h2>
+          <p className="text-xs text-[#64748B]">
+            Confirm Cash on Delivery (COD) orders, verify payment status, and manage courier &amp; shipping charges manually.
+          </p>
+        </div>
       </div>
       {filteredOrders.length === 0 ? (
         <div className={`${cardCls} p-8 text-xs text-[#64748B]`}>
@@ -1635,122 +1728,298 @@ export const AdminOrdersTab: React.FC<{
             : 'No matching orders for your search filter.'}
         </div>
       ) : (
-        filteredOrders.map((o) => (
-          <div key={o.id} className={`${cardCls} p-5 space-y-4`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white">
-                  {o.orderNumber}
-                </p>
-                <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-                  {o.customerName} · {o.phone} · {o.city} · {o.paymentMethod}
-                </p>
-                {o.paymentReference && (
-                  <p className="text-xs font-mono-tabular text-[#64748B]">Ref: {o.paymentReference}</p>
-                )}
-                {o.cancellationRequested && (
-                  <p className="text-xs text-red-600 dark:text-red-400 mt-1">
-                    Customer requested cancellation: {o.cancellationReason}
+        filteredOrders.map((o) => {
+          const currentCourier = courierInputs[o.id] ?? o.courier ?? 'Standard Nationwide Delivery';
+          const currentDeliveryStr = shippingInputs[o.id] ?? String(o.deliveryCharges ?? 0);
+          const currentPayRef = paymentRefInputs[o.id] ?? o.paymentReference ?? '';
+
+          return (
+            <div key={o.id} className={`${cardCls} p-5 space-y-4`}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white">
+                      {o.orderNumber}
+                    </p>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#F4F2EE] dark:bg-white/10 text-[#1E242B] dark:text-white">
+                      {o.paymentMethod}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                        o.paymentStatus === 'Paid'
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                      }`}
+                    >
+                      Payment: {o.paymentStatus}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
+                    {o.customerName} · {o.phone} · {o.city} · Shipping PKR {(o.deliveryCharges ?? 0).toLocaleString()}
                   </p>
-                )}
-                {o.returnRequested && (
-                  <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-                    Customer requested return: {o.returnReason}
-                  </p>
-                )}
-              </div>
-              <span className="font-mono-tabular font-semibold text-sm px-3 py-1 rounded-full bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
-                PKR {o.total.toLocaleString()}
-              </span>
-            </div>
+                  {o.paymentReference && (
+                    <p className="text-xs font-mono-tabular text-[#64748B]">Payment Ref: {o.paymentReference}</p>
+                  )}
+                  {o.cancellationRequested && (
+                    <p className="text-xs text-red-600 dark:text-red-400 mt-1">
+                      Customer requested cancellation: {o.cancellationReason}
+                    </p>
+                  )}
+                  {o.returnRequested && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+                      Customer requested return: {o.returnReason}
+                    </p>
+                  )}
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                  Order Status
-                </label>
-                <select
-                  value={o.orderStatus}
-                  onChange={(e) => {
-                    const nextStatus = e.target.value as OrderStatus;
-                    const history = [
-                      ...(o.trackingHistory || []),
-                      {
-                        status: nextStatus,
-                        location: 'NikZorah Dispatch',
-                        note: `Status updated to ${nextStatus}`,
-                        timestamp: new Date().toISOString(),
-                      },
-                    ];
-                    handleUpdateOrder(
-                      o,
-                      { orderStatus: nextStatus, trackingHistory: history },
-                      `status -> ${nextStatus}`
-                    );
-                  }}
-                  className={`${inputCls} w-full`}
-                >
-                  {orderStatuses.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                  Payment Status
-                </label>
-                <select
-                  value={o.paymentStatus}
-                  onChange={(e) =>
-                    handleUpdateOrder(
-                      o,
-                      { paymentStatus: e.target.value as PaymentStatus },
-                      `payment -> ${e.target.value}`
-                    )
-                  }
-                  className={`${inputCls} w-full`}
-                >
-                  {paymentStatuses.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  {o.orderStatus === 'Pending' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const history = [
+                          ...(o.trackingHistory || []),
+                          {
+                            status: 'Confirmed',
+                            location: 'NikZorah Order Desk',
+                            note: 'Order manually confirmed for COD fulfillment.',
+                            timestamp: new Date().toISOString(),
+                          },
+                        ];
+                        handleUpdateOrder(
+                          o,
+                          { orderStatus: 'Confirmed', trackingHistory: history },
+                          'Manual COD confirmation -> Confirmed'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Confirm COD Order</span>
+                    </button>
+                  )}
+                  {o.paymentStatus !== 'Paid' && o.orderStatus !== 'Cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateOrder(
+                          o,
+                          { paymentStatus: 'Paid' },
+                          'Manual payment verification -> Paid'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-xs font-semibold transition-colors"
+                    >
+                      <Banknote className="w-3.5 h-3.5" />
+                      <span>Mark Paid</span>
+                    </button>
+                  )}
+                  <span className="font-mono-tabular font-semibold text-sm px-3 py-1 rounded-full bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
+                    PKR {o.total.toLocaleString()}
+                  </span>
+                </div>
               </div>
 
-              <div>
-                <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                  TCS Consignment #
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    value={trackingInputs[o.id] ?? o.tcsConsignmentNumber ?? ''}
-                    onChange={(e) => setTrackingInputs({ ...trackingInputs, [o.id]: e.target.value })}
-                    placeholder="Enter CN#"
-                    className={`${inputCls} flex-1 font-mono-tabular`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Order Status
+                  </label>
+                  <select
+                    value={o.orderStatus}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as OrderStatus;
+                      const history = [
+                        ...(o.trackingHistory || []),
+                        {
+                          status: nextStatus,
+                          location: currentCourier || 'NikZorah Dispatch',
+                          note: checkpointNotes[o.id]?.trim() || `Status updated to ${nextStatus}`,
+                          timestamp: new Date().toISOString(),
+                        },
+                      ].slice(-30);
                       handleUpdateOrder(
                         o,
-                        { tcsConsignmentNumber: (trackingInputs[o.id] ?? '').trim() },
-                        `TCS CN# set`
-                      )
-                    }
-                    className={primaryBtnCls}
+                        { orderStatus: nextStatus, trackingHistory: history },
+                        `status -> ${nextStatus}`
+                      );
+                    }}
+                    className={`${inputCls} w-full`}
                   >
-                    <Truck className="w-3.5 h-3.5" />
-                    <span>Save</span>
+                    {orderStatuses.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Payment Status &amp; Reference
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={o.paymentStatus}
+                      onChange={(e) =>
+                        handleUpdateOrder(
+                          o,
+                          {
+                            paymentStatus: e.target.value as PaymentStatus,
+                            paymentReference: currentPayRef.trim().slice(0, 120),
+                          },
+                          `payment -> ${e.target.value}`
+                        )
+                      }
+                      className={`${inputCls} w-36`}
+                    >
+                      {paymentStatuses.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={currentPayRef}
+                      onChange={(e) => setPaymentRefInputs({ ...paymentRefInputs, [o.id]: e.target.value })}
+                      placeholder="Receipt / Cash Note"
+                      className={`${inputCls} flex-1 font-mono-tabular`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateOrder(
+                          o,
+                          { paymentReference: currentPayRef.trim().slice(0, 120) },
+                          `payment ref updated`
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 font-semibold hover:border-[#6366F1]"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Courier Tracking / Consignment #
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={trackingInputs[o.id] ?? o.tcsConsignmentNumber ?? ''}
+                      onChange={(e) => setTrackingInputs({ ...trackingInputs, [o.id]: e.target.value })}
+                      placeholder="Enter Tracking / CN#"
+                      className={`${inputCls} flex-1 font-mono-tabular`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cn = (trackingInputs[o.id] ?? o.tcsConsignmentNumber ?? '').trim().slice(0, 80);
+                        handleUpdateOrder(
+                          o,
+                          { tcsConsignmentNumber: cn },
+                          `tracking # -> ${cn || 'cleared'}`
+                        );
+                      }}
+                      className={primaryBtnCls}
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Save</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Manual Courier & Shipping Charge Editor */}
+              <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs">
+                <div className="sm:col-span-4">
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Manual Courier Service
+                  </label>
+                  <input
+                    list={`courier-presets-${o.id}`}
+                    value={currentCourier}
+                    onChange={(e) => setCourierInputs({ ...courierInputs, [o.id]: e.target.value })}
+                    placeholder="e.g. Standard Delivery, TCS Manual, Leopards"
+                    maxLength={60}
+                    className={`${inputCls} w-full`}
+                  />
+                  <datalist id={`courier-presets-${o.id}`}>
+                    {presetCouriers.map((cName) => (
+                      <option key={cName} value={cName} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Shipping Fee (PKR)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={currentDeliveryStr}
+                    onChange={(e) => setShippingInputs({ ...shippingInputs, [o.id]: e.target.value })}
+                    className={`${inputCls} w-full font-mono-tabular`}
+                  />
+                </div>
+
+                <div className="sm:col-span-4">
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Dispatch / Tracking Note (optional)
+                  </label>
+                  <input
+                    value={checkpointNotes[o.id] ?? ''}
+                    onChange={(e) => setCheckpointNotes({ ...checkpointNotes, [o.id]: e.target.value })}
+                    placeholder="e.g. Dispatched via rider / Leopards Lahore"
+                    className={`${inputCls} w-full`}
+                  />
+                </div>
+
+                <div className="sm:col-span-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextCourier = currentCourier.trim().slice(0, 60) || 'Standard Nationwide Delivery';
+                      const parsedFee = Math.max(0, Math.round(Number(currentDeliveryStr) || 0));
+                      const nextTotal = Math.max(
+                        0,
+                        (o.subtotal || 0) - (o.discount || 0) - (o.loyaltyRedeemed || 0) + parsedFee
+                      );
+                      const note = checkpointNotes[o.id]?.trim();
+                      const updates: Partial<OrderDoc> = {
+                        courier: nextCourier,
+                        deliveryCharges: parsedFee,
+                        total: nextTotal,
+                      };
+                      if (note) {
+                        updates.trackingHistory = [
+                          ...(o.trackingHistory || []),
+                          {
+                            status: o.orderStatus,
+                            location: nextCourier,
+                            note,
+                            timestamp: new Date().toISOString(),
+                          },
+                        ].slice(-30);
+                        setCheckpointNotes((prev) => ({ ...prev, [o.id]: '' }));
+                      }
+                      handleUpdateOrder(
+                        o,
+                        updates,
+                        `courier -> ${nextCourier}, shipping -> PKR ${parsedFee}, total -> PKR ${nextTotal}`
+                      );
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-[#1E242B] dark:bg-white text-white dark:text-[#1E242B] font-semibold hover:bg-[#F06A28] dark:hover:bg-[#F06A28] dark:hover:text-white transition-colors"
+                  >
+                    Save Courier &amp; Fee
                   </button>
                 </div>
               </div>
             </div>
-          </div>
-        ))
+          );
+        })
       )}
     </div>
   );

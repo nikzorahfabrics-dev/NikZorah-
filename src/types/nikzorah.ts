@@ -1,3 +1,5 @@
+import type { IntegrationFeatureFlags } from '../config/featureFlags';
+
 export type Language = 'en' | 'ur';
 export type ThemeMode = 'light' | 'dark';
 
@@ -131,22 +133,84 @@ export interface CollectionDoc {
   active: boolean;
 }
 
+export type ProductImageRole =
+  | 'Main Product Image'
+  | 'Front View'
+  | 'Back View'
+  | 'Shirt Details'
+  | 'Embroidery Close-up'
+  | 'Dupatta'
+  | 'Trouser'
+  | 'Model Wearing'
+  | 'Other Images';
+
+export interface OrganizedProductImage {
+  url: string;
+  role: ProductImageRole;
+  caption?: string;
+}
+
+export interface AiVisualAnalysisResult {
+  clothingType?: string;
+  visibleFabricAppearance?: string;
+  colors?: string[];
+  visibleEmbroidery?: string;
+  printedPatterns?: string;
+  designStyle?: string;
+  neckDesign?: string;
+  sleeveDesign?: string;
+  dupattaAppearance?: string;
+  trouserAppearance?: string;
+  presentationStyle?: string;
+  unconfirmedQuestions?: string[];
+}
+
+export interface AiGeneratedDescriptions {
+  shortEn?: string;
+  shortUr?: string;
+  fullEn?: string;
+  fullUr?: string;
+  marketingEn?: string;
+  marketingUr?: string;
+}
+
 export interface ProductDoc {
   id: string;
   code: string;
   nameEn: string;
   nameUr?: string;
+  brand?: string;
+  collectionName?: string;
+  productType?: string;
+  tags?: string[];
+  shortDescriptionEn?: string;
+  shortDescriptionUr?: string;
   descriptionEn?: string;
   descriptionUr?: string;
+  marketingDescriptionEn?: string;
+  marketingDescriptionUr?: string;
   categorySlug: string;
   subcategorySlug?: string;
   collectionSlug?: string;
   // Fabric / Fashion specifications
   fabric?: string;
+  shirtFabric?: string;
+  dupattaFabric?: string;
+  trouserFabric?: string;
+  fabricQuality?: string;
+  fabricDetails?: string;
+  fabricMeasurements?: string;
   pieceType?: string;
   season?: string;
   printType?: string;
   embroidery?: string;
+  neckDesign?: string;
+  embroideryDetails?: string;
+  sleevesDetails?: string;
+  frontDesign?: string;
+  backDesign?: string;
+  dupattaDesign?: string;
+  trouserDesign?: string;
   printDetails?: string;
   shirtDetails?: string;
   trouserDetails?: string;
@@ -177,10 +241,19 @@ export interface ProductDoc {
   isPreOrder?: boolean;
   expectedAvailability?: string;
   images?: string[];
+  organizedImages?: OrganizedProductImage[];
   videoUrl?: string;
+  productVideos?: string[];
   view360Frames?: string[];
   colors?: string[];
   variants?: string[];
+  originalSupplierDetails?: string;
+  aiVisualAnalysis?: AiVisualAnalysisResult;
+  aiGeneratedDescriptions?: AiGeneratedDescriptions;
+  approvalStatus?: 'draft' | 'approved';
+  approvedBy?: string;
+  approvedAt?: string;
+  createdBy?: string;
   salesCount?: number;
   viewsCount?: number;
   featured?: boolean;
@@ -371,11 +444,15 @@ export interface PublicSettingsDoc {
   heroDescriptionUr: string;
   logoUrl?: string;
   whatsappNumber: string;
-  collectionWhatsappNumber?: string;
   contactEmail: string;
   aboutUsEn: string;
   aboutUsUr: string;
   shippingFeePkr: number;
   freeShippingThresholdPkr: number;
   loyaltyEarnRate: number;
+  manualCourierOptions?: string[];
+  featureFlags?: IntegrationFeatureFlags;
+  pinnedCategorySlugs?: string[];
+  featuredCollectionsTitleEn?: string;
+  featuredCollectionsTitleUr?: string;
 }

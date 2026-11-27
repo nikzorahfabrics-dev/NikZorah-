@@ -5,7 +5,6 @@ import {
   GoogleAuthProvider,
   RecaptchaVerifier,
   sendEmailVerification,
-  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
@@ -20,18 +19,22 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Loader2,
   Lock,
   Mail,
+  Package,
   Phone,
   RefreshCw,
+  ShieldCheck,
   User as UserIcon,
+  Zap,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from '../components/BrandLogo';
 
-type AuthTab = 'login' | 'register' | 'otp' | 'forgot';
+type AuthTab = 'login' | 'register' | 'otp';
 
 function formatAuthError(err: unknown): {
   message: string;
@@ -134,6 +137,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const [otpCode, setOtpCode] = useState('');
   const [confirmResult, setConfirmResult] = useState<ConfirmationResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [providerDisabledNotice, setProviderDisabledNotice] = useState<'email' | 'phone' | null>(null);
@@ -180,6 +184,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   }, [user, navigate, redirectPath]);
 
   const handleGoogleSignIn = async () => {
+    setGoogleLoading(true);
     setLoading(true);
     setErrorMsg(null);
     setProviderDisabledNotice(null);
@@ -199,6 +204,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       if (isUnauthorizedDomain) setDomainNotice(true);
       showToast(message, 'error');
     } finally {
+      setGoogleLoading(false);
       setLoading(false);
     }
   };
@@ -231,10 +237,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         }
         await sendEmailVerification(cred.user);
         showToast('Account created! Check your inbox for the verification link.', 'success');
-      } else if (tab === 'forgot') {
-        await sendPasswordResetEmail(auth, email.trim());
-        showToast('Password reset link sent to your email.', 'success');
-        setTab('login');
       }
     } catch (err) {
       const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err);
@@ -363,105 +365,233 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   }
 
   return (
-    <div className="min-h-[78vh] bg-[#F8F9FB] dark:bg-[#0F1419] py-12 px-4 flex items-center justify-center">
-      <div className="max-w-md w-full p-7 sm:p-8 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-sm space-y-5">
-        <div className="text-center space-y-2">
-          <div className="inline-flex justify-center">
+    <div className="min-h-[80vh] bg-[#F8F9FB] dark:bg-[#0F1419] py-10 sm:py-14 px-4 flex items-center justify-center">
+      <div className="max-w-4xl w-full grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-sm">
+        {/* Left Brand & Fast Onboarding Column */}
+        <div className="md:col-span-5 bg-[#F4F2EE] dark:bg-[#121820] p-7 sm:p-8 flex flex-col justify-between border-b md:border-b-0 md:border-e border-[#E5E7EB] dark:border-[#26313E] space-y-6">
+          <div className="space-y-5">
             <BrandLogo size="md" />
+            <div className="space-y-2">
+              <p className="text-[11px] uppercase tracking-[0.18em] font-semibold text-[#F06A28]">
+                {language === 'ur' ? 'نک زورا ممبر پورٹل' : 'NikZorah Member Access'}
+              </p>
+              <h2 className="font-display text-2xl font-semibold text-[#1E242B] dark:text-white leading-snug">
+                {language === 'ur'
+                  ? 'چند سیکنڈ میں اپنا اکاؤنٹ بنائیں یا سائن ان کریں'
+                  : 'Effortless Sign-In for Pakistani Fabrics & Watches'}
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+                {language === 'ur'
+                  ? 'گوگل کے ساتھ فوری رجسٹریشن کریں اور ملک بھر میں کیش آن ڈلیوری آرڈرز کا آغاز کریں۔'
+                  : 'Use one-click Google sign-in for instant registration, or verify with email or phone.'}
+              </p>
+            </div>
+
+            <div className="space-y-3.5 pt-2">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-white dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] flex items-center justify-center shrink-0">
+                  <Zap className="w-4 h-4 text-[#F06A28]" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                    {language === 'ur' ? 'فوری اکاؤنٹ سیٹ اپ' : '1-Click Account Setup'}
+                  </p>
+                  <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    New shoppers are registered automatically on first Google sign-in.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-white dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4 text-[#F06A28]" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                    {language === 'ur' ? 'تصدیق شدہ چیک آؤٹ' : 'Verified COD Checkout'}
+                  </p>
+                  <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    Google sign-in verifies your email right away for faster ordering.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-white dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] flex items-center justify-center shrink-0">
+                  <Package className="w-4 h-4 text-[#F06A28]" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                    {language === 'ur' ? 'آرڈرز اور وش لسٹ' : 'Saved Orders & Wishlist'}
+                  </p>
+                  <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    Access invoices, delivery addresses, and saved items anytime.
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold pt-1">
-            {tab === 'login'
-              ? language === 'ur'
-                ? 'نک زورا میں سائن ان کریں'
-                : 'Sign In to NikZorah'
-              : tab === 'register'
-              ? language === 'ur'
-                ? 'نیا اکاؤنٹ بنائیں'
-                : 'Create Your Account'
-              : tab === 'otp'
-              ? 'Phone Verification'
-              : 'Reset Password'}
-          </h1>
-          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-            Manage your orders, wishlist, saved addresses, and Cash on Delivery checkout.
-          </p>
+
+          <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B] dark:text-[#94A3B8]">
+            {tab === 'login' ? (
+              <p>
+                New to NikZorah?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('register');
+                    setErrorMsg(null);
+                  }}
+                  className="text-[#F06A28] font-semibold hover:underline"
+                >
+                  Create an account
+                </button>
+              </p>
+            ) : (
+              <p>
+                Already registered?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('login');
+                    setErrorMsg(null);
+                  }}
+                  className="text-[#F06A28] font-semibold hover:underline"
+                >
+                  Sign in instead
+                </button>
+              </p>
+            )}
+          </div>
         </div>
 
-        {/* Instant 1-Click Google Sign-In / Sign-Up (Enabled by Default) */}
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={loading}
-          className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#1E242B] text-white hover:bg-[#11171E] dark:bg-white dark:text-[#1E242B] dark:hover:bg-[#F4F2EE] transition-colors inline-flex items-center justify-center gap-2.5 shadow-xs disabled:opacity-50"
-        >
-          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              fill="#4285F4"
-              d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-            />
-          </svg>
-          <span>
-            {tab === 'register'
-              ? language === 'ur'
-                ? 'گوگل کے ساتھ نیا اکاؤنٹ بنائیں'
-                : 'Sign Up with Google (Instant)'
-              : language === 'ur'
-              ? 'گوگل کے ساتھ سائن ان کریں'
-              : 'Continue with Google'}
-          </span>
-        </button>
-
-        <div className="relative py-0.5">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-[#E5E7EB] dark:border-[#26313E]" />
+        {/* Right Authentication Form Column */}
+        <div className="md:col-span-7 p-7 sm:p-8 space-y-5">
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1E242B] dark:text-white">
+              {tab === 'login'
+                ? language === 'ur'
+                  ? 'نک زورا میں سائن ان کریں'
+                  : 'Sign In to NikZorah'
+                : tab === 'register'
+                ? language === 'ur'
+                  ? 'نیا اکاؤنٹ بنائیں'
+                  : 'Create Your Account'
+                : 'Phone Verification'}
+            </h1>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              {tab === 'register'
+                ? 'Start with Google in one click, or register with your email below.'
+                : 'Sign in quickly with Google or use your email and password.'}
+            </p>
           </div>
-          <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
-            <span className="bg-white dark:bg-[#161D24] px-3 text-[#64748B]">
-              Or use email / phone
-            </span>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#F4F2EE] dark:bg-[#1A222B] text-xs font-medium">
-          {(
-            [
-              { id: 'login', label: 'Sign In' },
-              { id: 'register', label: 'Register' },
-              { id: 'otp', label: 'Phone' },
-              { id: 'forgot', label: 'Reset' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setTab(item.id);
-                setErrorMsg(null);
-                setProviderDisabledNotice(null);
-                setDomainNotice(false);
-              }}
-              className={`py-2 rounded-lg transition-colors whitespace-nowrap ${
-                tab === item.id
-                  ? 'bg-white dark:bg-[#0F1419] text-[#1E242B] dark:text-white shadow-sm font-semibold'
-                  : 'text-[#64748B] hover:text-[#1E242B] dark:text-[#94A3B8]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+          {/* Social Login Section */}
+          <div className="space-y-2.5" role="region" aria-label="Social login options">
+            <p className="text-[11px] uppercase tracking-wider font-semibold text-[#64748B] dark:text-[#94A3B8]">
+              {language === 'ur' ? 'فوری سوشل لاگ ان' : 'Quick Social Login'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={loading}
+                className={`${
+                  tab === 'otp' ? 'sm:col-span-2' : ''
+                } w-full py-2.5 px-4 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white text-[#1E242B] hover:bg-[#F8F9FB] hover:border-[#1E242B]/30 dark:bg-[#0F1419] dark:text-white dark:hover:bg-[#1A222B] transition-colors inline-flex items-center justify-center gap-2.5 shadow-xs disabled:opacity-50`}
+              >
+                {googleLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#F06A28]" />
+                ) : (
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                )}
+                <span>
+                  {googleLoading
+                    ? 'Connecting Google...'
+                    : tab === 'register'
+                    ? language === 'ur'
+                      ? 'گوگل کے ساتھ رجسٹر کریں'
+                      : 'Sign up with Google'
+                    : language === 'ur'
+                    ? 'گوگل کے ساتھ سائن ان کریں'
+                    : 'Continue with Google'}
+                </span>
+              </button>
+
+              {tab !== 'otp' && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setTab('otp');
+                    setErrorMsg(null);
+                    setProviderDisabledNotice(null);
+                    setDomainNotice(false);
+                  }}
+                  className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] text-[#1E242B] hover:border-[#F06A28] dark:bg-[#1A222B] dark:text-white transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Phone className="w-3.5 h-3.5 text-[#F06A28]" />
+                  <span>{language === 'ur' ? 'فون او ٹی پی' : 'Phone SMS Login'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="relative py-0.5">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-[#E5E7EB] dark:border-[#26313E]" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
+              <span className="bg-white dark:bg-[#161D24] px-3 text-[#64748B]">
+                Or use email / phone
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F2EE] dark:bg-[#1A222B] text-xs font-medium">
+            {(
+              [
+                { id: 'login', label: 'Sign In' },
+                { id: 'register', label: 'Register' },
+                { id: 'otp', label: 'Phone' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setTab(item.id);
+                  setErrorMsg(null);
+                  setProviderDisabledNotice(null);
+                  setDomainNotice(false);
+                }}
+                className={`py-2 rounded-lg transition-colors whitespace-nowrap ${
+                  tab === item.id
+                    ? 'bg-white dark:bg-[#0F1419] text-[#1E242B] dark:text-white shadow-sm font-semibold'
+                    : 'text-[#64748B] hover:text-[#1E242B] dark:text-[#94A3B8]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
 
         {errorMsg && (
           <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 space-y-2.5">
@@ -585,28 +715,26 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 className="w-full ps-10 pe-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
               />
             </div>
-            {tab !== 'forgot' && (
-              <div className="relative">
-                <Lock className="w-4 h-4 absolute start-3.5 top-3 text-[#64748B]" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password (min 6 characters)"
-                  className="w-full ps-10 pe-10 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute end-3 top-2.5 p-0.5 text-[#64748B] hover:text-[#1E242B]"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            )}
+            <div className="relative">
+              <Lock className="w-4 h-4 absolute start-3.5 top-3 text-[#64748B]" />
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password (min 6 characters)"
+                className="w-full ps-10 pe-10 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute end-3 top-2.5 p-0.5 text-[#64748B] hover:text-[#1E242B]"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             {tab === 'register' && (
               <div className="relative">
                 <Lock className="w-4 h-4 absolute start-3.5 top-3 text-[#64748B]" />
@@ -630,9 +758,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 ? 'Please wait...'
                 : tab === 'login'
                 ? 'Sign In'
-                : tab === 'register'
-                ? 'Create Account'
-                : 'Send Reset Email'}
+                : 'Create Account'}
             </button>
           </form>
         ) : !confirmResult ? (
@@ -676,13 +802,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           </form>
         )}
 
-        <div id="nz-recaptcha-container" />
+          <div id="nz-recaptcha-container" />
 
-        <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] text-center text-[11px] text-[#64748B]">
-          Need assistance?{' '}
-          <Link to="/contact" className="text-[#F06A28] font-medium hover:underline">
-            Contact NikZorah Support
-          </Link>
+          <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] text-center text-[11px] text-[#64748B]">
+            Need assistance?{' '}
+            <Link to="/contact" className="text-[#F06A28] font-medium hover:underline">
+              Contact NikZorah Support
+            </Link>
+          </div>
         </div>
       </div>
     </div>

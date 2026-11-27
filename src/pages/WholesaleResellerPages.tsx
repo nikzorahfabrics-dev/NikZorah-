@@ -49,7 +49,7 @@ export const PartnerInfoPage: React.FC<{ type: 'wholesale' | 'reseller' }> = ({ 
           ? [
               { h: 'No Minimum Order', p: 'Order single suits or bulk cartons according to your boutique demand.' },
               { h: 'Verified Wholesale Rates', p: 'Separate wholesale pricing unlocked strictly after admin verification.' },
-              { h: 'Nationwide TCS Dispatch', p: 'Tracked courier fulfillment and downloadable invoices in your portal.' },
+              { h: 'Nationwide Courier Dispatch', p: 'Tracked manual courier fulfillment and downloadable invoices in your portal.' },
             ]
           : [
               { h: 'Verified Reseller Pricing', p: 'Dedicated reseller rates and suggested selling price guides.' },

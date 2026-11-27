@@ -30,7 +30,6 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { SafeImage } from '../components/SafeImage';
-import { CheckoutAddressAutocomplete } from '../components/GoogleMapsSupport';
 import type { CouponDoc, OrderDoc, PaymentMethod } from '../types/nikzorah';
 
 export const WishlistPage: React.FC = () => {
@@ -312,6 +311,7 @@ export const CheckoutPage: React.FC = () => {
     products,
     getEffectivePrice,
     publicSettings,
+    featureFlags,
     showToast,
     t,
   } = useApp();
@@ -319,6 +319,12 @@ export const CheckoutPage: React.FC = () => {
 
   const savedAddresses = privateProfile?.addresses || [];
   const defaultAddr = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
+
+  const availableCourierOptions = (
+    publicSettings.manualCourierOptions && publicSettings.manualCourierOptions.length > 0
+      ? publicSettings.manualCourierOptions
+      : ['Standard Nationwide Delivery', 'TCS Express (Manual Dispatch)']
+  ).slice(0, 8);
 
   const [selectedAddressId, setSelectedAddressId] = useState<string>(defaultAddr?.id || 'new');
   const [showNewAddressForm, setShowNewAddressForm] = useState<boolean>(savedAddresses.length === 0);
@@ -330,8 +336,9 @@ export const CheckoutPage: React.FC = () => {
   const [address, setAddress] = useState(defaultAddr?.address || '');
   const [postalCode, setPostalCode] = useState(defaultAddr?.postalCode || '');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
-  const [courier, setCourier] = useState('TCS Express');
-  const paymentMethod: PaymentMethod = 'COD';
+  const [courier, setCourier] = useState<string>(availableCourierOptions[0] || 'Standard Nationwide Delivery');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD');
+  const [paymentReference, setPaymentReference] = useState('');
 
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
@@ -368,7 +375,7 @@ export const CheckoutPage: React.FC = () => {
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <h1 className="font-display text-3xl font-semibold">Sign In Required for Checkout</h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          Please sign in with your verified NikZorah account to place and track your order securely.
+          Please sign in with your verified NikZorah account to place and manage your order securely.
         </p>
         <Link
           to="/login?redirect=/checkout"
@@ -509,7 +516,7 @@ export const CheckoutPage: React.FC = () => {
 
       const orderNumber = `NZ-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-      await fetch('/api/payments/initiate', {
+      const initRes = await fetch('/api/payments/initiate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -517,7 +524,14 @@ export const CheckoutPage: React.FC = () => {
           orderNumber,
           amount: valData.total,
         }),
-      }).catch(() => null);
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+      const resolvedMethod: PaymentMethod =
+        initRes?.codFallback ? 'COD' : paymentMethod;
+      const initialPaymentStatus =
+        resolvedMethod === 'COD' ? 'Unpaid' : 'PendingVerification';
 
       const docRef = await addDoc(collection(db, 'orders'), {
         orderNumber,
@@ -530,16 +544,16 @@ export const CheckoutPage: React.FC = () => {
         address: address.trim(),
         postalCode: postalCode.trim(),
         deliveryInstructions: deliveryInstructions.trim(),
-        courier,
+        courier: courier.slice(0, 60),
         items: revalidatedItems,
         subtotal: valData.subtotal,
         discount: valData.discount,
         couponCode: appliedCoupon?.code || '',
         deliveryCharges: valData.deliveryCharges,
         total: valData.total,
-        paymentMethod,
-        paymentStatus: 'Unpaid',
-        paymentReference: '',
+        paymentMethod: resolvedMethod,
+        paymentStatus: initialPaymentStatus,
+        paymentReference: paymentReference.trim().slice(0, 120),
         bankProofUrl: '',
         orderStatus: 'Pending',
         trackingHistory: [
@@ -707,13 +721,6 @@ export const CheckoutPage: React.FC = () => {
                       className="px-3.5 py-2.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
                     />
                   </div>
-                  <CheckoutAddressAutocomplete
-                    onSelectAddress={(parsed) => {
-                      if (parsed.address) setAddress(parsed.address);
-                      if (parsed.city) setCity(parsed.city);
-                      if (parsed.postalCode) setPostalCode(parsed.postalCode);
-                    }}
-                  />
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
                       type="text"
@@ -749,18 +756,20 @@ export const CheckoutPage: React.FC = () => {
               )}
             </div>
 
-            {/* 2. Shipping Method */}
+            {/* 2. Shipping & Courier Method (Admin-managed manual couriers) */}
             <div className="p-6 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-3">
-              <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">Shipping Method</h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">Shipping Method</h2>
+                <span className="text-[11px] text-[#64748B]">
+                  {featureFlags.tcsCourier ? 'API + Manual Dispatch' : 'Manual Courier Dispatch'}
+                </span>
+              </div>
               <div className="space-y-2.5 text-xs">
-                {[
-                  { id: 'TCS Express', label: 'TCS Express Courier (2–4 Business Days)', fee: deliveryCharges },
-                  { id: 'Standard Courier', label: 'Standard Nationwide Delivery (3–5 Business Days)', fee: deliveryCharges },
-                ].map((opt) => (
+                {availableCourierOptions.map((optLabel) => (
                   <label
-                    key={opt.id}
+                    key={optLabel}
                     className={`flex items-center justify-between p-3.5 rounded-xl border cursor-pointer transition-colors ${
-                      courier === opt.id
+                      courier === optLabel
                         ? 'border-[#3B5BDB] bg-[#EEF2FF]/60 dark:bg-[#1E293B]'
                         : 'border-[#E5E7EB] dark:border-[#26313E]'
                     }`}
@@ -769,34 +778,97 @@ export const CheckoutPage: React.FC = () => {
                       <input
                         type="radio"
                         name="courier"
-                        checked={courier === opt.id}
-                        onChange={() => setCourier(opt.id)}
+                        checked={courier === optLabel}
+                        onChange={() => setCourier(optLabel)}
                         className="accent-[#3B5BDB]"
                       />
-                      <span>{opt.label}</span>
+                      <span>{optLabel}</span>
                     </span>
                     <span className="font-mono-tabular font-semibold">
-                      {opt.fee === 0 ? 'Free' : `${t('pkr')} ${opt.fee}`}
+                      {deliveryCharges === 0 ? 'Free' : `${t('pkr')} ${deliveryCharges}`}
                     </span>
                   </label>
                 ))}
               </div>
             </div>
 
-            {/* 3. Payment Method (COD Only) */}
+            {/* 3. Payment Method (Cash on Delivery primary; gateways gated by featureFlags) */}
             <div className="p-6 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-3">
               <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">Payment</h2>
-              <div className="p-4 rounded-xl border-2 border-[#3B5BDB] bg-[#EEF2FF] dark:bg-[#1E293B] flex items-start gap-3">
-                <Banknote className="w-5 h-5 text-[#3B5BDB] shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-[#1E242B] dark:text-white">Cash on Delivery (COD)</p>
-                  <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
-                    Pay in cash directly to the courier upon parcel arrival anywhere in Pakistan.
-                  </p>
-                </div>
+              <div className="space-y-2.5">
+                {[
+                  {
+                    id: 'COD' as PaymentMethod,
+                    enabled: featureFlags.cod,
+                    title: 'Cash on Delivery (COD)',
+                    desc: 'Pay in cash directly to the courier upon parcel arrival anywhere in Pakistan. Zero online prepayment needed.',
+                  },
+                  {
+                    id: 'JazzCash' as PaymentMethod,
+                    enabled: featureFlags.jazzcash,
+                    title: 'JazzCash Mobile Wallet',
+                    desc: 'Pay via JazzCash merchant gateway when enabled.',
+                  },
+                  {
+                    id: 'Easypaisa' as PaymentMethod,
+                    enabled: featureFlags.easypaisa,
+                    title: 'Easypaisa Mobile Account',
+                    desc: 'Pay via Easypaisa online checkout when enabled.',
+                  },
+                  {
+                    id: 'Card' as PaymentMethod,
+                    enabled: featureFlags.stripe,
+                    title: 'Debit / Credit Card (Stripe)',
+                    desc: 'Visa / Mastercard checkout when enabled.',
+                  },
+                  {
+                    id: 'Raast' as PaymentMethod,
+                    enabled: featureFlags.raast,
+                    title: 'Raast Instant Payment',
+                    desc: 'Instant IBAN bank payment via Raast when enabled.',
+                  },
+                ]
+                  .filter((m) => m.enabled)
+                  .map((m) => {
+                    const selected = paymentMethod === m.id;
+                    return (
+                      <label
+                        key={m.id}
+                        className={`p-4 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-colors ${
+                          selected
+                            ? 'border-[#3B5BDB] bg-[#EEF2FF] dark:bg-[#1E293B]'
+                            : 'border-[#E5E7EB] dark:border-[#26313E]'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          checked={selected}
+                          onChange={() => setPaymentMethod(m.id)}
+                          className="mt-1 accent-[#3B5BDB]"
+                        />
+                        <Banknote className="w-5 h-5 text-[#3B5BDB] shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold text-[#1E242B] dark:text-white">{m.title}</p>
+                          <p className="text-xs text-[#475569] dark:text-[#94A3B8]">{m.desc}</p>
+                        </div>
+                      </label>
+                    );
+                  })}
               </div>
+
+              {paymentMethod !== 'COD' && (
+                <input
+                  type="text"
+                  value={paymentReference}
+                  onChange={(e) => setPaymentReference(e.target.value)}
+                  placeholder="Optional transaction / payment reference for admin verification"
+                  className="w-full px-3.5 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
+                />
+              )}
+
               <p className="text-[11px] text-[#64748B]">
-                Cash on Delivery is active for all orders right now. Additional digital payment options will be added later.
+                Cash on Delivery (COD) is active for all nationwide orders with manual order confirmation by the NikZorah team.
               </p>
             </div>
           </div>
@@ -961,7 +1033,7 @@ export const OrderConfirmationPage: React.FC = () => {
             to="/account/orders"
             className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
           >
-            Track in My Account
+            View My Orders
           </Link>
           <Link
             to="/shop"

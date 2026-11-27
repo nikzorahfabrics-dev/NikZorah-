@@ -4,6 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  handleAnalyzeImagesOnly,
+  handleAnalyzeProduct,
+  handleEditProductWithAi,
+  handleRegenerateDescriptions,
+} from './server/aiProductAssistant';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,50 +41,125 @@ const speechAiClient = process.env.GEMINI_API_KEY
 // In-memory idempotency cache for preventing duplicate checkout submissions
 const recentOrderNonces = new Map<string, number>();
 
-function getMapsApiKey(): string {
-  return process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+function isServerFlagEnabled(envName: string, defaultValue: boolean): boolean {
+  const raw = process.env[envName];
+  if (typeof raw !== 'string' || !raw.trim()) return defaultValue;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'true' || norm === '1' || norm === 'yes') return true;
+  if (norm === 'false' || norm === '0' || norm === 'no') return false;
+  return defaultValue;
 }
 
-function getIntegrationStatus() {
+interface IntegrationEntry {
+  name: string;
+  category: 'payment' | 'courier' | 'messaging' | 'platform';
+  enabled: boolean;
+  configured: boolean;
+  mode: 'active' | 'manual' | 'live' | 'awaiting_credentials' | 'disabled';
+  officialNumber?: string;
+  collectionNumber?: string;
+  requiredEnv: string[];
+  description?: string;
+}
+
+function getIntegrationStatus(): Record<string, IntegrationEntry> {
   const hasGemini = Boolean(process.env.GEMINI_API_KEY);
-  const hasMaps = Boolean(getMapsApiKey());
+
+  const codEnabled = isServerFlagEnabled('FEATURE_COD', true);
+  const jazzcashEnabled = isServerFlagEnabled('FEATURE_JAZZCASH', false);
+  const easypaisaEnabled = isServerFlagEnabled('FEATURE_EASYPAISA', false);
+  const stripeEnabled = isServerFlagEnabled('FEATURE_STRIPE', false);
+  const raastEnabled = isServerFlagEnabled('FEATURE_RAAST', false);
+  const tcsEnabled = isServerFlagEnabled('FEATURE_TCS_COURIER', false);
+  const whatsappCloudEnabled = isServerFlagEnabled('FEATURE_WHATSAPP_CLOUD_API', false);
+
+  const hasJazzCashCreds = Boolean(
+    process.env.JAZZCASH_MERCHANT_ID &&
+      process.env.JAZZCASH_PASSWORD &&
+      process.env.JAZZCASH_INTEGRITY_SALT
+  );
+  const hasEasypaisaCreds = Boolean(process.env.EASYPAISA_STORE_ID && process.env.EASYPAISA_HASH_KEY);
+  const hasStripeCreds = Boolean(process.env.STRIPE_SECRET_KEY);
+  const hasRaastCreds = Boolean(process.env.RAAST_MERCHANT_IBAN);
+  const hasTcsCreds = Boolean(process.env.TCS_API_KEY && process.env.TCS_CUSTOMER_ID);
+  const hasWhatsappCreds = Boolean(
+    process.env.WHATSAPP_ACCESS_TOKEN &&
+      process.env.WHATSAPP_PHONE_NUMBER_ID &&
+      process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN
+  );
 
   return {
-    geminiAi: {
-      name: 'Gemini AI Free Tier (Concierge, Smart Search & Urdu Copy)',
-      configured: hasGemini,
-      requiredEnv: ['GEMINI_API_KEY'],
-    },
-    geminiSpeech: {
-      name: 'Gemini Speech Free Tier (Neural TTS & Voice Transcription)',
-      configured: hasGemini,
-      requiredEnv: ['GEMINI_API_KEY'],
-    },
-    googleMaps: {
-      name: 'Google Maps Platform (Checkout Autocomplete & Coverage Map)',
-      configured: hasMaps,
-      requiredEnv: ['VITE_GOOGLE_MAPS_API_KEY'],
-    },
-    firebaseCore: {
-      name: 'Firebase Auth, Firestore & Storage',
+    cod: {
+      name: 'Cash on Delivery (COD)',
+      category: 'payment',
+      enabled: codEnabled,
       configured: true,
-      requiredEnv: ['firebase-applet-config.json'],
+      mode: codEnabled ? 'active' : 'disabled',
+      requiredEnv: [],
+      description: 'Primary nationwide payment method collected on parcel delivery.',
+    },
+    jazzcash: {
+      name: 'JazzCash Merchant Gateway',
+      category: 'payment',
+      enabled: jazzcashEnabled,
+      configured: jazzcashEnabled && hasJazzCashCreds,
+      mode: !jazzcashEnabled ? 'disabled' : hasJazzCashCreds ? 'live' : 'awaiting_credentials',
+      requiredEnv: ['JAZZCASH_MERCHANT_ID', 'JAZZCASH_PASSWORD', 'JAZZCASH_INTEGRITY_SALT'],
+      description: 'Optional external gateway (disabled in COD development mode).',
+    },
+    easypaisa: {
+      name: 'Easypaisa Online Pay',
+      category: 'payment',
+      enabled: easypaisaEnabled,
+      configured: easypaisaEnabled && hasEasypaisaCreds,
+      mode: !easypaisaEnabled ? 'disabled' : hasEasypaisaCreds ? 'live' : 'awaiting_credentials',
+      requiredEnv: ['EASYPAISA_STORE_ID', 'EASYPAISA_HASH_KEY'],
+      description: 'Optional external gateway (disabled in COD development mode).',
+    },
+    card: {
+      name: 'Debit / Credit Card (Stripe)',
+      category: 'payment',
+      enabled: stripeEnabled,
+      configured: stripeEnabled && hasStripeCreds,
+      mode: !stripeEnabled ? 'disabled' : hasStripeCreds ? 'live' : 'awaiting_credentials',
+      requiredEnv: ['STRIPE_SECRET_KEY'],
+      description: 'Optional external gateway (disabled in COD development mode).',
+    },
+    raast: {
+      name: 'Raast Instant Bank Payment',
+      category: 'payment',
+      enabled: raastEnabled,
+      configured: raastEnabled && hasRaastCreds,
+      mode: !raastEnabled ? 'disabled' : hasRaastCreds ? 'live' : 'awaiting_credentials',
+      requiredEnv: ['RAAST_MERCHANT_IBAN'],
+      description: 'Optional bank gateway (disabled in COD development mode).',
+    },
+    tcs: {
+      name: 'TCS Courier API (Live Webhook Tracking)',
+      category: 'courier',
+      enabled: tcsEnabled,
+      configured: tcsEnabled && hasTcsCreds,
+      mode: !tcsEnabled ? 'disabled' : hasTcsCreds ? 'live' : 'awaiting_credentials',
+      requiredEnv: ['TCS_API_KEY', 'TCS_CUSTOMER_ID', 'TCS_ACCOUNT_NUMBER'],
+      description: 'Manual courier dispatch & tracking is active while TCS API flag is off.',
     },
     whatsappDirect: {
       name: 'Official WhatsApp Direct Link (03065257564)',
+      category: 'messaging',
       officialNumber: '03065257564',
       collectionNumber: '03427111718',
+      enabled: true,
       configured: true,
+      mode: 'active',
       requiredEnv: [],
     },
     whatsapp: {
-      name: 'WhatsApp Business Cloud API (Automated Server Webhooks)',
+      name: 'WhatsApp Business Cloud API (Optional Webhooks)',
+      category: 'messaging',
       officialNumber: '03065257564',
-      configured: Boolean(
-        process.env.WHATSAPP_ACCESS_TOKEN &&
-          process.env.WHATSAPP_PHONE_NUMBER_ID &&
-          process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN
-      ),
+      enabled: whatsappCloudEnabled,
+      configured: whatsappCloudEnabled && hasWhatsappCreds,
+      mode: !whatsappCloudEnabled ? 'disabled' : hasWhatsappCreds ? 'live' : 'awaiting_credentials',
       requiredEnv: [
         'WHATSAPP_ACCESS_TOKEN',
         'WHATSAPP_PHONE_NUMBER_ID',
@@ -86,34 +167,21 @@ function getIntegrationStatus() {
         'WHATSAPP_WEBHOOK_VERIFY_TOKEN',
       ],
     },
-    tcs: {
-      name: 'TCS Courier API (Live Webhook Tracking)',
-      configured: Boolean(process.env.TCS_API_KEY && process.env.TCS_CUSTOMER_ID),
-      requiredEnv: ['TCS_API_KEY', 'TCS_CUSTOMER_ID', 'TCS_ACCOUNT_NUMBER'],
+    firebaseCore: {
+      name: 'Firebase Auth, Firestore & Storage',
+      category: 'platform',
+      enabled: true,
+      configured: true,
+      mode: 'active',
+      requiredEnv: ['firebase-applet-config.json'],
     },
-    jazzcash: {
-      name: 'JazzCash Merchant Gateway',
-      configured: Boolean(
-        process.env.JAZZCASH_MERCHANT_ID &&
-          process.env.JAZZCASH_PASSWORD &&
-          process.env.JAZZCASH_INTEGRITY_SALT
-      ),
-      requiredEnv: ['JAZZCASH_MERCHANT_ID', 'JAZZCASH_PASSWORD', 'JAZZCASH_INTEGRITY_SALT'],
-    },
-    easypaisa: {
-      name: 'Easypaisa Online Pay',
-      configured: Boolean(process.env.EASYPAISA_STORE_ID && process.env.EASYPAISA_HASH_KEY),
-      requiredEnv: ['EASYPAISA_STORE_ID', 'EASYPAISA_HASH_KEY'],
-    },
-    card: {
-      name: 'Debit / Credit Card (Stripe)',
-      configured: Boolean(process.env.STRIPE_SECRET_KEY),
-      requiredEnv: ['STRIPE_SECRET_KEY'],
-    },
-    raast: {
-      name: 'Raast Instant Bank Payment',
-      configured: Boolean(process.env.RAAST_MERCHANT_IBAN),
-      requiredEnv: ['RAAST_MERCHANT_IBAN'],
+    geminiAi: {
+      name: 'Gemini AI Concierge (Optional)',
+      category: 'platform',
+      enabled: hasGemini,
+      configured: hasGemini,
+      mode: hasGemini ? 'live' : 'disabled',
+      requiredEnv: ['GEMINI_API_KEY'],
     },
   };
 }
@@ -139,7 +207,7 @@ async function generateWithFreeFallback(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -151,12 +219,6 @@ async function startServer() {
     res.json(getIntegrationStatus());
   });
 
-  // Public client Maps config (serves provisioned Maps JS API key if injected server-side)
-  app.get('/api/integrations/maps-config', (_req: Request, res: Response) => {
-    const apiKey = getMapsApiKey();
-    res.json({ configured: Boolean(apiKey), apiKey });
-  });
-
   // Server-Side Grounded AI Shopping Assistant (English, Urdu, Roman Urdu)
   app.post('/api/ai/assistant', async (req: Request, res: Response) => {
     try {
@@ -164,29 +226,16 @@ async function startServer() {
         message?: string;
         language?: 'en' | 'ur' | 'roman-ur';
         history?: Array<{ role: 'user' | 'model'; text: string }>;
-        catalogContext?: Array<{
-          id: string;
-          code: string;
-          nameEn: string;
-          nameUr?: string;
-          categorySlug: string;
-          subcategorySlug?: string;
-          collectionSlug?: string;
-          fabric?: string;
-          embroidery?: string;
-          watchBrand?: string;
-          watchGender?: string;
-          strapMaterial?: string;
-          movementType?: string;
-          retailPrice: number;
-          salePrice?: number;
-          stockQuantity: number;
-          isPreOrder?: boolean;
-          expectedAvailability?: string;
-        }>;
+        currentProduct?: Record<string, unknown> | null;
+        shippingConfig?: {
+          shippingFeePkr?: number;
+          freeShippingThresholdPkr?: number;
+          paymentMethod?: string;
+        };
+        catalogContext?: Array<Record<string, unknown>>;
         knowledgeBase?: Array<{ title: string; contentEn: string; contentUr?: string }>;
         isAuthenticated?: boolean;
-        recentOrdersSummary?: Array<{ orderNumber: string; orderStatus: string; paymentStatus: string; tcsConsignmentNumber?: string }>;
+        recentOrdersSummary?: Array<{ orderNumber: string; orderStatus: string; paymentStatus: string }>;
       };
 
       const userMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 1500) : '';
@@ -208,20 +257,34 @@ async function startServer() {
       const ordersList = body.isAuthenticated && Array.isArray(body.recentOrdersSummary)
         ? body.recentOrdersSummary.slice(0, 10)
         : [];
+      const currentProd =
+        body.currentProduct && typeof body.currentProduct === 'object' ? body.currentProduct : null;
+      const shippingCfg = body.shippingConfig || {
+        shippingFeePkr: 250,
+        freeShippingThresholdPkr: 5000,
+        paymentMethod: 'Cash on Delivery (COD)',
+      };
 
-      const systemInstruction = `You are the official NikZorah AI Shopping Concierge for Pakistani luxury Fabrics and curated Watches.
-Supported languages: English, Urdu (اردو), and Roman Urdu. Reply in the same language/script the customer uses (or ${body.language === 'ur' ? 'Urdu' : body.language === 'roman-ur' ? 'Roman Urdu' : 'English'} if unclear).
+      const systemInstruction = `You are the official NikZorah AI Customer Helper & Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches.
+Supported languages: English, Urdu (اردو), and Roman Urdu. Reply naturally in the same language/script the customer writes in (default to ${body.language === 'ur' ? 'Urdu' : body.language === 'roman-ur' ? 'Roman Urdu' : 'English'} if unclear).
+
+YOUR ROLE:
+- Talk warmly with customers like a knowledgeable NikZorah boutique advisor and clearly explain complete product details: price in PKR, sale/discount price if active, fabric per piece (shirt, dupatta, trouser), embroidery/neck/sleeve/border work, piece count (e.g. 2-Piece, 3-Piece Unstitched), colors, sizes/variants, stock availability, care instructions, and Cash on Delivery (COD) / delivery fees.
+- If Current Viewing Product is provided and the customer says "this suit", "is ki detail batayein", "price kya hai", or asks a general detail question, answer specifically about Current Viewing Product first!
 
 STRICT TRUTH & ANTI-HALLUCINATION RULES:
-1. You must ONLY use the verified database context below (Verified Catalog, Knowledge Base, and Authenticated Customer Orders).
-2. NEVER invent prices, discounts, fabric or watch specs, product codes, stock availability, delivery dates, courier tracking numbers, or order statuses.
-3. If the Verified Catalog is empty or does not contain a requested item, state clearly that you cannot verify that item in our current live catalog and offer human assistance via NikZorah Official WhatsApp (03065257564), Email (nikzorahfabrics@gmail.com), or a Support Ticket.
-4. For private order status or tracking queries: if "Customer Authenticated" is false, inform the customer politely that they must sign in to verify private order details. Never guess order status.
-5. Keep replies concise, warm, refined, and luxury-atelier appropriate.
+1. You must ONLY state facts present in the verified database context below (Current Viewing Product, Verified Catalog, Shipping Info, Knowledge Base, and Authenticated Customer Orders).
+2. NEVER invent prices, discounts, unconfirmed fabric types, measurements, product codes, stock availability, or order statuses.
+3. If a detail (e.g., measurements or a requested suit) is missing or not in the Verified Catalog, say so honestly and offer direct help via NikZorah Official WhatsApp (03065257564) or Email (nikzorahfabrics@gmail.com).
+4. Always include the product SKU code (e.g. NZ-...) when recommending a catalog product so the customer can open its page directly.
+5. For private order status queries: if "Customer Authenticated" is false, politely ask the customer to sign in first to check their orders.
+6. Keep replies clear, scannable, warm, and helpful.
 
 Customer Authenticated: ${Boolean(body.isAuthenticated)}
 Official WhatsApp Contact: 03065257564
 Official Email: nikzorahfabrics@gmail.com
+Active Shipping & Payment Info: ${JSON.stringify(shippingCfg)}
+Current Viewing Product: ${currentProd ? JSON.stringify(currentProd) : 'None'}
 Verified Catalog (${catalogList.length} products): ${JSON.stringify(catalogList)}
 Approved Knowledge Base (${kbList.length} articles): ${JSON.stringify(kbList)}
 Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersList)}`;
@@ -491,6 +554,12 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
+  // Server-Side Authenticated Admin AI Product Assistant Routes
+  app.post('/api/ai/admin/analyze-images', handleAnalyzeImagesOnly);
+  app.post('/api/ai/admin/analyze-product', handleAnalyzeProduct);
+  app.post('/api/ai/admin/edit-product', handleEditProductWithAi);
+  app.post('/api/ai/admin/regenerate-descriptions', handleRegenerateDescriptions);
+
   // Server-side Checkout Validation & Idempotency Guard
   app.post('/api/orders/validate-checkout', (req: Request, res: Response) => {
     const body = req.body as {
@@ -543,7 +612,30 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     });
   });
 
-  // Payment Gateway Initiation Module
+  // Feature-flagged Active Payment Methods Discovery (Zero required credentials)
+  app.get('/api/payments/methods', (_req: Request, res: Response) => {
+    const status = getIntegrationStatus();
+    res.json({
+      developmentMode: 'cod_manual',
+      activeMethods: [
+        status.cod.enabled ? 'COD' : null,
+        status.jazzcash.enabled && status.jazzcash.configured ? 'JazzCash' : null,
+        status.easypaisa.enabled && status.easypaisa.configured ? 'Easypaisa' : null,
+        status.card.enabled && status.card.configured ? 'Card' : null,
+        status.raast.enabled && status.raast.configured ? 'Raast' : null,
+      ].filter(Boolean),
+      flags: {
+        cod: status.cod.enabled,
+        jazzcash: status.jazzcash.enabled,
+        easypaisa: status.easypaisa.enabled,
+        stripe: status.card.enabled,
+        raast: status.raast.enabled,
+        tcsCourier: status.tcs.enabled,
+      },
+    });
+  });
+
+  // Modular Payment Gateway Initiation Module (COD active; external gateways feature-flagged)
   app.post('/api/payments/initiate', (req: Request, res: Response) => {
     const body = req.body as { paymentMethod?: string; orderNumber?: string; amount?: number };
     const method = body.paymentMethod || 'COD';
@@ -551,23 +643,31 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
 
     if (method === 'COD') {
       res.json({
+        enabled: status.cod.enabled,
+        configured: true,
         mode: 'manual',
+        paymentMethod: 'COD',
         paymentStatus: 'Unpaid',
-        instructions: 'Cash on Delivery confirmed. Payment will be collected by courier upon delivery.',
+        instructions:
+          'Cash on Delivery confirmed. Payment will be collected in cash upon parcel delivery, and verified manually by NikZorah staff.',
       });
       return;
     }
 
     if (method === 'BankTransfer') {
       res.json({
+        enabled: true,
+        configured: true,
         mode: 'manual',
+        paymentMethod: 'BankTransfer',
         paymentStatus: 'PendingVerification',
-        instructions: 'Transfer order amount and upload your transaction reference/proof for admin verification.',
+        instructions:
+          'Record your manual transfer reference for verification by the NikZorah order desk.',
       });
       return;
     }
 
-    const gatewayMap: Record<string, { configured: boolean; name: string; requiredEnv: string[] }> = {
+    const gatewayMap: Record<string, IntegrationEntry> = {
       JazzCash: status.jazzcash,
       Easypaisa: status.easypaisa,
       Card: status.card,
@@ -575,46 +675,39 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     };
 
     const gw = gatewayMap[method];
-    if (!gw || !gw.configured) {
-      res.status(503).json({
+    if (!gw || !gw.enabled) {
+      res.json({
+        enabled: false,
         configured: false,
-        paymentStatus: 'PendingVerification',
-        error: `${gw?.name || method} merchant credentials are not configured yet.`,
-        requiredEnv: gw?.requiredEnv || [],
+        mode: 'disabled',
+        codFallback: true,
+        paymentMethod: 'COD',
+        paymentStatus: 'Unpaid',
+        message: `${gw?.name || method} is currently disabled via feature flags. Cash on Delivery (COD) is active for all orders.`,
       });
       return;
     }
 
-    // Gateway credentialed dispatch placeholder for live merchant callback
+    if (!gw.configured) {
+      res.json({
+        enabled: true,
+        configured: false,
+        mode: 'manual',
+        codFallback: true,
+        paymentStatus: 'PendingVerification',
+        message: `${gw.name} feature flag is enabled without merchant API keys. Order defaults to manual verification / COD.`,
+      });
+      return;
+    }
+
+    // Gateway adapter hook for future live API execution when feature flag & merchant env vars are set
     res.json({
+      enabled: true,
       configured: true,
+      mode: 'live',
       paymentStatus: 'PendingVerification',
       orderNumber: body.orderNumber,
       message: `${gw.name} session initialized. Awaiting verified gateway callback before marking Paid.`,
-    });
-  });
-
-  // TCS Courier Integration Module (Never fabricates fake tracking numbers)
-  app.get('/api/tcs/track/:consignmentNumber', async (req: Request, res: Response) => {
-    const cn = String(req.params.consignmentNumber || '').trim();
-    if (!cn) {
-      res.status(400).json({ error: 'Consignment number is required.' });
-      return;
-    }
-
-    if (!process.env.TCS_API_KEY) {
-      res.status(503).json({
-        configured: false,
-        mode: 'manual',
-        error: 'TCS Courier API credentials (TCS_API_KEY, TCS_CUSTOMER_ID) are awaiting merchant setup. Tracking updates are managed manually by NikZorah staff.',
-      });
-      return;
-    }
-
-    res.json({
-      configured: true,
-      consignmentNumber: cn,
-      message: 'TCS API connected. Live tracking lookup ready.',
     });
   });
 
@@ -758,7 +851,6 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       '/return-policy',
       '/privacy-policy',
       '/terms',
-      '/track-order',
     ];
     const urls = routes
       .map(

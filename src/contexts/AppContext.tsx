@@ -13,7 +13,6 @@ import {
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
-  COLLECTION_WHATSAPP,
   db,
   handleFirestoreError,
   OFFICIAL_WHATSAPP,
@@ -23,6 +22,12 @@ import {
   initializeCatalogCollections,
   subscribeStorefrontCatalog,
 } from '../lib/firestore';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_MANUAL_COURIER_OPTIONS,
+  resolveFeatureFlags,
+  type IntegrationFeatureFlags,
+} from '../config/featureFlags';
 import { DEFAULT_CATEGORIES, LEGACY_FABRIC_SLUGS, TRANSLATIONS } from '../i18n/translations';
 import type {
   BannerDoc,
@@ -54,7 +59,6 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
     'نک زورا کے ساتھ خالص پاکستانی فیبرکس، ان سٹچڈ سوٹ اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔',
   logoUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg',
   whatsappNumber: OFFICIAL_WHATSAPP,
-  collectionWhatsappNumber: COLLECTION_WHATSAPP,
   contactEmail: 'nikzorahfabrics@gmail.com',
   aboutUsEn:
     'NikZorah is an official Pakistani fashion and lifestyle store dedicated to fine unstitched fabrics and timeless wristwatches, crafted for effortless everyday elegance.',
@@ -63,6 +67,8 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
   shippingFeePkr: 250,
   freeShippingThresholdPkr: 10000,
   loyaltyEarnRate: 1,
+  manualCourierOptions: DEFAULT_MANUAL_COURIER_OPTIONS,
+  featureFlags: DEFAULT_FEATURE_FLAGS,
 };
 
 export function productMatchesCategory(product: ProductDoc, categorySlug: string): boolean {
@@ -91,9 +97,11 @@ interface AppContextValue {
   isApprovedWholesale: boolean;
   isApprovedReseller: boolean;
   publicSettings: PublicSettingsDoc;
+  featureFlags: IntegrationFeatureFlags;
   categories: CategoryDoc[];
   subcategories: SubcategoryDoc[];
   activeCategories: CategoryDoc[];
+  featuredCategories: CategoryDoc[];
   collections: CollectionDoc[];
   products: ProductDoc[];
   catalogLoading: boolean;
@@ -126,8 +134,6 @@ interface AppContextValue {
   logout: () => Promise<void>;
   toast: { message: string; type: 'info' | 'success' | 'error' } | null;
   showToast: (message: string, type?: 'info' | 'success' | 'error') => void;
-  mapsApiKey: string;
-  mapsQuotaExceeded: boolean;
   getEffectivePrice: (product: ProductDoc) => {
     price: number;
     originalPrice?: number;
@@ -216,10 +222,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPromptPreset, setAiPromptPreset] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
-  const [mapsApiKey, setMapsApiKey] = useState<string>(
-    () => (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || ''
-  );
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   const showToast = (message: string, type: 'info' | 'success' | 'error' = 'info') => {
     setToast({ message, type });
@@ -227,20 +229,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setToast((curr) => (curr?.message === message ? null : curr));
     }, 4000);
   };
-
-  useEffect(() => {
-    const onQuota = () => setMapsQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuota);
-    if (!mapsApiKey) {
-      fetch('/api/integrations/maps-config')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { apiKey?: string } | null) => {
-          if (d?.apiKey) setMapsApiKey(d.apiKey);
-        })
-        .catch(() => {});
-    }
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
-  }, []);
 
   // Sync HTML dir, lang, and dark class
   useEffect(() => {
@@ -434,7 +422,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       doc(db, 'appSettings', 'public'),
       (snap) => {
         if (snap.exists()) {
-          setPublicSettings({ ...DEFAULT_PUBLIC_SETTINGS, ...(snap.data() as Partial<PublicSettingsDoc>) });
+          const data = snap.data() as Partial<PublicSettingsDoc>;
+          setPublicSettings({
+            ...DEFAULT_PUBLIC_SETTINGS,
+            ...data,
+            manualCourierOptions:
+              Array.isArray(data.manualCourierOptions) && data.manualCourierOptions.length > 0
+                ? data.manualCourierOptions
+                : DEFAULT_MANUAL_COURIER_OPTIONS,
+            featureFlags: resolveFeatureFlags(data.featureFlags),
+          });
         }
       },
       () => {}
@@ -722,6 +719,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
   }, [categories, subcategories, products]);
 
+  const featuredCategories = useMemo(() => {
+    const pinnedSlugs = publicSettings.pinnedCategorySlugs;
+    if (Array.isArray(pinnedSlugs)) {
+      if (pinnedSlugs.length === 0) return [];
+      const bySlug = new Map(activeCategories.map((c) => [c.slug, c]));
+      return pinnedSlugs
+        .map((slug) => bySlug.get(slug))
+        .filter((c): c is CategoryDoc => Boolean(c));
+    }
+    return activeCategories.filter((c) => c.visibleOnHome !== false);
+  }, [activeCategories, publicSettings.pinnedCategorySlugs]);
+
   return (
     <AppContext.Provider
       value={{
@@ -742,9 +751,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isApprovedWholesale,
         isApprovedReseller,
         publicSettings,
+        featureFlags: resolveFeatureFlags(publicSettings.featureFlags),
         categories,
         subcategories,
         activeCategories,
+        featuredCategories,
         collections,
         products,
         catalogLoading,
@@ -777,8 +788,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logout,
         toast,
         showToast,
-        mapsApiKey,
-        mapsQuotaExceeded,
         getEffectivePrice,
       }}
     >

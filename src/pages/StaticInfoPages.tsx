@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import { MessageCircle, Mail, Copy, Phone } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
-import { NikZorahCoverageMap } from '../components/GoogleMapsSupport';
-import { TrackOrderForm } from '../components/TrackOrderForm';
 
 const BUSINESS_WHATSAPP = '03065257564';
 const BUSINESS_EMAIL = 'nikzorahfabrics@gmail.com';
@@ -85,7 +83,7 @@ export const ContactPage: React.FC = () => {
                 03065257564
               </a>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                {language === 'ur' ? 'آرڈرز اور ٹریکنگ کے لیے' : 'Orders, Sizing & Delivery Help'}
+                {language === 'ur' ? 'آرڈرز اور معلومات کے لیے' : 'Orders, Sizing & Delivery Help'}
               </p>
             </div>
 
@@ -190,27 +188,6 @@ export const ContactPage: React.FC = () => {
         </form>
       </div>
 
-      <NikZorahCoverageMap />
-    </div>
-  );
-};
-
-export const TrackOrderPage: React.FC = () => {
-  const { t } = useApp();
-
-  return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14 space-y-8">
-      <div className="space-y-2">
-        <p className="text-xs uppercase tracking-widest text-[#F06A28] font-semibold">TCS &amp; Dispatch</p>
-        <h1 className="font-display text-4xl font-semibold">{t('trackOrder')}</h1>
-        <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          Enter your Firestore <span className="font-mono-tabular">order_id</span> or order number to view live shipment status, or check a TCS consignment number.
-        </p>
-      </div>
-
-      <TrackOrderForm />
-
-      <NikZorahCoverageMap />
     </div>
   );
 };
@@ -232,7 +209,7 @@ export const PolicyPage: React.FC<{
       title: 'Shipping Policy',
       sections: [
         { h: 'Nationwide Delivery', p: `Standard nationwide shipping across Pakistan is PKR ${publicSettings.shippingFeePkr}, and free on qualifying orders above PKR ${publicSettings.freeShippingThresholdPkr.toLocaleString()}.` },
-        { h: 'Courier Dispatch', p: 'Dispatches are handled via TCS Express and verified regional partners. Tracking numbers are issued once your parcel is handed over to the courier.' },
+        { h: 'Courier Dispatch', p: 'Dispatches are handled via NikZorah verified nationwide couriers. Consignment numbers and dispatch updates are added to your order once your parcel ships.' },
       ],
     },
     return: {
@@ -252,7 +229,7 @@ export const PolicyPage: React.FC<{
     terms: {
       title: 'Terms & Conditions',
       sections: [
-        { h: 'Official Brand Storefront', p: 'This platform is the official retail online store for NikZorah Pakistan offering Pakistani Fabrics and Watches.' },
+        { h: 'Official Brand Storefront', p: 'This platform is the official online store for NikZorah Pakistan offering Pakistani Fabrics and Watches.' },
         { h: 'Pricing & Verification', p: 'All prices and stock levels are validated prior to order confirmation.' },
       ],
     },

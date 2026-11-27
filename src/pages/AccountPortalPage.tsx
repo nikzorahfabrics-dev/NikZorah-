@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   User as UserIcon,
   Package,
@@ -13,14 +13,8 @@ import {
   RotateCcw,
   Star,
   Trash2,
-  CheckCircle2,
-  Truck,
   AlertCircle,
   RefreshCw,
-  Search,
-  Copy,
-  Clock,
-  XCircle,
 } from 'lucide-react';
 import { sendEmailVerification } from 'firebase/auth';
 import {
@@ -28,8 +22,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   onSnapshot,
   orderBy,
   query,
@@ -61,17 +53,6 @@ export type AccountSection =
   | 'support'
   | 'settings';
 
-const PROGRESS_STEPS = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered'] as const;
-
-function getProgressStepIndex(status: string): number {
-  if (status === 'Pending') return 0;
-  if (status === 'Confirmed') return 1;
-  if (status === 'Processing' || status === 'Packed') return 2;
-  if (status === 'Dispatched' || status === 'Shipped' || status === 'Out for Delivery') return 3;
-  if (status === 'Delivered') return 4;
-  return -1;
-}
-
 export const AccountPortalPage: React.FC<{
   initialSection?: AccountSection;
 }> = ({ initialSection = 'profile' }) => {
@@ -93,7 +74,6 @@ export const AccountPortalPage: React.FC<{
     t,
   } = useApp();
   const navigate = useNavigate();
-  const location = useLocation();
 
   const [section, setSection] = useState<AccountSection>(initialSection);
   const [orders, setOrders] = useState<OrderDoc[]>([]);
@@ -102,11 +82,6 @@ export const AccountPortalPage: React.FC<{
   const [stockAlerts, setStockAlerts] = useState<BackInStockAlertDoc[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [ticketMessages, setTicketMessages] = useState<TicketMessageDoc[]>([]);
-
-  const [trackingQuery, setTrackingQuery] = useState('');
-  const [trackedOrder, setTrackedOrder] = useState<OrderDoc | null>(null);
-  const [trackingLookupLoading, setTrackingLookupLoading] = useState(false);
-  const [trackingLookupError, setTrackingLookupError] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState(userAccount?.displayName || '');
   const [phone, setPhone] = useState(privateProfile?.phone || '');
@@ -196,72 +171,6 @@ export const AccountPortalPage: React.FC<{
     );
     return () => unsub();
   }, [selectedTicketId]);
-
-  const lookupOrderById = async (rawOrderId: string) => {
-    const clean = rawOrderId.trim();
-    if (!clean || !user) return;
-    setTrackingLookupError(null);
-
-    const localMatch = orders.find(
-      (o) => o.id === clean || o.orderNumber.toLowerCase() === clean.toLowerCase()
-    );
-    if (localMatch) {
-      setTrackedOrder(localMatch);
-      return;
-    }
-
-    setTrackingLookupLoading(true);
-    try {
-      if (/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
-        try {
-          const snap = await getDoc(doc(db, 'orders', clean));
-          if (snap.exists()) {
-            setTrackedOrder({ id: snap.id, ...(snap.data() as Omit<OrderDoc, 'id'>) });
-            return;
-          }
-        } catch {
-          // Non-existent document ID or restricted doc: continue to orderNumber lookup
-        }
-      }
-
-      const numSnap = await getDocs(
-        query(
-          collection(db, 'orders'),
-          where('userId', '==', user.uid),
-          where('orderNumber', '==', clean.toUpperCase())
-        )
-      );
-      if (!numSnap.empty) {
-        const d = numSnap.docs[0];
-        setTrackedOrder({ id: d.id, ...(d.data() as Omit<OrderDoc, 'id'>) });
-        return;
-      }
-
-      setTrackedOrder(null);
-      setTrackingLookupError(`No shipment found for order ID "${clean}". Check your order_id and try again.`);
-    } catch {
-      setTrackedOrder(null);
-      setTrackingLookupError('Unable to access that order ID. You can only track orders belonging to your account.');
-    } finally {
-      setTrackingLookupLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const paramOrderId = params.get('order_id');
-    if (paramOrderId && user) {
-      setSection('orders');
-      setTrackingQuery(paramOrderId);
-      void lookupOrderById(paramOrderId);
-    }
-  }, [location.search, user]);
-
-  useEffect(() => {
-    if (!trackedOrder) return;
-    const synced = orders.find((o) => o.id === trackedOrder.id);
-    if (synced) setTrackedOrder(synced);
-  }, [orders]);
 
   if (!user) {
     return (
@@ -625,7 +534,7 @@ export const AccountPortalPage: React.FC<{
           {section === 'orders' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h1 className="font-display text-2xl font-semibold">My Orders &amp; Shipment Tracking</h1>
+                <h1 className="font-display text-2xl font-semibold">My Orders</h1>
                 {orders.length > 0 && (
                   <span className="text-xs text-[#64748B] dark:text-[#94A3B8] font-mono-tabular">
                     {orders.length} order{orders.length === 1 ? '' : 's'}
@@ -633,389 +542,76 @@ export const AccountPortalPage: React.FC<{
                 )}
               </div>
 
-              {/* Order ID Shipment Status Tracker */}
-              <div className="p-5 sm:p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
-                      <Truck className="w-4 h-4 text-[#F06A28]" />
-                      <span>Track Shipment by Order ID</span>
-                    </h2>
-                    <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                      Enter your database <span className="font-mono-tabular">order_id</span> or order number (e.g. NZ-...) to view live shipment progress.
-                    </p>
-                  </div>
-                  {trackedOrder && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTrackedOrder(null);
-                        setTrackingQuery('');
-                        setTrackingLookupError(null);
-                      }}
-                      className="text-xs text-[#64748B] hover:text-[#1E242B] dark:hover:text-white"
-                    >
-                      Clear view
-                    </button>
-                  )}
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void lookupOrderById(trackingQuery);
-                  }}
-                  className="flex flex-col sm:flex-row gap-2.5"
-                >
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-[#64748B] absolute start-3 top-2.5" />
-                    <input
-                      type="text"
-                      value={trackingQuery}
-                      onChange={(e) => setTrackingQuery(e.target.value)}
-                      placeholder="Paste order_id or Order # (e.g. NZ-...)"
-                      className="w-full ps-9 pe-3 py-2 text-xs font-mono-tabular rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={trackingLookupLoading || !trackingQuery.trim()}
-                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] disabled:opacity-50 transition-colors"
-                  >
-                    {trackingLookupLoading ? 'Checking...' : 'Track Shipment'}
-                  </button>
-                </form>
-
-                {orders.length > 0 && !trackedOrder && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="text-[#64748B] dark:text-[#94A3B8]">Quick select:</span>
-                    {orders.slice(0, 4).map((o) => (
-                      <button
-                        key={o.id}
-                        type="button"
-                        onClick={() => {
-                          setTrackingQuery(o.id);
-                          setTrackedOrder(o);
-                          setTrackingLookupError(null);
-                        }}
-                        className="px-2 py-1 rounded border border-[#E5E7EB] dark:border-[#26313E] font-mono-tabular hover:border-[#F06A28] hover:text-[#F06A28] transition-colors"
-                      >
-                        {o.orderNumber}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {trackingLookupError && (
-                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{trackingLookupError}</span>
-                  </div>
-                )}
-
-                {trackedOrder && (() => {
-                  const activeStep = getProgressStepIndex(trackedOrder.orderStatus);
-                  const isTerminalException = ['Cancelled', 'Returned', 'Refunded'].includes(
-                    trackedOrder.orderStatus
-                  );
-                  const historyEvents = [...(trackedOrder.trackingHistory || [])].reverse();
-                  const pct =
-                    activeStep >= 0
-                      ? Math.round((activeStep / (PROGRESS_STEPS.length - 1)) * 100)
-                      : 0;
-
-                  return (
-                    <div className="p-4 sm:p-5 rounded-xl bg-[#F8F9FB] dark:bg-[#0F1419] border border-[#E5E7EB] dark:border-[#26313E] space-y-5">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white">
-                              {trackedOrder.orderNumber}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 text-[11px] font-semibold rounded-md ${
-                                isTerminalException
-                                  ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
-                                  : trackedOrder.orderStatus === 'Delivered'
-                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                                  : 'bg-[#FFF3EC] text-[#D9581A] dark:bg-[#F06A28]/20 dark:text-[#F59E0B]'
-                              }`}
-                            >
-                              {trackedOrder.orderStatus}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B] dark:text-[#94A3B8] font-mono-tabular">
-                            <span>order_id: {trackedOrder.id}</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard?.writeText(trackedOrder.id);
-                                showToast('Order ID copied.', 'info');
-                              }}
-                              aria-label="Copy order_id"
-                              className="hover:text-[#F06A28]"
-                            >
-                              <Copy className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="text-end text-xs">
-                          <p className="font-mono-tabular font-bold text-[#1E242B] dark:text-white">
-                            PKR {trackedOrder.total.toLocaleString()}
-                          </p>
-                          <p className="text-[#64748B] dark:text-[#94A3B8]">
-                            {trackedOrder.city} · {trackedOrder.courier || 'NikZorah Dispatch'}
-                          </p>
-                        </div>
-                      </div>
-
-                      {isTerminalException ? (
-                        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900 flex items-center gap-2.5 text-xs text-red-700 dark:text-red-300">
-                          <XCircle className="w-4 h-4 shrink-0" />
-                          <span>
-                            This shipment is marked as <strong>{trackedOrder.orderStatus}</strong>.
-                            {trackedOrder.cancellationReason
-                              ? ` Reason: ${trackedOrder.cancellationReason}`
-                              : trackedOrder.returnReason
-                              ? ` Reason: ${trackedOrder.returnReason}`
-                              : ''}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          <div className="relative pt-1">
-                            <div className="h-1.5 w-full rounded-full bg-[#E5E7EB] dark:bg-[#26313E] overflow-hidden">
-                              <div
-                                className="h-full bg-[#F06A28] transition-all duration-500"
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-5 gap-2">
-                            {PROGRESS_STEPS.map((label, idx) => {
-                              const done = activeStep >= idx;
-                              const current = activeStep === idx;
-                              return (
-                                <div key={label} className="space-y-1">
-                                  <div className="flex items-center gap-1">
-                                    <span
-                                      className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                                        done
-                                          ? 'bg-[#F06A28] text-white'
-                                          : 'bg-[#E5E7EB] dark:bg-[#26313E] text-[#64748B]'
-                                      }`}
-                                    >
-                                      {done ? '✓' : idx + 1}
-                                    </span>
-                                    <span
-                                      className={`text-[11px] truncate ${
-                                        current
-                                          ? 'font-bold text-[#F06A28]'
-                                          : done
-                                          ? 'font-semibold text-[#1E242B] dark:text-white'
-                                          : 'text-[#64748B] dark:text-[#94A3B8]'
-                                      }`}
-                                    >
-                                      {label}
-                                    </span>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {trackedOrder.tcsConsignmentNumber && (
-                        <div className="p-3 rounded-lg bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="inline-flex items-center gap-1.5 font-mono-tabular">
-                            <Truck className="w-3.5 h-3.5 text-[#3B5BDB]" />
-                            TCS Consignment #: <strong>{trackedOrder.tcsConsignmentNumber}</strong>
-                          </span>
-                          <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                            Courier: {trackedOrder.courier || 'TCS'}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="space-y-2.5">
-                        <p className="text-xs font-semibold text-[#1E242B] dark:text-white flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-[#F06A28]" />
-                          <span>Shipment Updates Timeline</span>
-                        </p>
-                        {historyEvents.length === 0 ? (
-                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                            Order recorded in database ({trackedOrder.orderStatus}). Further courier scan updates will appear here.
-                          </p>
-                        ) : (
-                          <div className="space-y-2 border-s-2 border-[#E5E7EB] dark:border-[#26313E] ms-2 ps-4">
-                            {historyEvents.map((ev, idx) => (
-                              <div key={`${ev.timestamp}-${idx}`} className="relative text-xs">
-                                <span
-                                  className={`w-2 h-2 rounded-full absolute -start-[21px] top-1.5 ${
-                                    idx === 0 ? 'bg-[#F06A28]' : 'bg-[#94A3B8]'
-                                  }`}
-                                />
-                                <p className="font-semibold text-[#1E242B] dark:text-white">
-                                  {ev.status}{' '}
-                                  <span className="font-normal text-[#64748B] dark:text-[#94A3B8]">
-                                    — {ev.location}
-                                  </span>
-                                </p>
-                                <p className="text-[#64748B] dark:text-[#94A3B8]">{ev.note}</p>
-                                <p className="text-[10px] font-mono-tabular text-[#94A3B8]">
-                                  {ev.timestamp}
-                                </p>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-
               {orders.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-sm text-[#64748B] dark:text-[#94A3B8]">
                   You have not placed any orders yet.
                 </div>
               ) : (
-                orders.map((o) => {
-                  const stepIdx = getProgressStepIndex(o.orderStatus);
-                  const latestEvent =
-                    o.trackingHistory && o.trackingHistory.length > 0
-                      ? o.trackingHistory[o.trackingHistory.length - 1]
-                      : null;
-
-                  return (
-                    <div
-                      key={o.id}
-                      className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="font-mono-tabular font-semibold">{o.orderNumber}</p>
-                          <p className="text-[11px] font-mono-tabular text-[#94A3B8]">
-                            order_id: {o.id}
-                          </p>
-                          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                            {o.paymentMethod} · Payment: {o.paymentStatus} · Status: {o.orderStatus}
-                          </p>
-                        </div>
-                        <span className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white">
-                          PKR {o.total.toLocaleString()}
-                        </span>
+                orders.map((o) => (
+                  <div
+                    key={o.id}
+                    className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-mono-tabular font-semibold">{o.orderNumber}</p>
+                        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                          {o.paymentMethod} · Payment: {o.paymentStatus} · Status: {o.orderStatus}
+                        </p>
                       </div>
+                      <span className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white">
+                        PKR {o.total.toLocaleString()}
+                      </span>
+                    </div>
 
-                      {stepIdx >= 0 && (
-                        <div className="space-y-2 pt-1">
-                          <div className="grid grid-cols-5 gap-1.5">
-                            {PROGRESS_STEPS.map((label, i) => {
-                              const reached = i <= stepIdx;
-                              return (
-                                <div key={label} className="space-y-1">
-                                  <div
-                                    className={`h-1.5 rounded-full transition-colors ${
-                                      reached
-                                        ? 'bg-[#F06A28]'
-                                        : 'bg-[#E5E7EB] dark:bg-[#26313E]'
-                                    }`}
-                                  />
-                                  <p
-                                    className={`text-[10px] truncate ${
-                                      reached
-                                        ? 'font-semibold text-[#F06A28]'
-                                        : 'text-[#64748B] dark:text-[#94A3B8]'
-                                    }`}
-                                  >
-                                    {label}
-                                  </p>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+                    {o.cancellationRequested && (
+                      <p className="text-xs text-red-600 dark:text-red-400">
+                        Cancellation requested: {o.cancellationReason}
+                      </p>
+                    )}
+                    {o.returnRequested && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                        Return requested: {o.returnReason}
+                      </p>
+                    )}
 
-                      {o.tcsConsignmentNumber && (
-                        <p className="text-xs font-mono-tabular flex items-center gap-1.5">
-                          <Truck className="w-3.5 h-3.5 text-[#3B5BDB]" />
-                          <span>TCS Consignment #: {o.tcsConsignmentNumber}</span>
-                        </p>
-                      )}
-
-                      {latestEvent && (
-                        <p className="text-xs text-[#64748B] dark:text-[#94A3B8] flex items-start gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                          <span>
-                            {latestEvent.status} — {latestEvent.note} ({latestEvent.location})
-                          </span>
-                        </p>
-                      )}
-
-                      {o.cancellationRequested && (
-                        <p className="text-xs text-red-600 dark:text-red-400">
-                          Cancellation requested: {o.cancellationReason}
-                        </p>
-                      )}
-                      {o.returnRequested && (
-                        <p className="text-xs text-amber-600 dark:text-amber-400">
-                          Return requested: {o.returnReason}
-                        </p>
-                      )}
-
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTrackingQuery(o.id);
-                            setTrackedOrder(o);
-                            setTrackingLookupError(null);
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#FFF3EC] dark:bg-[#F06A28]/15 text-[#D9581A] dark:text-[#F59E0B] hover:bg-[#F06A28] hover:text-white transition-colors inline-flex items-center gap-1.5"
-                        >
-                          <Truck className="w-3.5 h-3.5" />
-                          <span>Track Progress</span>
-                        </button>
-                        <Link
-                          to={`/order-confirmation/${o.id}`}
-                          className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
-                        >
-                          View Invoice / Details
-                        </Link>
-                        {!['Delivered', 'Cancelled', 'Returned', 'Refunded'].includes(o.orderStatus) &&
-                          !o.cancellationRequested && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveActionOrder({ id: o.id, type: 'cancel' });
-                                setActionReason('');
-                              }}
-                              className="px-3 py-1.5 text-xs rounded-lg border border-red-200 text-red-600 dark:border-red-900 dark:text-red-400"
-                            >
-                              Request Cancellation
-                            </button>
-                          )}
-                        {o.orderStatus === 'Delivered' && !o.returnRequested && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Link
+                        to={`/order-confirmation/${o.id}`}
+                        className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
+                      >
+                        View Invoice / Details
+                      </Link>
+                      {!['Delivered', 'Cancelled', 'Returned', 'Refunded'].includes(o.orderStatus) &&
+                        !o.cancellationRequested && (
                           <button
                             type="button"
                             onClick={() => {
-                              setActiveActionOrder({ id: o.id, type: 'return' });
+                              setActiveActionOrder({ id: o.id, type: 'cancel' });
                               setActionReason('');
                             }}
-                            className="px-3 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 dark:text-amber-400"
+                            className="px-3 py-1.5 text-xs rounded-lg border border-red-200 text-red-600 dark:border-red-900 dark:text-red-400"
                           >
-                            Request Return
+                            Request Cancellation
                           </button>
                         )}
-                      </div>
-
-                      {renderOrderActionForm(o.id)}
+                      {o.orderStatus === 'Delivered' && !o.returnRequested && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveActionOrder({ id: o.id, type: 'return' });
+                            setActionReason('');
+                          }}
+                          className="px-3 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 dark:text-amber-400"
+                        >
+                          Request Return
+                        </button>
+                      )}
                     </div>
-                  );
-                })
+
+                    {renderOrderActionForm(o.id)}
+                  </div>
+                ))
               )}
             </div>
           )}

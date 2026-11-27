@@ -8,10 +8,11 @@ import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { WhatsAppButton } from './components/WhatsAppButton';
+import { AiAssistantWidget } from './components/AiAssistantWidget';
 import { HomePage } from './pages/HomePage';
 import { ShopPage } from './pages/ShopPage';
 import { ProductDetailsPage } from './pages/ProductDetailsPage';
-import { AboutPage, ContactPage, PolicyPage, TrackOrderPage } from './pages/StaticInfoPages';
+import { AboutPage, ContactPage, PolicyPage } from './pages/StaticInfoPages';
 import { CartPage, CheckoutPage, OrderConfirmationPage, WishlistPage } from './pages/ShoppingPages';
 import { AuthPage } from './pages/AuthPages';
 import { AccountPortalPage } from './pages/AccountPortalPage';
@@ -34,28 +35,11 @@ const ToastBanner: React.FC = () => {
 };
 
 const AppShell: React.FC = () => {
-  const { mapsQuotaExceeded } = useApp();
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#1E242B] dark:bg-[#0F1419] dark:text-[#F1F5F9] pb-14 md:pb-0">
-      {mapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
       {!isAdminRoute && <Navbar />}
       <motion.div
         key={location.pathname}
@@ -81,12 +65,10 @@ const AppShell: React.FC = () => {
           <Route path="/cart" element={<CartPage />} />
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/order-confirmation/:orderId" element={<OrderConfirmationPage />} />
-          <Route path="/track-order" element={<TrackOrderPage />} />
 
           <Route path="/login" element={<AuthPage initialTab="login" />} />
           <Route path="/register" element={<AuthPage initialTab="register" />} />
           <Route path="/otp" element={<AuthPage initialTab="otp" />} />
-          <Route path="/forgot-password" element={<AuthPage initialTab="forgot" />} />
 
           <Route path="/account" element={<AccountPortalPage initialSection="profile" />} />
           <Route path="/account/orders" element={<AccountPortalPage initialSection="orders" />} />
@@ -117,6 +99,7 @@ const AppShell: React.FC = () => {
       </motion.div>
       {!isAdminRoute && <Footer />}
       {!isAdminRoute && <MobileBottomNav />}
+      {!isAdminRoute && <AiAssistantWidget />}
       <WhatsAppButton />
       <CartDrawer />
       <ToastBanner />

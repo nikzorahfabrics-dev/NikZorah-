@@ -27,6 +27,7 @@ import {
   LogOut,
   CheckCircle2,
   Clock,
+  Sparkles,
 } from 'lucide-react';
 import {
   addDoc,
@@ -43,7 +44,14 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { BrandLogo } from '../../components/BrandLogo';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_MANUAL_COURIER_OPTIONS,
+  resolveFeatureFlags,
+  type IntegrationFeatureFlags,
+} from '../../config/featureFlags';
 import { AdminCategoriesTab, AdminOrdersTab, AdminProductsTab } from './AdminCatalogAndOrders';
+import { AiProductAssistantTab } from '../../components/admin/AiProductAssistantTab';
 import type {
   BannerDoc,
   CategoryDoc,
@@ -59,6 +67,7 @@ import type {
 
 type AdminTab =
   | 'overview'
+  | 'ai-assistant'
   | 'orders'
   | 'products'
   | 'categories'
@@ -103,6 +112,7 @@ export const AdminDashboardPage: React.FC = () => {
     isSuperAdmin,
     hasStaffPermission,
     publicSettings,
+    featureFlags,
     theme,
     toggleTheme,
     logout,
@@ -131,6 +141,10 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Forms state
   const [cmsForm, setCmsForm] = useState(publicSettings);
+  const [courierOptionsText, setCourierOptionsText] = useState(() =>
+    (publicSettings.manualCourierOptions || DEFAULT_MANUAL_COURIER_OPTIONS).join(', ')
+  );
+  const [savingFlags, setSavingFlags] = useState(false);
   const [newCoupon, setNewCoupon] = useState({ code: '', discountType: 'percentage', value: 10, minOrderAmount: 0 });
   const [newBanner, setNewBanner] = useState({ titleEn: '', titleUr: '', subtitleEn: '', linkUrl: '/shop' });
   const [newStaff, setNewStaff] = useState({
@@ -149,6 +163,9 @@ export const AdminDashboardPage: React.FC = () => {
 
   useEffect(() => {
     setCmsForm(publicSettings);
+    setCourierOptionsText(
+      (publicSettings.manualCourierOptions || DEFAULT_MANUAL_COURIER_OPTIONS).join(', ')
+    );
   }, [publicSettings]);
 
   const recordAudit = (action: string, targetPath: string, summary: string) => {
@@ -487,19 +504,99 @@ export const AdminDashboardPage: React.FC = () => {
   const handleSaveCms = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await setDoc(doc(db, 'appSettings', 'public'), {
-        ...cmsForm,
-        updatedAt: serverTimestamp(),
-      });
-      recordAudit('UPDATE_CMS', 'appSettings/public', 'Updated storefront content & settings');
-      showToast('Website content & settings saved.', 'success');
+      const parsedCouriers = courierOptionsText
+        .split(',')
+        .map((c) => c.trim().slice(0, 60))
+        .filter(Boolean)
+        .slice(0, 8);
+      const cleanCms = Object.fromEntries(
+        Object.entries(cmsForm).filter(([, val]) => val !== undefined)
+      );
+      await setDoc(
+        doc(db, 'appSettings', 'public'),
+        {
+          ...cleanCms,
+          featuredCollectionsTitleEn: (cmsForm.featuredCollectionsTitleEn || '').trim(),
+          featuredCollectionsTitleUr: (cmsForm.featuredCollectionsTitleUr || '').trim(),
+          shippingFeePkr: Math.max(0, Number(cmsForm.shippingFeePkr || 0)),
+          freeShippingThresholdPkr: Math.max(0, Number(cmsForm.freeShippingThresholdPkr || 0)),
+          manualCourierOptions:
+            parsedCouriers.length > 0 ? parsedCouriers : DEFAULT_MANUAL_COURIER_OPTIONS,
+          featureFlags: resolveFeatureFlags(cmsForm.featureFlags),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      recordAudit('UPDATE_CMS', 'appSettings/public', 'Updated storefront content, shipping rates & courier options');
+      showToast('Store settings & manual shipping configuration saved.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
     }
   };
 
+  const handleToggleFeatureFlag = async (key: keyof IntegrationFeatureFlags, value: boolean) => {
+    setSavingFlags(true);
+    try {
+      const nextFlags: IntegrationFeatureFlags = {
+        ...resolveFeatureFlags(featureFlags),
+        [key]: value,
+      };
+      await setDoc(
+        doc(db, 'appSettings', 'public'),
+        {
+          ...publicSettings,
+          featureFlags: nextFlags,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      recordAudit('UPDATE_FEATURE_FLAG', 'appSettings/public', `Feature flag ${key} -> ${value}`);
+      showToast(`Integration flag "${key}" ${value ? 'enabled' : 'disabled'}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
+    } finally {
+      setSavingFlags(false);
+    }
+  };
+
+  const handleResetCodOnlyMode = async () => {
+    setSavingFlags(true);
+    try {
+      const codOnlyFlags: IntegrationFeatureFlags = {
+        ...DEFAULT_FEATURE_FLAGS,
+        cod: true,
+        jazzcash: false,
+        easypaisa: false,
+        stripe: false,
+        raast: false,
+        tcsCourier: false,
+      };
+      await setDoc(
+        doc(db, 'appSettings', 'public'),
+        {
+          ...publicSettings,
+          featureFlags: codOnlyFlags,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      recordAudit('RESET_COD_ONLY_FLAGS', 'appSettings/public', 'All external gateways/couriers disabled; COD active');
+      showToast('COD-only development mode restored (all external APIs disabled).', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
+    } finally {
+      setSavingFlags(false);
+    }
+  };
+
   const navTabs: Array<{ id: AdminTab; label: string; icon: any; allow: boolean; badge?: number }> = [
     { id: 'overview', label: 'Dashboard', icon: LayoutDashboard, allow: true },
+    {
+      id: 'ai-assistant',
+      label: 'AI Product Assistant',
+      icon: Sparkles,
+      allow: hasStaffPermission(['product_manager']),
+    },
     {
       id: 'orders',
       label: 'Orders',
@@ -748,14 +845,24 @@ export const AdminDashboardPage: React.FC = () => {
             </Link>
 
             {hasStaffPermission(['product_manager']) && (
-              <button
-                type="button"
-                onClick={() => setTab('products')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-gradient-to-r from-[#6366F1] to-[#818CF8] hover:opacity-95 text-white shadow-sm"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add New</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab('ai-assistant')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#6366F1] hover:bg-[#4F46E5] text-white shadow-sm transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI Product Assistant</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('products')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Product</span>
+                </button>
+              </div>
             )}
           </div>
         </header>
@@ -1192,7 +1299,7 @@ export const AdminDashboardPage: React.FC = () => {
                       {topSellingProducts.length === 0 && (
                         <tr>
                           <td colSpan={7} className="p-8 text-center text-[#64748B]">
-                            No products added yet. Click &ldquo;+ Add New&rdquo; above to publish your first NikZorah item.
+                            No products added yet. Click &ldquo;Add Product&rdquo; above to publish your first NikZorah item.
                           </td>
                         </tr>
                       )}
@@ -1201,6 +1308,15 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </section>
             </div>
+          )}
+
+          {tab === 'ai-assistant' && (
+            <AiProductAssistantTab
+              allProducts={allProducts}
+              allCategories={allCategories}
+              geminiConfigured={Boolean(integrationStatus?.geminiAi?.configured)}
+              onAudit={recordAudit}
+            />
           )}
 
           {tab === 'categories' && (
@@ -1599,85 +1715,129 @@ export const AdminDashboardPage: React.FC = () => {
           )}
 
           {tab === 'content' && (
-            <form onSubmit={handleSaveCms} className={`${cardCls} p-6 space-y-4`}>
-              <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                Website Content &amp; Store Settings
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <input
-                  value={cmsForm.announcementEn}
-                  onChange={(e) => setCmsForm({ ...cmsForm, announcementEn: e.target.value })}
-                  placeholder="Announcement Bar (EN)"
-                  className={inputCls}
+            <div className="space-y-6">
+              <form onSubmit={handleSaveCms} className={`${cardCls} p-6 space-y-4`}>
+                <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
+                  Website Content &amp; Store Settings
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <input
+                    value={cmsForm.announcementEn}
+                    onChange={(e) => setCmsForm({ ...cmsForm, announcementEn: e.target.value })}
+                    placeholder="Announcement Bar (EN)"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.announcementUr}
+                    onChange={(e) => setCmsForm({ ...cmsForm, announcementUr: e.target.value })}
+                    placeholder="Announcement Bar (UR)"
+                    dir="rtl"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.heroHeadlineEn}
+                    onChange={(e) => setCmsForm({ ...cmsForm, heroHeadlineEn: e.target.value })}
+                    placeholder="Hero Headline (EN)"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.heroHeadlineUr}
+                    onChange={(e) => setCmsForm({ ...cmsForm, heroHeadlineUr: e.target.value })}
+                    placeholder="Hero Headline (UR)"
+                    dir="rtl"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.featuredCollectionsTitleEn || ''}
+                    onChange={(e) =>
+                      setCmsForm({ ...cmsForm, featuredCollectionsTitleEn: e.target.value })
+                    }
+                    placeholder="Featured Collections Heading (EN, default: Featured Collections)"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.featuredCollectionsTitleUr || ''}
+                    onChange={(e) =>
+                      setCmsForm({ ...cmsForm, featuredCollectionsTitleUr: e.target.value })
+                    }
+                    placeholder="Featured Collections Heading (اردو)"
+                    dir="rtl"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.logoUrl || ''}
+                    onChange={(e) => setCmsForm({ ...cmsForm, logoUrl: e.target.value })}
+                    placeholder="Official NikZorah Logo Image URL (optional)"
+                    className={inputCls}
+                  />
+                  <input
+                    value={cmsForm.whatsappNumber}
+                    onChange={(e) => setCmsForm({ ...cmsForm, whatsappNumber: e.target.value })}
+                    placeholder="Customer Care WhatsApp (03065257564)"
+                    className={`${inputCls} font-mono-tabular`}
+                  />
+                  <div>
+                    <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                      Default Shipping Fee (PKR)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={cmsForm.shippingFeePkr}
+                      onChange={(e) => setCmsForm({ ...cmsForm, shippingFeePkr: Number(e.target.value) })}
+                      placeholder="Shipping Fee PKR"
+                      className={`${inputCls} w-full font-mono-tabular`}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                      Free Shipping Threshold (PKR)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={cmsForm.freeShippingThresholdPkr}
+                      onChange={(e) =>
+                        setCmsForm({ ...cmsForm, freeShippingThresholdPkr: Number(e.target.value) })
+                      }
+                      placeholder="Free Shipping Threshold PKR"
+                      className={`${inputCls} w-full font-mono-tabular`}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                    Manual Courier Options for Checkout &amp; Order Dispatch (comma-separated)
+                  </label>
+                  <input
+                    value={courierOptionsText}
+                    onChange={(e) => setCourierOptionsText(e.target.value)}
+                    placeholder="Standard Nationwide Delivery, TCS Express (Manual Dispatch), Leopards Courier (Manual Dispatch), Local Rider Dispatch"
+                    className={`${inputCls} w-full`}
+                  />
+                </div>
+                <textarea
+                  rows={3}
+                  value={cmsForm.aboutUsEn}
+                  onChange={(e) => setCmsForm({ ...cmsForm, aboutUsEn: e.target.value })}
+                  placeholder="About Us (EN)"
+                  className={`${inputCls} w-full`}
                 />
-                <input
-                  value={cmsForm.announcementUr}
-                  onChange={(e) => setCmsForm({ ...cmsForm, announcementUr: e.target.value })}
-                  placeholder="Announcement Bar (UR)"
-                  dir="rtl"
-                  className={inputCls}
-                />
-                <input
-                  value={cmsForm.heroHeadlineEn}
-                  onChange={(e) => setCmsForm({ ...cmsForm, heroHeadlineEn: e.target.value })}
-                  placeholder="Hero Headline (EN)"
-                  className={inputCls}
-                />
-                <input
-                  value={cmsForm.heroHeadlineUr}
-                  onChange={(e) => setCmsForm({ ...cmsForm, heroHeadlineUr: e.target.value })}
-                  placeholder="Hero Headline (UR)"
-                  dir="rtl"
-                  className={inputCls}
-                />
-                <input
-                  value={cmsForm.logoUrl || ''}
-                  onChange={(e) => setCmsForm({ ...cmsForm, logoUrl: e.target.value })}
-                  placeholder="Official NikZorah Logo Image URL (optional)"
-                  className={inputCls}
-                />
-                <input
-                  value={cmsForm.whatsappNumber}
-                  onChange={(e) => setCmsForm({ ...cmsForm, whatsappNumber: e.target.value })}
-                  placeholder="Customer Care WhatsApp (03065257564)"
-                  className={`${inputCls} font-mono-tabular`}
-                />
-                <input
-                  value={cmsForm.collectionWhatsappNumber || ''}
-                  onChange={(e) =>
-                    setCmsForm({ ...cmsForm, collectionWhatsappNumber: e.target.value })
-                  }
-                  placeholder="Daily Collection WhatsApp (03427111718)"
-                  className={`${inputCls} font-mono-tabular`}
-                />
-                <input
-                  type="number"
-                  value={cmsForm.shippingFeePkr}
-                  onChange={(e) => setCmsForm({ ...cmsForm, shippingFeePkr: Number(e.target.value) })}
-                  placeholder="Shipping Fee PKR"
-                  className={`${inputCls} font-mono-tabular`}
-                />
-                <input
-                  type="number"
-                  value={cmsForm.freeShippingThresholdPkr}
-                  onChange={(e) =>
-                    setCmsForm({ ...cmsForm, freeShippingThresholdPkr: Number(e.target.value) })
-                  }
-                  placeholder="Free Shipping Threshold PKR"
-                  className={`${inputCls} font-mono-tabular`}
-                />
-              </div>
-              <textarea
-                rows={3}
-                value={cmsForm.aboutUsEn}
-                onChange={(e) => setCmsForm({ ...cmsForm, aboutUsEn: e.target.value })}
-                placeholder="About Us (EN)"
-                className={`${inputCls} w-full`}
-              />
-              <button type="submit" className={primaryBtnCls}>
-                Save Storefront Settings
-              </button>
-            </form>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="submit" className={primaryBtnCls}>
+                    Save Storefront &amp; Shipping Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('categories')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] text-[#1E242B] dark:text-white transition-colors"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-[#F06A28]" />
+                    <span>Manage Pinned Homepage Categories</span>
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
 
           {tab === 'support' && (
@@ -1851,38 +2011,141 @@ export const AdminDashboardPage: React.FC = () => {
           )}
 
           {tab === 'integrations' && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  Active Store Integrations &amp; Keys
-                </h2>
-                <p className="text-xs text-[#64748B] mt-1">
-                  Firebase Auth, Firestore, Google Maps address lookup, and direct WhatsApp (03065257564) are live. Additional courier/gateway credentials read securely from server environment variables.
-                </p>
+            <div className="space-y-6">
+              <div className={`${cardCls} p-6 space-y-4 border-l-4 border-l-emerald-500`}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      Current Mode: Cash on Delivery (COD) &amp; Manual Fulfillment
+                    </span>
+                    <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white mt-1.5">
+                      Payment Gateway &amp; Courier Feature Flags
+                    </h2>
+                    <p className="text-xs text-[#64748B] mt-1 max-w-2xl">
+                      Enable or disable each payment gateway and courier API independently without requiring API keys, merchant IDs, or bank credentials during development.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingFlags}
+                    onClick={handleResetCodOnlyMode}
+                    className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-emerald-500 transition-colors disabled:opacity-50"
+                  >
+                    Reset to COD-Only Mode
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {(
+                    [
+                      {
+                        key: 'cod' as keyof IntegrationFeatureFlags,
+                        title: 'Cash on Delivery (COD)',
+                        note: 'Primary active payment method',
+                      },
+                      {
+                        key: 'jazzcash' as keyof IntegrationFeatureFlags,
+                        title: 'JazzCash Gateway',
+                        note: 'External gateway (Optional)',
+                      },
+                      {
+                        key: 'easypaisa' as keyof IntegrationFeatureFlags,
+                        title: 'Easypaisa Online',
+                        note: 'External gateway (Optional)',
+                      },
+                      {
+                        key: 'stripe' as keyof IntegrationFeatureFlags,
+                        title: 'Stripe Card Checkout',
+                        note: 'External gateway (Optional)',
+                      },
+                      {
+                        key: 'raast' as keyof IntegrationFeatureFlags,
+                        title: 'Raast Instant Pay',
+                        note: 'External bank rail (Optional)',
+                      },
+                      {
+                        key: 'tcsCourier' as keyof IntegrationFeatureFlags,
+                        title: 'TCS Courier Live API',
+                        note: 'Manual dispatch used when OFF',
+                      },
+                    ]
+                  ).map((item) => {
+                    const enabled = Boolean(featureFlags[item.key]);
+                    return (
+                      <label
+                        key={item.key}
+                        className={`p-4 rounded-xl border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                          enabled
+                            ? 'border-emerald-500/60 bg-emerald-50/40 dark:bg-emerald-950/20'
+                            : 'border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] mt-0.5">{item.note}</p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          disabled={savingFlags}
+                          checked={enabled}
+                          onChange={(e) => handleToggleFeatureFlag(item.key, e.target.checked)}
+                          className="w-4 h-4 accent-emerald-600"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {integrationStatus &&
-                  Object.entries(integrationStatus).map(([key, info]: [string, any]) => (
-                    <div key={key} className={`${cardCls} p-4 space-y-1.5 text-xs`}>
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-sm">{info.name}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                            info.configured
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-amber-50 text-amber-700'
-                          }`}
-                        >
-                          {info.configured ? 'Connected' : 'Awaiting Credentials'}
-                        </span>
-                      </div>
-                      <p className="text-[#64748B] font-mono-tabular">
-                        {(info.requiredEnv || []).length > 0
-                          ? `Env / Config: ${(info.requiredEnv || []).join(', ')}`
-                          : 'Zero-key direct integration active'}
-                      </p>
-                    </div>
-                  ))}
+
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
+                    Server Integration Registry (No Required Third-Party Keys)
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    Firebase Auth, Firestore, COD Checkout, and WhatsApp Support (03065257564) operate with zero external payment or courier credentials.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {integrationStatus &&
+                    Object.entries(integrationStatus).map(([key, info]: [string, any]) => {
+                      const badgeCls =
+                        info.mode === 'active' || info.mode === 'live'
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : info.mode === 'disabled'
+                          ? 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300'
+                          : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300';
+                      const badgeText =
+                        info.mode === 'active'
+                          ? 'Active'
+                          : info.mode === 'live'
+                          ? 'Connected'
+                          : info.mode === 'disabled'
+                          ? 'Disabled (Manual / COD Mode)'
+                          : 'Enabled (Optional Env Missing)';
+
+                      return (
+                        <div key={key} className={`${cardCls} p-4 space-y-1.5 text-xs`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-sm">{info.name}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${badgeCls}`}>
+                              {badgeText}
+                            </span>
+                          </div>
+                          {info.description && (
+                            <p className="text-[#64748B]">{info.description}</p>
+                          )}
+                          <p className="text-[#64748B] font-mono-tabular">
+                            {(info.requiredEnv || []).length > 0
+                              ? `Optional Env Keys: ${(info.requiredEnv || []).join(', ')}`
+                              : 'Zero external API keys required'}
+                          </p>
+                        </div>
+                      );
+                    })}
+                </div>
               </div>
             </div>
           )}
