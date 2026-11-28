@@ -411,7 +411,7 @@ export const Navbar: React.FC = () => {
             onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
             aria-label="Switch Language"
             title={language === 'en' ? 'اردو' : 'English'}
-            className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[#475569] dark:text-[#94A3B8] hover:text-[#1E242B] hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[#475569] dark:text-[#94A3B8] hover:text-[#1E242B] hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B] transition-colors whitespace-nowrap shrink-0"
           >
             <Languages className="w-3.5 h-3.5" />
             <span>{language === 'en' ? 'اردو' : 'EN'}</span>

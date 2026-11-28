@@ -28,7 +28,8 @@ import {
   resolveFeatureFlags,
   type IntegrationFeatureFlags,
 } from '../config/featureFlags';
-import { DEFAULT_CATEGORIES, LEGACY_FABRIC_SLUGS, TRANSLATIONS } from '../i18n/translations';
+import { DEFAULT_CATEGORIES, LEGACY_FABRIC_SLUGS } from '../i18n/translations';
+import { useLanguage } from './LanguageContext';
 import type {
   BannerDoc,
   CartItem,
@@ -158,29 +159,8 @@ function generateReferralCode(uid: string): string {
   return `NZ${uid.slice(0, 6).toUpperCase()}`;
 }
 
-function detectInitialLanguage(): Language {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const urlLang = params.get('lang');
-    if (urlLang === 'en' || urlLang === 'ur') {
-      localStorage.setItem('nz_lang', urlLang);
-      return urlLang;
-    }
-    const saved = localStorage.getItem('nz_lang');
-    if (saved === 'en' || saved === 'ur') {
-      return saved;
-    }
-    if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('ur')) {
-      return 'ur';
-    }
-  } catch {
-    // Ignore storage/browser access issues
-  }
-  return 'en';
-}
-
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<Language>(detectInitialLanguage);
+  const { language, setLanguage: setStoredLanguage, t } = useLanguage();
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('nz_theme');
     return saved === 'dark' ? 'dark' : 'light';
@@ -308,30 +288,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 4000);
   };
 
-  // Sync HTML dir, lang, SEO meta tags, and dark class
-  useEffect(() => {
-    document.documentElement.lang = language;
-    document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
-    localStorage.setItem('nz_lang', language);
-
-    const localizedTitle =
-      language === 'ur'
-        ? 'نک زورا — لگژری پاکستانی فیبرکس اور معیاری گھڑیاں'
-        : 'NikZorah — Luxury Pakistani Fabrics & Timeless Watches';
-    const localizedDesc =
-      language === 'ur'
-        ? 'نک زورا کے ساتھ خالص پاکستانی ان سٹچڈ فیبرکس اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔'
-        : 'Shop official NikZorah Pakistani fabrics, unstitched suits, and curated wristwatches in PKR with Cash on Delivery nationwide across Pakistan.';
-
-    document.title = localizedTitle;
-    const metaDesc = document.querySelector('meta[name="description"]');
-    if (metaDesc) metaDesc.setAttribute('content', localizedDesc);
-    const ogTitle = document.querySelector('meta[property="og:title"]');
-    if (ogTitle) ogTitle.setAttribute('content', localizedTitle);
-    const ogDesc = document.querySelector('meta[property="og:description"]');
-    if (ogDesc) ogDesc.setAttribute('content', localizedDesc);
-  }, [language]);
-
   useEffect(() => {
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
@@ -342,10 +298,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [theme]);
 
   const setLanguage = (lang: Language) => {
-    setLanguageState(lang);
-    try {
-      localStorage.setItem('nz_lang', lang);
-    } catch {}
+    setStoredLanguage(lang);
     if (user && user.emailVerified) {
       setDoc(
         doc(db, 'users', user.uid, 'private', 'profile'),
@@ -360,8 +313,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
   const setTheme = (mode: ThemeMode) => setThemeState(mode);
   const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
-
-  const t = (key: string) => TRANSLATIONS[language][key] || TRANSLATIONS.en[key] || key;
 
   // Auth listener & User Bootstrap
   useEffect(() => {

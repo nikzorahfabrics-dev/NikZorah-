@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { AppProvider, useApp } from './contexts/AppContext';
+import { LanguageProvider } from './contexts/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
@@ -150,9 +151,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
-        <AppProvider>
-          <AppShell />
-        </AppProvider>
+        <LanguageProvider>
+          <AppProvider>
+            <AppShell />
+          </AppProvider>
+        </LanguageProvider>
       </BrowserRouter>
     </ErrorBoundary>
   );

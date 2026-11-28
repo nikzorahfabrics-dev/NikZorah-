@@ -909,7 +909,9 @@ export const AdminDashboardPage: React.FC = () => {
               aria-label="Toggle language"
             >
               <Languages className="w-3.5 h-3.5 text-[#6366F1]" />
-              <span>{isUr ? 'EN | اردو' : 'EN | اردو'}</span>
+              <span className={!isUr ? 'text-[#1E242B] dark:text-white' : 'text-[#9CA3AF]'}>EN</span>
+              <span className="text-[#CBD5E1] dark:text-[#374151]">/</span>
+              <span className={isUr ? 'text-[#1E242B] dark:text-white' : 'text-[#9CA3AF]'}>اردو</span>
             </button>
 
             <button
