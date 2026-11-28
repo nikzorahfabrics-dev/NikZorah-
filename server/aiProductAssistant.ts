@@ -8,11 +8,17 @@ import {
   analyzeUploadedImagesWithVision,
   createGeminiVisionClient,
   editProductWithAiInstruction,
+  generateMissingProductTranslations,
+  getAiCacheStats,
   regenerateBilingualDescriptions,
   validateVisionImages,
+  validateVisionVideos,
   type CategoryHint,
+  type StagedFullProductOutput,
   type VisionImageInput,
+  type VisionMediaInput,
 } from './services/productVisionService';
+import type { AiProductJobStatus } from '../src/types/nikzorah';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,6 +76,7 @@ interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  idToken: string;
 }
 
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
@@ -132,6 +139,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
     uid: payload.sub,
     email: (payload.email || '').toLowerCase(),
     emailVerified: Boolean(payload.email_verified),
+    idToken,
   };
 }
 
@@ -200,6 +208,524 @@ async function verifyProductAdminCaller(
   }
 }
 
+// --- Firestore REST Commit Sync for Persistent Background Jobs ---
+function toFirestoreValue(val: unknown): Record<string, unknown> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((v) => v !== undefined).map((v) => toFirestoreValue(v)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = toFirestoreValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+async function persistAiJobToFirestore(
+  jobId: string,
+  idToken: string,
+  payload: Record<string, unknown>,
+  isNew: boolean
+): Promise<void> {
+  if (!firebaseConfig.projectId) return;
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const docName = `projects/${firebaseConfig.projectId}/databases/${dbId}/documents/aiProductJobs/${jobId}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents:commit`;
+
+  const fields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (v !== undefined) fields[k] = toFirestoreValue(v);
+  }
+
+  const updateTransforms: Array<{ fieldPath: string; setToServerValue: string }> = [
+    { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+  ];
+  if (isNew) {
+    updateTransforms.push({ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' });
+  }
+
+  try {
+    const body = {
+      writes: [
+        {
+          update: { name: docName, fields },
+          updateTransforms,
+          ...(isNew
+            ? { currentDocument: { exists: false } }
+            : {
+                updateMask: {
+                  fieldPaths: [
+                    'status',
+                    'stageIndex',
+                    'stageLabel',
+                    'visionResult',
+                    'parsedResult',
+                    'generatedCopy',
+                    'errorMessage',
+                    'cacheHit',
+                    'durationMs',
+                  ].filter((fp) => fp in payload || fp === 'status' || fp === 'stageIndex' || fp === 'stageLabel'),
+                },
+              }),
+        },
+      ],
+    };
+    await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    // Non-blocking sync; client Firestore subscription + fallback sync keeps UI updated
+  }
+}
+
+interface BackgroundJobPayloadInput {
+  supplierDetails: string;
+  images: VisionImageInput[];
+  videos: VisionMediaInput[];
+  videoKeyframes: VisionMediaInput[];
+  availableCategories: CategoryHint[];
+  existingSkus: string[];
+  mediaItemsSummary: Array<{
+    id: string;
+    kind: 'image' | 'video';
+    originalUrl: string;
+    thumbUrl?: string;
+    hash?: string;
+    role?: string;
+    sizeBytes?: number;
+  }>;
+}
+
+interface BackgroundAiJobRecord {
+  jobId: string;
+  inputHash: string;
+  createdBy: string;
+  status: AiProductJobStatus;
+  stageIndex: number;
+  stageLabel: string;
+  cancelled: boolean;
+  cacheHit: boolean;
+  durationMs: number;
+  errorMessage?: string;
+  partial?: {
+    visionResult?: unknown;
+    parsedResult?: unknown;
+    generatedCopy?: unknown;
+  };
+  result?: StagedFullProductOutput;
+  inputSnapshot: BackgroundJobPayloadInput;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+const backgroundJobs = new Map<string, BackgroundAiJobRecord>();
+const hashToJobId = new Map<string, string>();
+
+function cleanExpiredJobs() {
+  const cutoff = Date.now() - 1000 * 60 * 60 * 6;
+  for (const [id, job] of backgroundJobs.entries()) {
+    if (Date.parse(job.updatedAtIso) < cutoff) {
+      backgroundJobs.delete(id);
+      if (hashToJobId.get(job.inputHash) === id) {
+        hashToJobId.delete(job.inputHash);
+      }
+    }
+  }
+}
+
+async function runBackgroundAiJob(job: BackgroundAiJobRecord, caller: VerifiedFirebaseUser) {
+  const ai = createGeminiVisionClient();
+  if (!ai) {
+    job.status = 'Failed';
+    job.errorMessage = 'GEMINI_API_KEY is not configured in Settings > Secrets.';
+    job.updatedAtIso = new Date().toISOString();
+    await persistAiJobToFirestore(
+      job.jobId,
+      caller.idToken,
+      {
+        status: job.status,
+        stageIndex: job.stageIndex,
+        stageLabel: 'API Key Missing',
+        errorMessage: job.errorMessage,
+      },
+      false
+    );
+    return;
+  }
+
+  const startedAt = Date.now();
+  try {
+    job.status = 'Processing';
+    job.stageIndex = 1;
+    job.stageLabel = 'Uploading & Preparing Media';
+    job.updatedAtIso = new Date().toISOString();
+
+    const validImageParts = validateVisionImages(job.inputSnapshot.images);
+    const validVideoParts = validateVisionVideos(job.inputSnapshot.videos);
+
+    if (job.cancelled) return;
+
+    const output = await analyzeProductImagesAndSupplierText(ai, {
+      supplierDetails: job.inputSnapshot.supplierDetails,
+      images: validImageParts,
+      videos: validVideoParts,
+      videoKeyframes: job.inputSnapshot.videoKeyframes,
+      availableCategories: job.inputSnapshot.availableCategories,
+      existingSkus: job.inputSnapshot.existingSkus,
+      onStage: (stageIndex, stageLabel, partial) => {
+        if (job.cancelled) return;
+        job.status = stageIndex <= 2 ? 'Analyzing' : 'Generating';
+        job.stageIndex = stageIndex;
+        job.stageLabel = stageLabel;
+        if (partial) {
+          job.partial = { ...job.partial, ...partial };
+        }
+        job.updatedAtIso = new Date().toISOString();
+        void persistAiJobToFirestore(
+          job.jobId,
+          caller.idToken,
+          {
+            status: job.status,
+            stageIndex: job.stageIndex,
+            stageLabel: job.stageLabel,
+            ...(job.partial?.visionResult ? { visionResult: job.partial.visionResult } : {}),
+            ...(job.partial?.parsedResult ? { parsedResult: job.partial.parsedResult } : {}),
+          },
+          false
+        );
+      },
+    });
+
+    if (job.cancelled) return;
+
+    job.status = 'Completed';
+    job.stageIndex = 5;
+    job.stageLabel = 'Preparing Product Preview';
+    job.cacheHit = output.cacheHit;
+    job.durationMs = Date.now() - startedAt;
+    job.result = output;
+    job.partial = {
+      visionResult: output.visualObservations,
+      parsedResult: output.extractedFields,
+      generatedCopy: {
+        descriptions: output.descriptions,
+        seo: output.seo,
+        imageAssignments: output.imageAssignments,
+      },
+    };
+    job.updatedAtIso = new Date().toISOString();
+
+    await persistAiJobToFirestore(
+      job.jobId,
+      caller.idToken,
+      {
+        status: 'Completed',
+        stageIndex: 5,
+        stageLabel: 'Preparing Product Preview',
+        cacheHit: job.cacheHit,
+        durationMs: job.durationMs,
+        ...(job.partial?.visionResult ? { visionResult: job.partial.visionResult } : {}),
+        ...(job.partial?.parsedResult ? { parsedResult: job.partial.parsedResult } : {}),
+        ...(job.partial?.generatedCopy ? { generatedCopy: job.partial.generatedCopy } : {}),
+      },
+      false
+    );
+  } catch (err) {
+    if (job.cancelled) return;
+    job.status = 'Failed';
+    job.durationMs = Date.now() - startedAt;
+    job.errorMessage = err instanceof Error ? err.message : 'AI analysis job failed.';
+    job.updatedAtIso = new Date().toISOString();
+    await persistAiJobToFirestore(
+      job.jobId,
+      caller.idToken,
+      {
+        status: 'Failed',
+        stageIndex: job.stageIndex,
+        stageLabel: 'Processing Failed',
+        durationMs: job.durationMs,
+        errorMessage: job.errorMessage.slice(0, 580),
+      },
+      false
+    );
+  }
+}
+
+export async function handleCreateAiProductJob(req: Request, res: Response): Promise<void> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return;
+
+  cleanExpiredJobs();
+
+  const body = req.body as {
+    inputHash?: string;
+    forceRerun?: boolean;
+    supplierDetails?: string;
+    images?: VisionImageInput[];
+    videos?: VisionMediaInput[];
+    videoKeyframes?: VisionMediaInput[];
+    availableCategories?: CategoryHint[];
+    existingSkus?: string[];
+    mediaItemsSummary?: BackgroundJobPayloadInput['mediaItemsSummary'];
+  };
+
+  const supplierDetails =
+    typeof body.supplierDetails === 'string' ? body.supplierDetails.trim().slice(0, 7500) : '';
+  const images = Array.isArray(body.images) ? body.images : [];
+  const videos = Array.isArray(body.videos) ? body.videos : [];
+  const videoKeyframes = Array.isArray(body.videoKeyframes) ? body.videoKeyframes : [];
+  const availableCategories = Array.isArray(body.availableCategories) ? body.availableCategories : [];
+  const existingSkus = Array.isArray(body.existingSkus) ? body.existingSkus.map(String) : [];
+  const mediaItemsSummary = Array.isArray(body.mediaItemsSummary) ? body.mediaItemsSummary.slice(0, 16) : [];
+
+  if (!supplierDetails && images.length === 0 && videos.length === 0 && videoKeyframes.length === 0) {
+    res.status(400).json({
+      error: 'Please upload at least one product photo/video or enter supplier details for AI analysis.',
+    });
+    return;
+  }
+
+  const inputHash =
+    typeof body.inputHash === 'string' && body.inputHash.trim().length >= 8
+      ? body.inputHash.trim().slice(0, 128)
+      : crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify({
+              supplierDetails,
+              hashes: mediaItemsSummary.map((m) => m.hash || m.originalUrl),
+              cats: availableCategories.map((c) => c.slug),
+            })
+          )
+          .digest('hex');
+
+  if (!body.forceRerun) {
+    const existingId = hashToJobId.get(inputHash);
+    const existingJob = existingId ? backgroundJobs.get(existingId) : undefined;
+    if (
+      existingJob &&
+      !existingJob.cancelled &&
+      (existingJob.status === 'Queued' ||
+        existingJob.status === 'Processing' ||
+        existingJob.status === 'Analyzing' ||
+        existingJob.status === 'Generating' ||
+        existingJob.status === 'Completed')
+    ) {
+      res.json({
+        deduplicated: true,
+        jobId: existingJob.jobId,
+        inputHash: existingJob.inputHash,
+        status: existingJob.status,
+        stageIndex: existingJob.stageIndex,
+        stageLabel: existingJob.stageLabel,
+        cacheHit: existingJob.cacheHit,
+        durationMs: existingJob.durationMs,
+        result: existingJob.result,
+        partial: existingJob.partial,
+      });
+      return;
+    }
+  }
+
+  const jobId = `job_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+  const job: BackgroundAiJobRecord = {
+    jobId,
+    inputHash,
+    createdBy: caller.uid,
+    status: 'Queued',
+    stageIndex: 1,
+    stageLabel: 'Queued for AI Analysis',
+    cancelled: false,
+    cacheHit: false,
+    durationMs: 0,
+    inputSnapshot: {
+      supplierDetails,
+      images,
+      videos,
+      videoKeyframes,
+      availableCategories,
+      existingSkus,
+      mediaItemsSummary,
+    },
+    createdAtIso: nowIso,
+    updatedAtIso: nowIso,
+  };
+
+  backgroundJobs.set(jobId, job);
+  hashToJobId.set(inputHash, jobId);
+
+  void persistAiJobToFirestore(
+    jobId,
+    caller.idToken,
+    {
+      jobId,
+      inputHash,
+      createdBy: caller.uid,
+      status: 'Queued',
+      stageIndex: 1,
+      stageLabel: 'Queued for AI Analysis',
+      supplierDetails,
+      mediaItems: mediaItemsSummary,
+      cacheHit: false,
+      durationMs: 0,
+    },
+    true
+  );
+
+  // Fire async without blocking HTTP response
+  void runBackgroundAiJob(job, caller);
+
+  res.status(202).json({
+    deduplicated: false,
+    jobId: job.jobId,
+    inputHash: job.inputHash,
+    status: job.status,
+    stageIndex: job.stageIndex,
+    stageLabel: job.stageLabel,
+  });
+}
+
+export async function handleGetAiProductJob(req: Request, res: Response): Promise<void> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return;
+
+  const jobId = String(req.params.jobId || '');
+  const job = backgroundJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Background AI job not found in active memory.' });
+    return;
+  }
+
+  res.json({
+    jobId: job.jobId,
+    inputHash: job.inputHash,
+    status: job.status,
+    stageIndex: job.stageIndex,
+    stageLabel: job.stageLabel,
+    cacheHit: job.cacheHit,
+    durationMs: job.durationMs,
+    errorMessage: job.errorMessage,
+    partial: job.partial,
+    result: job.result,
+  });
+}
+
+export async function handleCancelAiProductJob(req: Request, res: Response): Promise<void> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return;
+
+  const jobId = String(req.params.jobId || '');
+  const job = backgroundJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'AI job not found.' });
+    return;
+  }
+
+  job.cancelled = true;
+  job.status = 'Cancelled';
+  job.stageLabel = 'Cancelled by Admin';
+  job.updatedAtIso = new Date().toISOString();
+
+  await persistAiJobToFirestore(
+    jobId,
+    caller.idToken,
+    {
+      status: 'Cancelled',
+      stageIndex: job.stageIndex,
+      stageLabel: 'Cancelled by Admin',
+    },
+    false
+  );
+
+  res.json({ jobId, status: job.status, stageLabel: job.stageLabel });
+}
+
+export async function handleRetryAiProductJob(req: Request, res: Response): Promise<void> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return;
+
+  const jobId = String(req.params.jobId || '');
+  const job = backgroundJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'AI job snapshot not found. Please start generation again.' });
+    return;
+  }
+
+  job.cancelled = false;
+  job.status = 'Queued';
+  job.stageIndex = 1;
+  job.stageLabel = 'Retrying AI Analysis';
+  job.errorMessage = undefined;
+  job.updatedAtIso = new Date().toISOString();
+
+  void runBackgroundAiJob(job, caller);
+
+  res.status(202).json({
+    jobId: job.jobId,
+    status: job.status,
+    stageIndex: job.stageIndex,
+    stageLabel: job.stageLabel,
+  });
+}
+
+export async function handleAiCacheStats(req: Request, res: Response): Promise<void> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return;
+  res.json({
+    ...getAiCacheStats(),
+    activeJobsInMemory: Array.from(backgroundJobs.values()).filter((j) =>
+      ['Queued', 'Uploading', 'Processing', 'Analyzing', 'Generating'].includes(j.status)
+    ).length,
+  });
+}
+
+export async function handleTranslateMissingFields(req: Request, res: Response): Promise<void> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return;
+
+  const ai = createGeminiVisionClient();
+  if (!ai) {
+    res.status(503).json({
+      configured: false,
+      error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+    });
+    return;
+  }
+
+  try {
+    const body = req.body as Parameters<typeof generateMissingProductTranslations>[1];
+    const translations = await generateMissingProductTranslations(ai, body || {});
+    res.json({ configured: true, translations });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error('AI Translate Missing Fields error:', detail);
+    res.status(500).json({ error: 'Failed to generate missing translations.', detail });
+  }
+}
+
 export async function handleAnalyzeImagesOnly(req: Request, res: Response): Promise<void> {
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
@@ -257,6 +783,8 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
     const body = req.body as {
       supplierDetails?: string;
       images?: VisionImageInput[];
+      videos?: VisionMediaInput[];
+      videoKeyframes?: VisionMediaInput[];
       availableCategories?: CategoryHint[];
       existingSkus?: string[];
     };
@@ -265,10 +793,13 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
       typeof body.supplierDetails === 'string' ? body.supplierDetails.trim().slice(0, 5000) : '';
     const availableCats = Array.isArray(body.availableCategories) ? body.availableCategories : [];
     const validImageParts = validateVisionImages(Array.isArray(body.images) ? body.images : []);
+    const validVideoParts = validateVisionVideos(Array.isArray(body.videos) ? body.videos : []);
+    const videoKeyframes = Array.isArray(body.videoKeyframes) ? body.videoKeyframes : [];
+    const existingSkus = Array.isArray(body.existingSkus) ? body.existingSkus.map(String) : [];
 
-    if (!supplierDetails && validImageParts.length === 0) {
+    if (!supplierDetails && validImageParts.length === 0 && validVideoParts.length === 0 && videoKeyframes.length === 0) {
       res.status(400).json({
-        error: 'Please paste supplier product details or upload at least one product image for AI analysis.',
+        error: 'Please upload at least one product photo/video or enter supplier details for AI analysis.',
       });
       return;
     }
@@ -276,7 +807,10 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
     const result = await analyzeProductImagesAndSupplierText(ai, {
       supplierDetails,
       images: validImageParts,
+      videos: validVideoParts,
+      videoKeyframes,
       availableCategories: availableCats,
+      existingSkus,
     });
 
     res.json({

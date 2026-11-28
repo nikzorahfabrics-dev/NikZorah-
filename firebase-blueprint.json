@@ -141,16 +141,20 @@
         "code": { "type": "string", "minLength": 2, "maxLength": 40 },
         "nameEn": { "type": "string", "minLength": 2, "maxLength": 160 },
         "nameUr": { "type": "string", "maxLength": 160 },
+        "title": { "type": "object" },
         "brand": { "type": "string", "maxLength": 100 },
         "collectionName": { "type": "string", "maxLength": 120 },
         "productType": { "type": "string", "maxLength": 80 },
         "tags": { "type": "array" },
         "shortDescriptionEn": { "type": "string", "maxLength": 600 },
         "shortDescriptionUr": { "type": "string", "maxLength": 600 },
+        "short_description": { "type": "object" },
         "descriptionEn": { "type": "string", "maxLength": 3500 },
         "descriptionUr": { "type": "string", "maxLength": 3500 },
+        "full_description": { "type": "object" },
         "marketingDescriptionEn": { "type": "string", "maxLength": 2500 },
         "marketingDescriptionUr": { "type": "string", "maxLength": 2500 },
+        "marketing_description": { "type": "object" },
         "categorySlug": { "type": "string", "maxLength": 80 },
         "subcategorySlug": { "type": "string", "maxLength": 80 },
         "collectionSlug": { "type": "string", "maxLength": 80 },
@@ -201,6 +205,7 @@
         "expectedAvailability": { "type": "string", "maxLength": 100 },
         "images": { "type": "array" },
         "organizedImages": { "type": "array" },
+        "mediaMetadata": { "type": "array" },
         "videoUrl": { "type": "string", "maxLength": 512 },
         "productVideos": { "type": "array" },
         "view360Frames": { "type": "array" },
@@ -220,6 +225,7 @@
         "published": { "type": "boolean" },
         "seoTitle": { "type": "string", "maxLength": 120 },
         "seoDescription": { "type": "string", "maxLength": 320 },
+        "seo": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -476,6 +482,135 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "action", "createdAt"]
+    },
+    "PolicyDocument": {
+      "title": "PolicyDocument",
+      "description": "Admin-editable bilingual storefront policy document or publication metadata.",
+      "type": "object",
+      "properties": {
+        "policyId": { "type": "string", "enum": ["shipping", "terms", "return", "privacy", "cancellation", "faq", "publication"] },
+        "titleEn": { "type": "string", "maxLength": 200 },
+        "titleUr": { "type": "string", "maxLength": 200 },
+        "bodyEn": { "type": "string", "maxLength": 25000 },
+        "bodyUr": { "type": "string", "maxLength": 25000 },
+        "effectiveDate": { "type": "string", "maxLength": 160 },
+        "lastUpdatedDate": { "type": "string", "maxLength": 160 },
+        "legalBusinessName": { "type": "string", "maxLength": 240 },
+        "registeredBusinessAddress": { "type": "string", "maxLength": 500 },
+        "returnAddress": { "type": "string", "maxLength": 500 },
+        "applicableLawEn": { "type": "string", "maxLength": 400 },
+        "applicableLawUr": { "type": "string", "maxLength": 400 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["policyId", "updatedAt"]
+    },
+    "ReturnRequest": {
+      "title": "ReturnRequest",
+      "description": "Customer return and refund request with photo/video evidence and acknowledgement status.",
+      "type": "object",
+      "properties": {
+        "referenceNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 60 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 200 },
+        "issueType": { "type": "string", "enum": ["damaged", "defective", "wrong_item"] },
+        "complaintDetails": { "type": "string", "minLength": 10, "maxLength": 3000 },
+        "unusedConfirmed": { "type": "boolean" },
+        "within48HoursConfirmed": { "type": "boolean" },
+        "photoUrls": { "type": "array" },
+        "videoUrls": { "type": "array" },
+        "status": { "type": "string", "enum": ["submitted", "acknowledged", "in_review", "approved", "rejected", "refunded"] },
+        "adminNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referenceNumber", "orderNumber", "userId", "customerName", "phone", "issueType", "complaintDetails", "unusedConfirmed", "within48HoursConfirmed", "status", "createdAt", "updatedAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Customer complaint submission with immediate reference ID and staff acknowledgement workflow.",
+      "type": "object",
+      "properties": {
+        "referenceNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 200 },
+        "orderNumber": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["delivery", "product_quality", "wrong_item", "refund", "privacy", "general"] },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "details": { "type": "string", "minLength": 10, "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["submitted", "acknowledged", "in_review", "resolved"] },
+        "acknowledgementNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referenceNumber", "userId", "customerName", "phone", "category", "subject", "details", "status", "createdAt", "updatedAt"]
+    },
+    "CancellationRequest": {
+      "title": "CancellationRequest",
+      "description": "Pre-dispatch order cancellation request submitted by customer.",
+      "type": "object",
+      "properties": {
+        "referenceNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 60 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["submitted", "verified_cancelled", "rejected_dispatched", "acknowledged"] },
+        "adminNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referenceNumber", "orderNumber", "userId", "customerName", "phone", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AiProductJob": {
+      "title": "AiProductJob",
+      "description": "Persistent background AI product generation job state.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inputHash": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Queued", "Uploading", "Processing", "Analyzing", "Generating", "Completed", "Failed", "Cancelled"] },
+        "stageIndex": { "type": "number" },
+        "stageLabel": { "type": "string", "maxLength": 120 },
+        "supplierDetails": { "type": "string", "maxLength": 8000 },
+        "mediaItems": { "type": "array" },
+        "visionResult": { "type": "object" },
+        "parsedResult": { "type": "object" },
+        "generatedCopy": { "type": "object" },
+        "errorMessage": { "type": "string", "maxLength": 600 },
+        "cacheHit": { "type": "boolean" },
+        "durationMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "inputHash", "createdBy", "status", "stageIndex", "stageLabel", "createdAt", "updatedAt"]
+    },
+    "PerformanceMetric": {
+      "title": "PerformanceMetric",
+      "description": "Real upload and AI pipeline execution metrics for admin monitoring.",
+      "type": "object",
+      "properties": {
+        "metricType": { "type": "string", "enum": ["image_upload", "video_upload", "ai_analysis", "ai_job", "ai_translation"] },
+        "fileType": { "type": "string", "maxLength": 60 },
+        "bytesOriginal": { "type": "number" },
+        "bytesOptimized": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "cacheHit": { "type": "boolean" },
+        "success": { "type": "boolean" },
+        "errorCode": { "type": "string", "maxLength": 80 },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["metricType", "durationMs", "success", "createdAt"]
     }
   },
   "firestore": {
@@ -570,6 +705,30 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable admin audit log."
+    },
+    "/policies/{policyId}": {
+      "schema": { "$ref": "#/entities/PolicyDocument" },
+      "description": "Admin-editable bilingual website policy documents and publication information."
+    },
+    "/returnRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ReturnRequest" },
+      "description": "Customer return and refund requests with evidence."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Customer complaints and acknowledgement tracking."
+    },
+    "/cancellationRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/CancellationRequest" },
+      "description": "Pre-dispatch order cancellation requests."
+    },
+    "/aiProductJobs/{jobId}": {
+      "schema": { "$ref": "#/entities/AiProductJob" },
+      "description": "Persistent AI product generation background jobs."
+    },
+    "/performanceMetrics/{metricId}": {
+      "schema": { "$ref": "#/entities/PerformanceMetric" },
+      "description": "Real media upload and AI processing latency/cache telemetry."
     }
   }
 }

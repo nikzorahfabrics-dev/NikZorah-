@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Home, LayoutGrid, Search, ShoppingBag, User as UserIcon, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SafeImage } from './SafeImage';
+import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 
 export const MobileBottomNav: React.FC = () => {
   const { pathname } = useLocation();
@@ -46,7 +47,9 @@ export const MobileBottomNav: React.FC = () => {
         <div className="md:hidden fixed inset-0 z-50 bg-black/50 flex flex-col justify-end">
           <div className="bg-white dark:bg-[#0F1419] rounded-t-2xl p-4 space-y-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold">Search NikZorah</span>
+              <span className="text-sm font-semibold">
+                {language === 'ur' ? 'نک زورا تلاش کریں' : 'Search NikZorah'}
+              </span>
               <button
                 type="button"
                 onClick={() => setSearchOpen(false)}
@@ -69,27 +72,32 @@ export const MobileBottomNav: React.FC = () => {
                 type="submit"
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
               >
-                Go
+                {t('goBtn')}
               </button>
             </form>
             {suggestions.length > 0 && (
               <div className="divide-y divide-[#E5E7EB] dark:divide-[#26313E] max-h-60 overflow-y-auto">
-                {suggestions.map((item) => (
-                  <Link
-                    key={item.id}
-                    to={`/product/${item.id}`}
-                    onClick={() => setSearchOpen(false)}
-                    className="flex items-center gap-3 py-2 text-xs"
-                  >
-                    <SafeImage src={item.images?.[0]} alt={item.nameEn} className="w-9 h-11 object-cover rounded" />
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium truncate">
-                        {language === 'ur' && item.nameUr ? item.nameUr : item.nameEn}
-                      </p>
-                      <p className="text-[11px] text-[#64748B] font-mono-tabular">{item.code}</p>
-                    </div>
-                  </Link>
-                ))}
+                {suggestions.map((item) => {
+                  const title = getLocalizedProductTitle(item, language);
+                  return (
+                    <Link
+                      key={item.id}
+                      to={`/product/${item.id}`}
+                      onClick={() => setSearchOpen(false)}
+                      className="flex items-center gap-3 py-2 text-xs"
+                    >
+                      <SafeImage
+                        src={getProductCardThumbUrl(item) || item.images?.[0]}
+                        alt={title}
+                        className="w-9 h-11 object-cover rounded"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium truncate">{title}</p>
+                        <p className="text-[11px] text-[#64748B] font-mono-tabular">{item.code}</p>
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -128,7 +136,7 @@ export const MobileBottomNav: React.FC = () => {
           className="flex flex-col items-center justify-center gap-0.5 text-[#64748B] dark:text-[#94A3B8]"
         >
           <Search className="w-4 h-4" />
-          <span>Search</span>
+          <span>{t('searchBtn')}</span>
         </button>
 
         <button

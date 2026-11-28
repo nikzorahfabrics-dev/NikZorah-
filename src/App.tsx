@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { AppProvider, useApp } from './contexts/AppContext';
@@ -9,14 +9,49 @@ import { CartDrawer } from './components/CartDrawer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { WhatsAppButton } from './components/WhatsAppButton';
 import { AiAssistantWidget } from './components/AiAssistantWidget';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { HomePage } from './pages/HomePage';
 import { ShopPage } from './pages/ShopPage';
-import { ProductDetailsPage } from './pages/ProductDetailsPage';
-import { AboutPage, ContactPage, PolicyPage } from './pages/StaticInfoPages';
-import { CartPage, CheckoutPage, OrderConfirmationPage, WishlistPage } from './pages/ShoppingPages';
-import { AuthPage } from './pages/AuthPages';
-import { AccountPortalPage } from './pages/AccountPortalPage';
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+
+const ProductDetailsPage = lazy(() =>
+  import('./pages/ProductDetailsPage').then((m) => ({ default: m.ProductDetailsPage }))
+);
+const AboutPage = lazy(() =>
+  import('./pages/StaticInfoPages').then((m) => ({ default: m.AboutPage }))
+);
+const ContactPage = lazy(() =>
+  import('./pages/StaticInfoPages').then((m) => ({ default: m.ContactPage }))
+);
+const PolicyPage = lazy(() =>
+  import('./pages/StaticInfoPages').then((m) => ({ default: m.PolicyPage }))
+);
+const CartPage = lazy(() =>
+  import('./pages/ShoppingPages').then((m) => ({ default: m.CartPage }))
+);
+const CheckoutPage = lazy(() =>
+  import('./pages/ShoppingPages').then((m) => ({ default: m.CheckoutPage }))
+);
+const OrderConfirmationPage = lazy(() =>
+  import('./pages/ShoppingPages').then((m) => ({ default: m.OrderConfirmationPage }))
+);
+const WishlistPage = lazy(() =>
+  import('./pages/ShoppingPages').then((m) => ({ default: m.WishlistPage }))
+);
+const AuthPage = lazy(() =>
+  import('./pages/AuthPages').then((m) => ({ default: m.AuthPage }))
+);
+const AccountPortalPage = lazy(() =>
+  import('./pages/AccountPortalPage').then((m) => ({ default: m.AccountPortalPage }))
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+
+const PageLoader: React.FC = () => (
+  <div className="min-h-[55vh] flex items-center justify-center">
+    <div className="w-7 h-7 rounded-full border-2 border-[#E5E7EB] border-t-[#F06A28] animate-spin" />
+  </div>
+);
 
 const ToastBanner: React.FC = () => {
   const { toast } = useApp();
@@ -48,60 +83,64 @@ const AppShell: React.FC = () => {
         transition={{ duration: 0.2 }}
         className="flex-1"
       >
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/shop" element={<ShopPage mode="all" />} />
-          <Route path="/fabrics" element={<ShopPage mode="all" forcedCategory="fabrics" />} />
-          <Route path="/watches" element={<ShopPage mode="all" forcedCategory="watches" />} />
-          <Route path="/categories/:slug" element={<ShopPage mode="all" />} />
-          <Route path="/collections" element={<ShopPage mode="collections" />} />
-          <Route path="/new-arrivals" element={<ShopPage mode="new-arrivals" />} />
-          <Route path="/best-sellers" element={<ShopPage mode="best-sellers" />} />
-          <Route path="/sale" element={<ShopPage mode="sale" />} />
-          <Route path="/search" element={<ShopPage mode="search" />} />
-          <Route path="/product/:id" element={<ProductDetailsPage />} />
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/shop" element={<ShopPage mode="all" />} />
+            <Route path="/fabrics" element={<ShopPage mode="all" forcedCategory="fabrics" />} />
+            <Route path="/watches" element={<ShopPage mode="all" forcedCategory="watches" />} />
+            <Route path="/categories/:slug" element={<ShopPage mode="all" />} />
+            <Route path="/collections" element={<ShopPage mode="collections" />} />
+            <Route path="/new-arrivals" element={<ShopPage mode="new-arrivals" />} />
+            <Route path="/best-sellers" element={<ShopPage mode="best-sellers" />} />
+            <Route path="/sale" element={<ShopPage mode="sale" />} />
+            <Route path="/search" element={<ShopPage mode="search" />} />
+            <Route path="/product/:id" element={<ProductDetailsPage />} />
 
-          <Route path="/wishlist" element={<WishlistPage />} />
-          <Route path="/cart" element={<CartPage />} />
-          <Route path="/checkout" element={<CheckoutPage />} />
-          <Route path="/order-confirmation/:orderId" element={<OrderConfirmationPage />} />
+            <Route path="/wishlist" element={<WishlistPage />} />
+            <Route path="/cart" element={<CartPage />} />
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/order-confirmation/:orderId" element={<OrderConfirmationPage />} />
 
-          <Route path="/login" element={<AuthPage initialTab="login" />} />
-          <Route path="/register" element={<AuthPage initialTab="register" />} />
-          <Route path="/otp" element={<AuthPage initialTab="otp" />} />
+            <Route path="/login" element={<AuthPage initialTab="login" />} />
+            <Route path="/register" element={<AuthPage initialTab="register" />} />
+            <Route path="/otp" element={<AuthPage initialTab="otp" />} />
 
-          <Route path="/account" element={<AccountPortalPage initialSection="profile" />} />
-          <Route path="/account/orders" element={<AccountPortalPage initialSection="orders" />} />
-          <Route path="/account/wishlist" element={<AccountPortalPage initialSection="wishlist" />} />
-          <Route path="/account/addresses" element={<AccountPortalPage initialSection="addresses" />} />
-          <Route path="/account/returns" element={<AccountPortalPage initialSection="returns" />} />
-          <Route path="/account/notifications" element={<AccountPortalPage initialSection="notifications" />} />
-          <Route path="/account/support" element={<AccountPortalPage initialSection="support" />} />
-          <Route path="/account/settings" element={<AccountPortalPage initialSection="settings" />} />
-          <Route path="/account/loyalty" element={<Navigate to="/account" replace />} />
+            <Route path="/account" element={<AccountPortalPage initialSection="profile" />} />
+            <Route path="/account/orders" element={<AccountPortalPage initialSection="orders" />} />
+            <Route path="/account/wishlist" element={<AccountPortalPage initialSection="wishlist" />} />
+            <Route path="/account/addresses" element={<AccountPortalPage initialSection="addresses" />} />
+            <Route path="/account/returns" element={<AccountPortalPage initialSection="returns" />} />
+            <Route path="/account/notifications" element={<AccountPortalPage initialSection="notifications" />} />
+            <Route path="/account/support" element={<AccountPortalPage initialSection="support" />} />
+            <Route path="/account/settings" element={<AccountPortalPage initialSection="settings" />} />
+            <Route path="/account/loyalty" element={<Navigate to="/account" replace />} />
 
-          <Route path="/wholesale/*" element={<Navigate to="/shop" replace />} />
-          <Route path="/wholesale" element={<Navigate to="/shop" replace />} />
-          <Route path="/reseller/*" element={<Navigate to="/shop" replace />} />
-          <Route path="/reseller" element={<Navigate to="/shop" replace />} />
+            <Route path="/wholesale/*" element={<Navigate to="/shop" replace />} />
+            <Route path="/wholesale" element={<Navigate to="/shop" replace />} />
+            <Route path="/reseller/*" element={<Navigate to="/shop" replace />} />
+            <Route path="/reseller" element={<Navigate to="/shop" replace />} />
 
-          <Route path="/about" element={<AboutPage />} />
-          <Route path="/contact" element={<ContactPage />} />
-          <Route path="/faq" element={<PolicyPage type="faq" />} />
-          <Route path="/shipping-policy" element={<PolicyPage type="shipping" />} />
-          <Route path="/return-policy" element={<PolicyPage type="return" />} />
-          <Route path="/privacy-policy" element={<PolicyPage type="privacy" />} />
-          <Route path="/terms" element={<PolicyPage type="terms" />} />
+            <Route path="/about" element={<AboutPage />} />
+            <Route path="/contact" element={<ContactPage />} />
+            <Route path="/faq" element={<PolicyPage type="faq" />} />
+            <Route path="/shipping-policy" element={<PolicyPage type="shipping" />} />
+            <Route path="/return-policy" element={<PolicyPage type="return" />} />
+            <Route path="/privacy-policy" element={<PolicyPage type="privacy" />} />
+            <Route path="/cancellation-policy" element={<PolicyPage type="cancellation" />} />
+            <Route path="/terms" element={<PolicyPage type="terms" />} />
 
-          <Route path="/admin/*" element={<AdminDashboardPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+            <Route path="/admin/*" element={<AdminDashboardPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </motion.div>
       {!isAdminRoute && <Footer />}
       {!isAdminRoute && <MobileBottomNav />}
       {!isAdminRoute && <AiAssistantWidget />}
       <WhatsAppButton />
       <CartDrawer />
+      {!isAdminRoute && <CookieConsentBanner />}
       <ToastBanner />
     </div>
   );

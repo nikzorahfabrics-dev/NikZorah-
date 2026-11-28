@@ -36,7 +36,7 @@ import { BrandLogo } from '../components/BrandLogo';
 
 type AuthTab = 'login' | 'register' | 'otp';
 
-function formatAuthError(err: unknown): {
+function formatAuthError(err: unknown, isUr: boolean): {
   message: string;
   isOperationNotAllowed: boolean;
   isUnauthorizedDomain: boolean;
@@ -44,78 +44,96 @@ function formatAuthError(err: unknown): {
   const code = (err as { code?: string })?.code || '';
   if (code.includes('operation-not-allowed')) {
     return {
-      message:
-        'This sign-in method (Email/Password or Phone) is not enabled in Firebase Authentication yet. You can continue immediately with Google below, or enable this provider in Firebase Console.',
+      message: isUr
+        ? 'یہ سائن ان طریقہ ابھی فائر بیس میں فعال نہیں ہے۔ آپ نیچے گوگل کے ذریعے فوراً جاری رکھ سکتے ہیں۔'
+        : 'This sign-in method (Email/Password or Phone) is not enabled in Firebase Authentication yet. You can continue immediately with Google below, or enable this provider in Firebase Console.',
       isOperationNotAllowed: true,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('unauthorized-domain')) {
     return {
-      message:
-        'This domain is not authorized in Firebase Authentication yet. Add the hostname below under Firebase Console → Authentication → Settings → Authorized domains, or sign in with Email/Password below.',
+      message: isUr
+        ? 'یہ ڈومین ابھی فائر بیس آتھنٹیکیشن میں مجاز نہیں ہے۔ برائے مہربانی ڈومین شامل کریں یا ای میل/پاس ورڈ سے سائن ان کریں۔'
+        : 'This domain is not authorized in Firebase Authentication yet. Add the hostname below under Firebase Console → Authentication → Settings → Authorized domains, or sign in with Email/Password below.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: true,
     };
   }
   if (code.includes('wrong-password') || code.includes('invalid-credential')) {
     return {
-      message: 'Incorrect email or password. Please check your credentials and try again.',
+      message: isUr
+        ? 'ای میل یا پاس ورڈ غلط ہے۔ برائے مہربانی دوبارہ چیک کریں۔'
+        : 'Incorrect email or password. Please check your credentials and try again.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('invalid-email')) {
     return {
-      message: 'Please enter a valid email address.',
+      message: isUr ? 'برائے مہربانی درست ای میل ایڈریس درج کریں۔' : 'Please enter a valid email address.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('user-not-found')) {
     return {
-      message: 'No NikZorah account found with this email address.',
+      message: isUr
+        ? 'اس ای میل کے ساتھ نک زورا کا کوئی اکاؤنٹ موجود نہیں ہے۔'
+        : 'No NikZorah account found with this email address.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('email-already-in-use')) {
     return {
-      message: 'An account with this email already exists. Try signing in instead.',
+      message: isUr
+        ? 'اس ای میل پر اکاؤنٹ پہلے سے موجود ہے۔ سائن ان کر کے دیکھیں۔'
+        : 'An account with this email already exists. Try signing in instead.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('weak-password')) {
     return {
-      message: 'Password should be at least 6 characters long.',
+      message: isUr
+        ? 'پاس ورڈ کم از کم 6 حروف کا ہونا چاہیے۔'
+        : 'Password should be at least 6 characters long.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
     return {
-      message: 'Google sign-in popup was closed before completing. Please try again.',
+      message: isUr
+        ? 'گوگل سائن ان ونڈو مکمل ہونے سے پہلے بند ہو گئی۔ برائے مہربانی دوبارہ کوشش کریں۔'
+        : 'Google sign-in popup was closed before completing. Please try again.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('popup-blocked')) {
     return {
-      message: 'Sign-in popup was blocked by your browser. Please allow popups and try again.',
+      message: isUr
+        ? 'آپ کے براؤزر نے سائن ان پاپ اپ بلاک کر دیا ہے۔ برائے مہربانی پاپ اپس کی اجازت دیں۔'
+        : 'Sign-in popup was blocked by your browser. Please allow popups and try again.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   if (code.includes('too-many-requests')) {
     return {
-      message: 'Too many attempts. Please wait a few moments before trying again.',
+      message: isUr
+        ? 'بہت زیادہ کوششیں کی گئیں۔ برائے مہربانی چند لمحے انتظار کریں۔'
+        : 'Too many attempts. Please wait a few moments before trying again.',
       isOperationNotAllowed: false,
       isUnauthorizedDomain: false,
     };
   }
   return {
-    message: (err as { message?: string })?.message || 'Authentication failed. Please try again.',
+    message:
+      (err as { message?: string })?.message ||
+      (isUr ? 'سائن ان ناکام ہو گیا۔ برائے مہربانی دوبارہ کوشش کریں۔' : 'Authentication failed. Please try again.'),
     isOperationNotAllowed: false,
     isUnauthorizedDomain: false,
   };
@@ -123,6 +141,7 @@ function formatAuthError(err: unknown): {
 
 export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'login' }) => {
   const { user, showToast, language } = useApp();
+  const isUr = language === 'ur';
   const navigate = useNavigate();
   const location = useLocation();
   const redirectPath = new URLSearchParams(location.search).get('redirect') || '/account';
@@ -199,7 +218,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       );
       navigate(redirectPath, { replace: true });
     } catch (err) {
-      const { message, isUnauthorizedDomain } = formatAuthError(err);
+      const { message, isUnauthorizedDomain } = formatAuthError(err, isUr);
       setErrorMsg(message);
       if (isUnauthorizedDomain) setDomainNotice(true);
       showToast(message, 'error');
@@ -216,7 +235,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     setDomainNotice(false);
 
     if (tab === 'register' && password !== confirmPassword) {
-      setErrorMsg('Passwords do not match.');
+      setErrorMsg(isUr ? 'پاس ورڈ آپس میں میل نہیں کھاتے۔' : 'Passwords do not match.');
       return;
     }
 
@@ -225,9 +244,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       if (tab === 'login') {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         if (!cred.user.emailVerified) {
-          showToast('Please verify your email address to unlock checkout.', 'info');
+          showToast(
+            isUr ? 'چیک آؤٹ کھولنے کے لیے اپنا ای میل تصدیق کریں۔' : 'Please verify your email address to unlock checkout.',
+            'info'
+          );
         } else {
-          showToast('Welcome back to NikZorah.', 'success');
+          showToast(isUr ? 'نک زورا میں خوش آمدید۔' : 'Welcome back to NikZorah.', 'success');
           navigate(redirectPath, { replace: true });
         }
       } else if (tab === 'register') {
@@ -236,10 +258,15 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           await updateProfile(cred.user, { displayName: name.trim() });
         }
         await sendEmailVerification(cred.user);
-        showToast('Account created! Check your inbox for the verification link.', 'success');
+        showToast(
+          isUr
+            ? 'اکاؤنٹ بن گیا! تصدیقی لنک کے لیے اپنا ای میل ان باکس چیک کریں۔'
+            : 'Account created! Check your inbox for the verification link.',
+          'success'
+        );
       }
     } catch (err) {
-      const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err);
+      const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err, isUr);
       setErrorMsg(message);
       if (isOperationNotAllowed) setProviderDisabledNotice('email');
       if (isUnauthorizedDomain) setDomainNotice(true);
@@ -263,7 +290,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       }
       const result = await signInWithPhoneNumber(auth, phone.trim(), recaptchaRef.current);
       setConfirmResult(result);
-      showToast('Verification OTP sent to your phone.', 'success');
+      showToast(isUr ? 'تصدیقی او ٹی پی آپ کے فون پر بھیج دیا گیا ہے۔' : 'Verification OTP sent to your phone.', 'success');
     } catch (err) {
       if (recaptchaRef.current) {
         try {
@@ -273,7 +300,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         }
         recaptchaRef.current = null;
       }
-      const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err);
+      const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err, isUr);
       setErrorMsg(message);
       if (isOperationNotAllowed) setProviderDisabledNotice('phone');
       if (isUnauthorizedDomain) setDomainNotice(true);
@@ -290,12 +317,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     setErrorMsg(null);
     try {
       await confirmResult.confirm(otpCode.trim());
-      showToast('Phone number verified and signed in.', 'success');
+      showToast(isUr ? 'فون نمبر تصدیق ہو گیا اور آپ سائن ان ہو گئے۔' : 'Phone number verified and signed in.', 'success');
       navigate(redirectPath, { replace: true });
     } catch (err) {
-      const { message } = formatAuthError(err);
+      const { message } = formatAuthError(err, isUr);
       setErrorMsg(message);
-      showToast('Invalid verification code.', 'error');
+      showToast(isUr ? 'غلط تصدیقی کوڈ۔' : 'Invalid verification code.', 'error');
     } finally {
       setLoading(false);
     }
@@ -309,11 +336,21 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             <Mail className="w-6 h-6" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="font-display text-2xl font-semibold">Verify Your Email</h1>
+            <h1 className="font-display text-2xl font-semibold">
+              {isUr ? 'اپنا ای میل تصدیق کریں' : 'Verify Your Email'}
+            </h1>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-              We sent a verification link to{' '}
-              <strong className="text-[#1E242B] dark:text-white">{user.email}</strong>. Verify your
-              email so you can place orders and track deliveries.
+              {isUr ? (
+                <>
+                  ہم نے <strong dir="ltr" className="text-[#1E242B] dark:text-white">{user.email}</strong> پر تصدیقی لنک بھیجا ہے۔ آرڈر دینے اور ڈلیوری ٹریک کرنے کے لیے ای میل کی تصدیق کریں۔
+                </>
+              ) : (
+                <>
+                  We sent a verification link to{' '}
+                  <strong className="text-[#1E242B] dark:text-white">{user.email}</strong>. Verify your
+                  email so you can place orders and track deliveries.
+                </>
+              )}
             </p>
           </div>
           <div className="space-y-2.5">
@@ -324,17 +361,20 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 setLoading(true);
                 await user.reload();
                 if (auth.currentUser?.emailVerified) {
-                  showToast('Email verified! Redirecting...', 'success');
+                  showToast(isUr ? 'ای میل تصدیق ہو گیا! آگے بڑھ رہے ہیں...' : 'Email verified! Redirecting...', 'success');
                   navigate(redirectPath, { replace: true });
                 } else {
-                  showToast('Not verified yet. Please click the link in your email.', 'info');
+                  showToast(
+                    isUr ? 'ابھی تک تصدیق نہیں ہوئی۔ برائے مہربانی ای میل لنک پر کلک کریں۔' : 'Not verified yet. Please click the link in your email.',
+                    'info'
+                  );
                 }
                 setLoading(false);
               }}
               className="w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] disabled:opacity-50"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>I&apos;ve Verified — Continue</span>
+              <span>{isUr ? 'میں نے تصدیق کر دی ہے — جاری رکھیں' : "I've Verified — Continue"}</span>
             </button>
             <button
               type="button"
@@ -343,9 +383,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 setResending(true);
                 try {
                   await sendEmailVerification(user);
-                  showToast('Verification email resent.', 'success');
+                  showToast(isUr ? 'تصدیقی ای میل دوبارہ بھیج دی گئی۔' : 'Verification email resent.', 'success');
                 } catch {
-                  showToast('Please wait a minute before resending.', 'error');
+                  showToast(isUr ? 'دوبارہ بھیجنے سے پہلے ایک منٹ انتظار کریں۔' : 'Please wait a minute before resending.', 'error');
                 } finally {
                   setResending(false);
                 }
@@ -353,10 +393,18 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               className="w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:bg-[#F8F9FB] dark:hover:bg-[#1A222B] disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{resending ? 'Sending...' : 'Resend Verification Email'}</span>
+              <span>
+                {resending
+                  ? isUr
+                    ? 'بھیجا جا رہا ہے...'
+                    : 'Sending...'
+                  : isUr
+                  ? 'تصدیقی ای میل دوبارہ بھیجیں'
+                  : 'Resend Verification Email'}
+              </span>
             </button>
             <Link to="/account" className="block text-xs text-[#64748B] hover:text-[#1E242B] pt-1">
-              Go to Account Portal
+              {isUr ? 'اکاؤنٹ پورٹل پر جائیں' : 'Go to Account Portal'}
             </Link>
           </div>
         </div>
@@ -397,7 +445,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                     {language === 'ur' ? 'فوری اکاؤنٹ سیٹ اپ' : '1-Click Account Setup'}
                   </p>
                   <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                    New shoppers are registered automatically on first Google sign-in.
+                    {isUr
+                      ? 'پہلے گوگل سائن ان پر نئے خریدار خودکار رجسٹر ہو جاتے ہیں۔'
+                      : 'New shoppers are registered automatically on first Google sign-in.'}
                   </p>
                 </div>
               </div>
@@ -408,10 +458,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 </div>
                 <div>
                   <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-                    {language === 'ur' ? 'تصدیق شدہ چیک آؤٹ' : 'Verified COD Checkout'}
+                    {isUr ? 'تصدیق شدہ چیک آؤٹ' : 'Verified COD Checkout'}
                   </p>
                   <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                    Google sign-in verifies your email right away for faster ordering.
+                    {isUr
+                      ? 'تیز تر آرڈرنگ کے لیے گوگل سائن ان فوری طور پر آپ کے ای میل کی تصدیق کرتا ہے۔'
+                      : 'Google sign-in verifies your email right away for faster ordering.'}
                   </p>
                 </div>
               </div>
@@ -422,10 +474,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 </div>
                 <div>
                   <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-                    {language === 'ur' ? 'آرڈرز اور وش لسٹ' : 'Saved Orders & Wishlist'}
+                    {isUr ? 'آرڈرز اور وش لسٹ' : 'Saved Orders & Wishlist'}
                   </p>
                   <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                    Access invoices, delivery addresses, and saved items anytime.
+                    {isUr
+                      ? 'کسی بھی وقت انوائسز، ڈلیوری پتے اور محفوظ کردہ آئٹمز دیکھیں۔'
+                      : 'Access invoices, delivery addresses, and saved items anytime.'}
                   </p>
                 </div>
               </div>
@@ -435,7 +489,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B] dark:text-[#94A3B8]">
             {tab === 'login' ? (
               <p>
-                New to NikZorah?{' '}
+                {isUr ? 'نک زورا پر نئے ہیں؟ ' : 'New to NikZorah? '}
                 <button
                   type="button"
                   onClick={() => {
@@ -444,12 +498,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                   }}
                   className="text-[#F06A28] font-semibold hover:underline"
                 >
-                  Create an account
+                  {isUr ? 'نیا اکاؤنٹ بنائیں' : 'Create an account'}
                 </button>
               </p>
             ) : (
               <p>
-                Already registered?{' '}
+                {isUr ? 'پہلے سے رجسٹرڈ ہیں؟ ' : 'Already registered? '}
                 <button
                   type="button"
                   onClick={() => {
@@ -458,7 +512,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                   }}
                   className="text-[#F06A28] font-semibold hover:underline"
                 >
-                  Sign in instead
+                  {isUr ? 'سائن ان کریں' : 'Sign in instead'}
                 </button>
               </p>
             )}
@@ -470,18 +524,24 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           <div className="space-y-1">
             <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1E242B] dark:text-white">
               {tab === 'login'
-                ? language === 'ur'
+                ? isUr
                   ? 'نک زورا میں سائن ان کریں'
                   : 'Sign In to NikZorah'
                 : tab === 'register'
-                ? language === 'ur'
+                ? isUr
                   ? 'نیا اکاؤنٹ بنائیں'
                   : 'Create Your Account'
+                : isUr
+                ? 'فون نمبر کی تصدیق'
                 : 'Phone Verification'}
             </h1>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
               {tab === 'register'
-                ? 'Start with Google in one click, or register with your email below.'
+                ? isUr
+                  ? 'ایک کلک میں گوگل سے آغاز کریں یا نیچے ای میل سے رجسٹر ہوں۔'
+                  : 'Start with Google in one click, or register with your email below.'
+                : isUr
+                ? 'گوگل یا اپنے ای میل اور پاس ورڈ سے فوری سائن ان کریں۔'
                 : 'Sign in quickly with Google or use your email and password.'}
             </p>
           </div>
@@ -489,7 +549,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           {/* Social Login Section */}
           <div className="space-y-2.5" role="region" aria-label="Social login options">
             <p className="text-[11px] uppercase tracking-wider font-semibold text-[#64748B] dark:text-[#94A3B8]">
-              {language === 'ur' ? 'فوری سوشل لاگ ان' : 'Quick Social Login'}
+              {isUr ? 'فوری سوشل لاگ ان' : 'Quick Social Login'}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
@@ -524,12 +584,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 )}
                 <span>
                   {googleLoading
-                    ? 'Connecting Google...'
+                    ? isUr
+                      ? 'گوگل سے منسلک ہو رہا ہے...'
+                      : 'Connecting Google...'
                     : tab === 'register'
-                    ? language === 'ur'
+                    ? isUr
                       ? 'گوگل کے ساتھ رجسٹر کریں'
                       : 'Sign up with Google'
-                    : language === 'ur'
+                    : isUr
                     ? 'گوگل کے ساتھ سائن ان کریں'
                     : 'Continue with Google'}
                 </span>
@@ -548,7 +610,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                   className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] text-[#1E242B] hover:border-[#F06A28] dark:bg-[#1A222B] dark:text-white transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   <Phone className="w-3.5 h-3.5 text-[#F06A28]" />
-                  <span>{language === 'ur' ? 'فون او ٹی پی' : 'Phone SMS Login'}</span>
+                  <span>{isUr ? 'فون او ٹی پی' : 'Phone SMS Login'}</span>
                 </button>
               )}
             </div>
@@ -560,7 +622,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             </div>
             <div className="relative flex justify-center text-[11px] uppercase tracking-wider">
               <span className="bg-white dark:bg-[#161D24] px-3 text-[#64748B]">
-                Or use email / phone
+                {isUr ? 'یا ای میل / فون استعمال کریں' : 'Or use email / phone'}
               </span>
             </div>
           </div>
@@ -568,9 +630,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F2EE] dark:bg-[#1A222B] text-xs font-medium">
             {(
               [
-                { id: 'login', label: 'Sign In' },
-                { id: 'register', label: 'Register' },
-                { id: 'otp', label: 'Phone' },
+                { id: 'login', label: isUr ? 'سائن ان' : 'Sign In' },
+                { id: 'register', label: isUr ? 'رجسٹر' : 'Register' },
+                { id: 'otp', label: isUr ? 'فون' : 'Phone' },
               ] as const
             ).map((item) => (
               <button
@@ -699,7 +761,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Full Name"
+                  placeholder={isUr ? 'مکمل نام' : 'Full Name'}
                   className="w-full ps-10 pe-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
                 />
               </div>
@@ -709,9 +771,10 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               <input
                 type="email"
                 required
+                dir="ltr"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="Email Address"
+                placeholder={isUr ? 'ای میل ایڈریس' : 'Email Address'}
                 className="w-full ps-10 pe-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
               />
             </div>
@@ -723,13 +786,21 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Password (min 6 characters)"
+                placeholder={isUr ? 'پاس ورڈ (کم از کم 6 حروف)' : 'Password (min 6 characters)'}
                 className="w-full ps-10 pe-10 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-label={
+                  showPassword
+                    ? isUr
+                      ? 'پاس ورڈ چھپائیں'
+                      : 'Hide password'
+                    : isUr
+                    ? 'پاس ورڈ دکھائیں'
+                    : 'Show password'
+                }
                 className="absolute end-3 top-2.5 p-0.5 text-[#64748B] hover:text-[#1E242B]"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -744,7 +815,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                   minLength={6}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm Password"
+                  placeholder={isUr ? 'پاس ورڈ کی تصدیق کریں' : 'Confirm Password'}
                   className="w-full ps-10 pe-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
                 />
               </div>
@@ -755,9 +826,15 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] transition-colors disabled:opacity-50"
             >
               {loading
-                ? 'Please wait...'
+                ? isUr
+                  ? 'برائے مہربانی انتظار کریں...'
+                  : 'Please wait...'
                 : tab === 'login'
-                ? 'Sign In'
+                ? isUr
+                  ? 'سائن ان کریں'
+                  : 'Sign In'
+                : isUr
+                ? 'اکاؤنٹ بنائیں'
                 : 'Create Account'}
             </button>
           </form>
@@ -768,6 +845,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               <input
                 type="tel"
                 required
+                dir="ltr"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+923001234567"
@@ -779,7 +857,13 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               disabled={loading}
               className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
             >
-              {loading ? 'Sending OTP...' : 'Send SMS Verification Code'}
+              {loading
+                ? isUr
+                  ? 'او ٹی پی بھیجا جا رہا ہے...'
+                  : 'Sending OTP...'
+                : isUr
+                ? 'ایس ایم ایس تصدیقی کوڈ بھیجیں'
+                : 'Send SMS Verification Code'}
             </button>
           </form>
         ) : (
@@ -787,9 +871,10 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             <input
               type="text"
               required
+              dir="ltr"
               value={otpCode}
               onChange={(e) => setOtpCode(e.target.value)}
-              placeholder="Enter 6-digit SMS Code"
+              placeholder={isUr ? '6 ہندسوں کا ایس ایم ایس کوڈ درج کریں' : 'Enter 6-digit SMS Code'}
               className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] font-mono-tabular"
             />
             <button
@@ -797,7 +882,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               disabled={loading}
               className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
             >
-              Verify &amp; Sign In
+              {isUr ? 'تصدیق کریں اور سائن ان ہوں' : 'Verify & Sign In'}
             </button>
           </form>
         )}
@@ -805,9 +890,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           <div id="nz-recaptcha-container" />
 
           <div className="pt-2 border-t border-[#E5E7EB] dark:border-[#26313E] text-center text-[11px] text-[#64748B]">
-            Need assistance?{' '}
+            {isUr ? 'مدد درکار ہے؟ ' : 'Need assistance? '}
             <Link to="/contact" className="text-[#F06A28] font-medium hover:underline">
-              Contact NikZorah Support
+              {isUr ? 'نک زورا سپورٹ سے رابطہ کریں' : 'Contact NikZorah Support'}
             </Link>
           </div>
         </div>

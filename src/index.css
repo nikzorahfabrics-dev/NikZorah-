@@ -35,9 +35,11 @@
     scroll-behavior: smooth;
   }
 
-  html[dir="rtl"] {
-    font-family: "Noto Nastaliq Urdu", "Manrope", system-ui, sans-serif;
-    line-height: 2;
+  html[dir="rtl"],
+  html[lang="ur"] {
+    font-family: "Jameel Noori Nastaleeq", "JameelNooriNastaleeq", "Noto Nastaliq Urdu", "Manrope", serif;
+    font-size: 14px;
+    line-height: 2.05;
   }
 
   h1, h2, h3, .font-display {
@@ -48,14 +50,26 @@
   html[dir="rtl"] h1,
   html[dir="rtl"] h2,
   html[dir="rtl"] h3,
-  html[dir="rtl"] .font-display {
-    font-family: "Noto Nastaliq Urdu", "Playfair Display", serif;
+  html[dir="rtl"] .font-display,
+  html[lang="ur"] h1,
+  html[lang="ur"] h2,
+  html[lang="ur"] h3,
+  html[lang="ur"] .font-display {
+    font-family: "Jameel Noori Nastaleeq", "JameelNooriNastaleeq", "Noto Nastaliq Urdu", serif;
     line-height: 1.95;
   }
 
   .font-mono-tabular {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+
+  .font-urdu-policy {
+    font-family: "Jameel Noori Nastaleeq", "JameelNooriNastaleeq", "Noto Nastaliq Urdu", serif;
+    font-size: 14px;
+    line-height: 2.2;
   }
 }
 

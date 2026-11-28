@@ -20,6 +20,7 @@ import { BrandLogo } from './BrandLogo';
 import { SafeImage } from './SafeImage';
 import { buildWhatsAppUrl } from './WhatsAppButton';
 import { fuzzySearchProducts } from '../lib/fuzzySearch';
+import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 
 export const Navbar: React.FC = () => {
   const {
@@ -126,6 +127,7 @@ export const Navbar: React.FC = () => {
           <div className="divide-y divide-[#E5E7EB] dark:divide-[#26313E] max-h-80 overflow-y-auto">
             {searchSuggestions.map(({ product: item, matchedField }, idx) => {
               const activeRow = idx === highlightedIndex;
+              const title = getLocalizedProductTitle(item, language);
               return (
                 <Link
                   key={item.id}
@@ -142,16 +144,17 @@ export const Navbar: React.FC = () => {
                   }`}
                 >
                   <SafeImage
-                    src={item.images?.[0]}
-                    alt={item.nameEn}
+                    src={getProductCardThumbUrl(item) || item.images?.[0]}
+                    alt={title}
                     className="w-10 h-12 object-cover rounded shrink-0"
                   />
                   <div className="flex-1 min-w-0">
                     <p className="text-xs font-medium text-[#1E242B] dark:text-white truncate">
-                      {language === 'ur' && item.nameUr ? item.nameUr : item.nameEn}
+                      {title}
                     </p>
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] font-mono-tabular truncate">
-                      {item.code} · {item.categorySlug} · {matchedField} match
+                      {item.code} · {item.categorySlug} · {matchedField}{' '}
+                      {language === 'ur' ? 'میچ' : 'match'}
                     </p>
                   </div>
                   <span className="text-xs font-mono-tabular font-semibold text-[#1E242B] dark:text-white shrink-0">
@@ -170,7 +173,11 @@ export const Navbar: React.FC = () => {
               }}
               className="w-full px-3 py-2 text-[11px] font-semibold text-[#F06A28] bg-[#F8F9FB] dark:bg-[#0F1419] hover:underline flex items-center justify-between"
             >
-              <span>View all matching results for &ldquo;{trimmed}&rdquo;</span>
+              <span>
+                {language === 'ur'
+                  ? `"${trimmed}" کے تمام مماثل نتائج دیکھیں`
+                  : `View all matching results for "${trimmed}"`}
+              </span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -178,14 +185,16 @@ export const Navbar: React.FC = () => {
 
         {showEmpty && (
           <div className="p-4 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
-            No products matched &ldquo;{trimmed}&rdquo;. Try fabric, brand, or SKU.
+            {language === 'ur'
+              ? `"${trimmed}" سے مطابقت رکھنے والی کوئی پروڈکٹ نہیں ملی۔ کپڑا، برانڈ یا SKU آزمائیں۔`
+              : `No products matched "${trimmed}". Try fabric, brand, or SKU.`}
           </div>
         )}
 
         {showRecent && (
           <div className="p-3 space-y-2">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-              Recent Searches
+              {t('recentSearches')}
             </p>
             <div className="flex flex-wrap gap-1.5">
               {searchHistory.map((term) => (

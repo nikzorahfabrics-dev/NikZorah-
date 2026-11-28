@@ -7,6 +7,7 @@ interface SafeImageProps {
   className?: string;
   fallbackLabel?: string;
   showSkeleton?: boolean;
+  eager?: boolean;
 }
 
 export const SafeImage: React.FC<SafeImageProps> = ({
@@ -15,6 +16,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   className = '',
   fallbackLabel,
   showSkeleton = false,
+  eager = false,
 }) => {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -51,7 +53,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
         src={src}
         alt={alt}
         referrerPolicy="no-referrer"
-        loading="lazy"
+        loading={eager ? 'eager' : 'lazy'}
         decoding="async"
         onLoad={() => setLoaded(true)}
         onError={() => {

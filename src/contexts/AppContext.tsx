@@ -36,7 +36,10 @@ import type {
   CollectionDoc,
   KnowledgeBaseDoc,
   Language,
+  PolicyDocumentDoc,
+  PolicySlug,
   ProductDoc,
+  PublicationInfoDoc,
   PublicSettingsDoc,
   ReviewDoc,
   StaffRoleDoc,
@@ -47,6 +50,7 @@ import type {
   UserAccount,
   UserPrivateProfile,
 } from '../types/nikzorah';
+import { DEFAULT_POLICIES, DEFAULT_PUBLICATION_INFO } from '../data/finalizedPolicies';
 
 export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
   announcementEn: 'NikZorah · Luxury Pakistani Fabrics & Timeless Watches · Cash on Delivery Nationwide · WhatsApp 03065257564',
@@ -140,6 +144,12 @@ interface AppContextValue {
     tier: 'retail' | 'wholesale' | 'reseller';
     suggestedSellingPrice?: number;
   };
+  policyDocs: Record<PolicySlug, PolicyDocumentDoc>;
+  publicationInfo: PublicationInfoDoc;
+  cookieConsent: { essential: true; analytics: boolean; decided: boolean; decidedAt?: string };
+  cookieBannerOpen: boolean;
+  setCookieBannerOpen: (open: boolean) => void;
+  updateCookieConsent: (analytics: boolean) => void;
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
@@ -148,11 +158,29 @@ function generateReferralCode(uid: string): string {
   return `NZ${uid.slice(0, 6).toUpperCase()}`;
 }
 
-export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<Language>(() => {
+function detectInitialLanguage(): Language {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlLang = params.get('lang');
+    if (urlLang === 'en' || urlLang === 'ur') {
+      localStorage.setItem('nz_lang', urlLang);
+      return urlLang;
+    }
     const saved = localStorage.getItem('nz_lang');
-    return saved === 'ur' ? 'ur' : 'en';
-  });
+    if (saved === 'en' || saved === 'ur') {
+      return saved;
+    }
+    if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('ur')) {
+      return 'ur';
+    }
+  } catch {
+    // Ignore storage/browser access issues
+  }
+  return 'en';
+}
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [language, setLanguageState] = useState<Language>(detectInitialLanguage);
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem('nz_theme');
     return saved === 'dark' ? 'dark' : 'light';
@@ -223,6 +251,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [aiPromptPreset, setAiPromptPreset] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'info' | 'success' | 'error' } | null>(null);
 
+  const [policyDocs, setPolicyDocs] = useState<Record<PolicySlug, PolicyDocumentDoc>>(DEFAULT_POLICIES);
+  const [publicationInfo, setPublicationInfo] = useState<PublicationInfoDoc>(DEFAULT_PUBLICATION_INFO);
+
+  const [cookieConsent, setCookieConsent] = useState<{
+    essential: true;
+    analytics: boolean;
+    decided: boolean;
+    decidedAt?: string;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('nz_cookie_consent_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { analytics?: boolean; decidedAt?: string };
+        return {
+          essential: true,
+          analytics: Boolean(parsed.analytics),
+          decided: true,
+          decidedAt: parsed.decidedAt,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { essential: true, analytics: false, decided: false };
+  });
+  const [cookieBannerOpen, setCookieBannerOpen] = useState(() => {
+    try {
+      return !localStorage.getItem('nz_cookie_consent_v1');
+    } catch {
+      return true;
+    }
+  });
+
+  const updateCookieConsent = (analytics: boolean) => {
+    const next = {
+      essential: true as const,
+      analytics,
+      decided: true,
+      decidedAt: new Date().toISOString(),
+    };
+    setCookieConsent(next);
+    setCookieBannerOpen(false);
+    try {
+      localStorage.setItem('nz_cookie_consent_v1', JSON.stringify(next));
+      (window as any).__nzAnalyticsEnabled = analytics;
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const showToast = (message: string, type: 'info' | 'success' | 'error' = 'info') => {
     setToast({ message, type });
     window.setTimeout(() => {
@@ -230,11 +308,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 4000);
   };
 
-  // Sync HTML dir, lang, and dark class
+  // Sync HTML dir, lang, SEO meta tags, and dark class
   useEffect(() => {
     document.documentElement.lang = language;
     document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
     localStorage.setItem('nz_lang', language);
+
+    const localizedTitle =
+      language === 'ur'
+        ? 'نک زورا — لگژری پاکستانی فیبرکس اور معیاری گھڑیاں'
+        : 'NikZorah — Luxury Pakistani Fabrics & Timeless Watches';
+    const localizedDesc =
+      language === 'ur'
+        ? 'نک زورا کے ساتھ خالص پاکستانی ان سٹچڈ فیبرکس اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔'
+        : 'Shop official NikZorah Pakistani fabrics, unstitched suits, and curated wristwatches in PKR with Cash on Delivery nationwide across Pakistan.';
+
+    document.title = localizedTitle;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) metaDesc.setAttribute('content', localizedDesc);
+    const ogTitle = document.querySelector('meta[property="og:title"]');
+    if (ogTitle) ogTitle.setAttribute('content', localizedTitle);
+    const ogDesc = document.querySelector('meta[property="og:description"]');
+    if (ogDesc) ogDesc.setAttribute('content', localizedDesc);
   }, [language]);
 
   useEffect(() => {
@@ -246,7 +341,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('nz_theme', theme);
   }, [theme]);
 
-  const setLanguage = (lang: Language) => setLanguageState(lang);
+  const setLanguage = (lang: Language) => {
+    setLanguageState(lang);
+    try {
+      localStorage.setItem('nz_lang', lang);
+    } catch {}
+    if (user && user.emailVerified) {
+      setDoc(
+        doc(db, 'users', user.uid, 'private', 'profile'),
+        {
+          userId: user.uid,
+          language: lang,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
+  };
   const setTheme = (mode: ThemeMode) => setThemeState(mode);
   const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
@@ -476,6 +587,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       () => {}
     );
 
+    const unsubPolicies = onSnapshot(
+      collection(db, 'policies'),
+      (snap) => {
+        const nextDocs: Record<PolicySlug, PolicyDocumentDoc> = { ...DEFAULT_POLICIES };
+        let nextPub: PublicationInfoDoc = { ...DEFAULT_PUBLICATION_INFO };
+        snap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (d.id === 'publication' || data.policyId === 'publication') {
+            nextPub = {
+              ...DEFAULT_PUBLICATION_INFO,
+              ...data,
+              policyId: 'publication',
+            };
+          } else if (d.id in nextDocs) {
+            const slug = d.id as PolicySlug;
+            nextDocs[slug] = {
+              ...DEFAULT_POLICIES[slug],
+              ...data,
+              id: d.id,
+              policyId: slug,
+            };
+          }
+        });
+        setPolicyDocs(nextDocs);
+        setPublicationInfo(nextPub);
+      },
+      () => {}
+    );
+
     return () => {
       unsubSettings();
       unsubCatalog();
@@ -483,10 +623,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubBanners();
       unsubReviews();
       unsubKb();
+      unsubPolicies();
     };
   }, []);
 
-  // Load trade tier pricing ONLY if authorized wholesale/reseller/staff
+  // Load trade tier pricing in parallel batches ONLY if authorized wholesale/reseller/staff
   useEffect(() => {
     if (products.length === 0) return;
     if (!isApprovedWholesale && !isApprovedReseller && !isAnyStaff) {
@@ -497,24 +638,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let cancelled = false;
     (async () => {
       const nextMap: Record<string, { wholesale?: TierPricingDoc; reseller?: TierPricingDoc }> = {};
-      for (const p of products) {
-        const entry: { wholesale?: TierPricingDoc; reseller?: TierPricingDoc } = {};
-        if (isApprovedWholesale || isAnyStaff) {
-          try {
-            const ws = await getDoc(doc(db, 'products', p.id, 'tierPricing', 'wholesale'));
-            if (ws.exists()) entry.wholesale = ws.data() as TierPricingDoc;
-          } catch {}
-        }
-        if (isApprovedReseller || isAnyStaff) {
-          try {
-            const rs = await getDoc(doc(db, 'products', p.id, 'tierPricing', 'reseller'));
-            if (rs.exists()) entry.reseller = rs.data() as TierPricingDoc;
-          } catch {}
-        }
-        if (entry.wholesale || entry.reseller) {
-          nextMap[p.id] = entry;
-        }
+      const needWholesale = isApprovedWholesale || isAnyStaff;
+      const needReseller = isApprovedReseller || isAnyStaff;
+      const chunkSize = 10;
+
+      for (let i = 0; i < products.length; i += chunkSize) {
+        if (cancelled) return;
+        const batch = products.slice(i, i + chunkSize);
+        await Promise.all(
+          batch.map(async (p) => {
+            const entry: { wholesale?: TierPricingDoc; reseller?: TierPricingDoc } = {};
+            const [wsRes, rsRes] = await Promise.all([
+              needWholesale
+                ? getDoc(doc(db, 'products', p.id, 'tierPricing', 'wholesale')).catch(() => null)
+                : Promise.resolve(null),
+              needReseller
+                ? getDoc(doc(db, 'products', p.id, 'tierPricing', 'reseller')).catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            if (wsRes && wsRes.exists()) entry.wholesale = wsRes.data() as TierPricingDoc;
+            if (rsRes && rsRes.exists()) entry.reseller = rsRes.data() as TierPricingDoc;
+            if (entry.wholesale || entry.reseller) {
+              nextMap[p.id] = entry;
+            }
+          })
+        );
       }
+
       if (!cancelled) setTierPricing(nextMap);
     })();
     return () => {
@@ -789,6 +939,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toast,
         showToast,
         getEffectivePrice,
+        policyDocs,
+        publicationInfo,
+        cookieConsent,
+        cookieBannerOpen,
+        setCookieBannerOpen,
+        updateCookieConsent,
       }}
     >
       {children}

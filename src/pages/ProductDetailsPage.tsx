@@ -23,6 +23,14 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  getLocalizedCategoryName,
+  getLocalizedProductFullDesc,
+  getLocalizedProductMarketingDesc,
+  getLocalizedProductSeo,
+  getLocalizedProductShortDesc,
+  getLocalizedProductTitle,
+} from '../lib/i18nHelpers';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
 
@@ -63,6 +71,7 @@ export const ProductDetailsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     products,
+    activeCategories,
     reviews,
     user,
     userAccount,
@@ -78,6 +87,7 @@ export const ProductDetailsPage: React.FC = () => {
     t,
   } = useApp();
 
+  const isUr = language === 'ur';
   const product = products.find((p) => p.id === id);
 
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -120,6 +130,28 @@ export const ProductDetailsPage: React.FC = () => {
       .catch(() => setCanReviewOrderId(null));
   }, [user, product?.id]);
 
+  useEffect(() => {
+    if (!product) return;
+    const seo = getLocalizedProductSeo(product, language);
+    const prevTitle = document.title;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    const ogTitle = document.querySelector('meta[property="og:title"]');
+    const ogDesc = document.querySelector('meta[property="og:description"]');
+    const prevDesc = metaDesc?.getAttribute('content') || '';
+
+    document.title = `${seo.title} | NikZorah`;
+    if (metaDesc && seo.description) metaDesc.setAttribute('content', seo.description);
+    if (ogTitle) ogTitle.setAttribute('content', `${seo.title} | NikZorah`);
+    if (ogDesc && seo.description) ogDesc.setAttribute('content', seo.description);
+
+    return () => {
+      document.title = prevTitle;
+      if (metaDesc && prevDesc) metaDesc.setAttribute('content', prevDesc);
+      if (ogTitle) ogTitle.setAttribute('content', prevTitle);
+      if (ogDesc && prevDesc) ogDesc.setAttribute('content', prevDesc);
+    };
+  }, [product, language]);
+
   const productReviews = useMemo(
     () => (product ? reviews.filter((r) => r.productId === product.id) : []),
     [reviews, product]
@@ -133,22 +165,28 @@ export const ProductDetailsPage: React.FC = () => {
   if (!product) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-16 text-center space-y-4">
-        <h1 className="font-display text-3xl font-semibold">Product Not Found</h1>
-        <p className="text-sm text-[#64748B]">This item may be unpublished or removed.</p>
+        <h1 className="font-display text-3xl font-semibold">
+          {isUr ? 'پروڈکٹ دستیاب نہیں ہے' : 'Product Not Found'}
+        </h1>
+        <p className="text-sm text-[#64748B]">
+          {isUr
+            ? 'ممکن ہے یہ آئٹم ابھی شائع نہ کیا گیا ہو یا ہٹا دیا گیا ہو۔'
+            : 'This item may be unpublished or removed.'}
+        </p>
         <Link to="/shop" className="inline-block px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white">
-          Browse Catalog
+          {isUr ? 'کیٹلاگ دیکھیں' : 'Browse Catalog'}
         </Link>
       </div>
     );
   }
 
   const pricing = getEffectivePrice(product);
-  const title = language === 'ur' && product.nameUr ? product.nameUr : product.nameEn;
-  const shortDesc =
-    language === 'ur' && product.shortDescriptionUr
-      ? product.shortDescriptionUr
-      : product.shortDescriptionEn;
-  const description = language === 'ur' && product.descriptionUr ? product.descriptionUr : product.descriptionEn;
+  const title = getLocalizedProductTitle(product, language);
+  const shortDesc = getLocalizedProductShortDesc(product, language);
+  const description = getLocalizedProductFullDesc(product, language);
+  const marketingDesc = getLocalizedProductMarketingDesc(product, language);
+  const categoryObj = activeCategories.find((c) => c.slug === product.categorySlug);
+  const categoryLabel = getLocalizedCategoryName(categoryObj, language, product.categorySlug);
   const images = product.images && product.images.length > 0 ? product.images : [];
   const videos =
     product.productVideos && product.productVideos.length > 0
@@ -192,7 +230,7 @@ export const ProductDetailsPage: React.FC = () => {
         notified: false,
         createdAt: serverTimestamp(),
       });
-      showToast('Back-in-stock alert activated.', 'success');
+      showToast(isUr ? 'اسٹاک دستیابی کا الرٹ فعال ہو گیا۔' : 'Back-in-stock alert activated.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'backInStockAlerts');
     } finally {
@@ -205,7 +243,12 @@ export const ProductDetailsPage: React.FC = () => {
     if (!user || !canReviewOrderId) return;
     const cleanComment = reviewComment.trim();
     if (cleanComment.length < 3 || cleanComment.length > 1500) {
-      showToast('Please write between 3 and 1,500 characters for your review.', 'error');
+      showToast(
+        isUr
+          ? 'برائے مہربانی تبصرے کے لیے کم از کم 3 اور زیادہ سے زیادہ 1,500 حروف لکھیں۔'
+          : 'Please write between 3 and 1,500 characters for your review.',
+        'error'
+      );
       return;
     }
     setSubmittingReview(true);
@@ -222,7 +265,10 @@ export const ProductDetailsPage: React.FC = () => {
       });
       setReviewComment('');
       setReviewRating(5);
-      showToast('Thank you! Your review has been submitted for verification.', 'success');
+      showToast(
+        isUr ? 'شکریہ! آپ کا تبصرہ تصدیق کے لیے موصول ہو گیا ہے۔' : 'Thank you! Your review has been submitted for verification.',
+        'success'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'reviews');
     } finally {
@@ -251,21 +297,23 @@ export const ProductDetailsPage: React.FC = () => {
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-14">
         {/* Breadcrumb */}
         <nav className="text-xs text-[#64748B] flex items-center gap-2">
-          <Link to="/shop" className="hover:text-[#1E242B] dark:hover:text-white">Shop</Link>
+          <Link to="/shop" className="hover:text-[#1E242B] dark:hover:text-white">
+            {isUr ? 'دکان' : 'Shop'}
+          </Link>
           <span>/</span>
           <Link
             to={product.categorySlug === 'fabrics' || product.categorySlug === 'watches' ? `/${product.categorySlug}` : `/categories/${product.categorySlug}`}
             className="capitalize hover:text-[#1E242B] dark:hover:text-white"
           >
-            {product.categorySlug}
+            {categoryLabel}
           </Link>
           <span>/</span>
           <span className="text-[#1E242B] dark:text-white font-medium truncate">{title}</span>
         </nav>
 
-        {/* Main PDP Grid matching Screenshot 3 */}
+        {/* Main PDP Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {/* Left: 2x2 Gallery Grid (Screenshot 3) */}
+          {/* Left: Gallery Grid + Extra Thumbnails */}
           <div className="lg:col-span-7 space-y-4">
             {show360 && frames360.length > 1 ? (
               <div className="rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-4 space-y-3">
@@ -276,6 +324,7 @@ export const ProductDetailsPage: React.FC = () => {
                   <Rotate3d className="w-4 h-4 text-[#C25943]" />
                   <input
                     type="range"
+                    dir="ltr"
                     min={0}
                     max={frames360.length - 1}
                     value={frame360Index}
@@ -283,26 +332,52 @@ export const ProductDetailsPage: React.FC = () => {
                     className="flex-1 accent-[#C25943]"
                   />
                   <button type="button" onClick={() => setShow360(false)} className="text-xs underline">
-                    Gallery
+                    {isUr ? 'گیلری' : 'Gallery'}
                   </button>
                 </div>
               </div>
             ) : images.length >= 2 ? (
-              <div className="grid grid-cols-2 gap-3.5">
-                {images.slice(0, 4).map((img, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => setLightboxImage(img)}
-                    className="group relative aspect-[3/4] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
-                  >
-                    <SafeImage
-                      src={img}
-                      alt={`${title} view ${i + 1}`}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    />
-                  </button>
-                ))}
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3.5">
+                  {images.slice(0, 4).map((img, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setLightboxImage(img)}
+                      className="group relative aspect-[3/4] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
+                    >
+                      <SafeImage
+                        src={img}
+                        alt={`${title} ${i + 1}`}
+                        eager={i === 0}
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                    </button>
+                  ))}
+                </div>
+                {images.length > 4 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {images.slice(4).map((img, extraIdx) => {
+                      const thumbMeta = product.mediaMetadata?.find(
+                        (m) => m.kind === 'image' && m.originalUrl === img
+                      );
+                      return (
+                        <button
+                          key={extraIdx}
+                          type="button"
+                          onClick={() => setLightboxImage(img)}
+                          className="w-16 h-20 shrink-0 rounded-lg overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28]"
+                        >
+                          <SafeImage
+                            src={thumbMeta?.thumbUrl || img}
+                            alt={`${title} ${extraIdx + 5}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : (
               <button
@@ -310,7 +385,7 @@ export const ProductDetailsPage: React.FC = () => {
                 onClick={() => images[0] && setLightboxImage(images[0])}
                 className="w-full aspect-[4/5] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
               >
-                <SafeImage src={images[0]} alt={title} className="w-full h-full object-cover" />
+                <SafeImage src={images[0]} alt={title} eager className="w-full h-full object-cover" />
               </button>
             )}
 
@@ -324,7 +399,15 @@ export const ProductDetailsPage: React.FC = () => {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
                     >
                       <Rotate3d className="w-4 h-4" />
-                      <span>{show360 ? 'View Photo Grid' : '360° Interactive View'}</span>
+                      <span>
+                        {show360
+                          ? isUr
+                            ? 'تصویری گیلری دیکھیں'
+                            : 'View Photo Grid'
+                          : isUr
+                          ? '360° انٹرایکٹو ویو'
+                          : '360° Interactive View'}
+                      </span>
                     </button>
                   )}
                   {product.videoUrl && (
@@ -335,7 +418,7 @@ export const ProductDetailsPage: React.FC = () => {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
                     >
                       <Play className="w-4 h-4" />
-                      <span>Open Product Video</span>
+                      <span>{isUr ? 'پروڈکٹ ویڈیو دیکھیں' : 'Open Product Video'}</span>
                     </a>
                   )}
                 </div>
@@ -346,6 +429,7 @@ export const ProductDetailsPage: React.FC = () => {
                         key={vIdx}
                         src={vidUrl}
                         controls
+                        preload="metadata"
                         className="w-full rounded-xl border border-[#E5E7EB] dark:border-[#26313E] max-h-72 bg-black"
                       />
                     ))}
@@ -355,7 +439,7 @@ export const ProductDetailsPage: React.FC = () => {
             )}
           </div>
 
-          {/* Right: Clean Purchase Module (Screenshot 3) */}
+          {/* Right: Clean Purchase Module */}
           <div className="lg:col-span-5 lg:sticky lg:top-24 space-y-5">
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -372,13 +456,15 @@ export const ProductDetailsPage: React.FC = () => {
                       />
                     ))}
                   </div>
-                  <span className="text-xs text-[#64748B] font-mono-tabular">
+                  <span dir="ltr" className="text-xs text-[#64748B] font-mono-tabular">
                     {productReviews.length > 0
                       ? `${avgRating.toFixed(1)} (${productReviews.length})`
+                      : isUr
+                      ? '(0 تبصرے)'
                       : '(0 reviews)'}
                   </span>
                 </div>
-                <span className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
+                <span dir="ltr" className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
               </div>
 
               {(product.brand || product.collectionName) && (
@@ -398,11 +484,11 @@ export const ProductDetailsPage: React.FC = () => {
               )}
 
               <div className="flex items-baseline gap-3">
-                <span className="font-mono-tabular text-xl font-medium text-[#1E242B] dark:text-white">
+                <span dir="ltr" className="font-mono-tabular text-xl font-medium text-[#1E242B] dark:text-white">
                   {t('pkr')} {pricing.price.toLocaleString()}
                 </span>
                 {pricing.originalPrice && pricing.originalPrice > pricing.price && (
-                  <span className="font-mono-tabular text-sm line-through text-[#94A3B8]">
+                  <span dir="ltr" className="font-mono-tabular text-sm line-through text-[#94A3B8]">
                     {t('pkr')} {pricing.originalPrice.toLocaleString()}
                   </span>
                 )}
@@ -411,11 +497,17 @@ export const ProductDetailsPage: React.FC = () => {
 
             <div className="border-t border-[#E5E7EB] dark:border-[#26313E]" />
 
-            {/* Size / Variant Selector (Screenshot 3) */}
+            {/* Size / Variant Selector */}
             {product.variants && product.variants.length > 0 && (
               <div className="space-y-2">
                 <p className="font-display text-sm font-semibold text-[#1E242B] dark:text-white">
-                  {isWatch ? 'Size / Edition' : 'Size'}
+                  {isWatch
+                    ? isUr
+                      ? 'سائز / ایڈیشن'
+                      : 'Size / Edition'
+                    : isUr
+                    ? 'سائز'
+                    : 'Size'}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {product.variants.map((v) => {
@@ -439,11 +531,13 @@ export const ProductDetailsPage: React.FC = () => {
               </div>
             )}
 
-            {/* Color Swatches (Screenshot 3) */}
+            {/* Color Swatches */}
             {product.colors && product.colors.length > 0 && (
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2.5 text-sm">
-                  <span className="font-display font-semibold text-[#1E242B] dark:text-white">Color</span>
+                  <span className="font-display font-semibold text-[#1E242B] dark:text-white">
+                    {t('color')}
+                  </span>
                   <span className="text-[#475569] dark:text-[#94A3B8] text-xs">{selectedColor || product.colors[0]}</span>
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -472,18 +566,26 @@ export const ProductDetailsPage: React.FC = () => {
               </div>
             )}
 
-            {/* Stock Indicator Bar (Screenshot 3) */}
+            {/* Stock Indicator Bar */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2">
-                  <span className="font-display font-semibold text-sm text-[#1E242B] dark:text-white">Stock</span>
+                  <span className="font-display font-semibold text-sm text-[#1E242B] dark:text-white">
+                    {isUr ? 'اسٹاک' : 'Stock'}
+                  </span>
                   <span className="text-[#475569] dark:text-[#94A3B8]">
                     {product.isPreOrder
-                      ? `Pre-Order (${product.expectedAvailability || 'Upcoming'})`
+                      ? isUr
+                        ? `پری آرڈر (${product.expectedAvailability || 'جلد دستیاب'})`
+                        : `Pre-Order (${product.expectedAvailability || 'Upcoming'})`
                       : isOutOfStock
-                      ? 'Out of Stock'
+                      ? t('outOfStock')
                       : isLowStock
-                      ? `Limited quantities left (${product.stockQuantity})`
+                      ? isUr
+                        ? `محدود تعداد باقی (${product.stockQuantity})`
+                        : `Limited quantities left (${product.stockQuantity})`
+                      : isUr
+                      ? `اسٹاک میں دستیاب (${product.stockQuantity} عدد)`
                       : `In Stock (${product.stockQuantity} available)`}
                   </span>
                 </div>
@@ -517,7 +619,7 @@ export const ProductDetailsPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Dual Full-Width Pill CTAs (Screenshot 3) */}
+            {/* Dual Full-Width Pill CTAs */}
             <div className="space-y-3 pt-1">
               <button
                 type="button"
@@ -525,7 +627,7 @@ export const ProductDetailsPage: React.FC = () => {
                 onClick={() => handleAddAndMaybeBuy(false)}
                 className="w-full py-3.5 text-xs font-semibold uppercase tracking-widest rounded-full border border-[#1E242B] dark:border-white text-[#1E242B] dark:text-white hover:bg-[#1E242B] hover:text-white dark:hover:bg-white dark:hover:text-[#0F1419] disabled:opacity-45 transition-colors"
               >
-                {isOutOfStock ? t('outOfStock') : 'ADD TO CART'}
+                {isOutOfStock ? t('outOfStock') : t('addToCart')}
               </button>
 
               <button
@@ -534,7 +636,7 @@ export const ProductDetailsPage: React.FC = () => {
                 onClick={() => handleAddAndMaybeBuy(true)}
                 className="w-full py-3.5 text-xs font-semibold uppercase tracking-widest rounded-full bg-[#C25943] text-white hover:bg-[#AA4A36] disabled:opacity-45 transition-colors"
               >
-                BUY IT NOW
+                {t('buyNow')}
               </button>
             </div>
 
@@ -546,7 +648,15 @@ export const ProductDetailsPage: React.FC = () => {
                 className="w-full py-2.5 text-xs font-semibold rounded-full border border-[#F06A28] text-[#F06A28] inline-flex items-center justify-center gap-2"
               >
                 <Bell className="w-4 h-4" />
-                <span>{alertSaving ? 'Activating Alert...' : 'Notify Me When Back in Stock'}</span>
+                <span>
+                  {alertSaving
+                    ? isUr
+                      ? 'الرٹ فعال ہو رہا ہے...'
+                      : 'Activating Alert...'
+                    : isUr
+                    ? 'دوبارہ دستیابی پر مطلع کریں'
+                    : 'Notify Me When Back in Stock'}
+                </span>
               </button>
             )}
 
@@ -557,34 +667,42 @@ export const ProductDetailsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 hover:text-[#1E242B] dark:hover:text-white"
               >
                 <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current text-[#F06A28]' : ''}`} />
-                <span>{isWishlisted ? 'Saved in Wishlist' : 'Add to Wishlist'}</span>
+                <span>
+                  {isWishlisted
+                    ? isUr
+                      ? 'پسندیدہ میں محفوظ'
+                      : 'Saved in Wishlist'
+                    : isUr
+                    ? 'پسندیدہ میں شامل کریں'
+                    : 'Add to Wishlist'}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
                   navigator.clipboard?.writeText(window.location.href);
-                  showToast('Product link copied!', 'success');
+                  showToast(isUr ? 'پروڈکٹ لنک کاپی ہو گیا!' : 'Product link copied!', 'success');
                 }}
                 className="inline-flex items-center gap-1.5 hover:text-[#1E242B] dark:hover:text-white"
               >
                 <Share2 className="w-4 h-4" />
-                <span>Share</span>
+                <span>{isUr ? 'شیئر کریں' : 'Share'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() =>
                   openAiWithPrompt(
-                    language === 'ur'
-                      ? `برائے مہربانی ${product.nameEn} (${product.code}) کے کپڑے، کڑھائی، قیمت اور تفصیلات بتائیں۔`
+                    isUr
+                      ? `برائے مہربانی ${title} (${product.code}) کے کپڑے، کڑھائی، قیمت اور تفصیلات بتائیں۔`
                       : `Please tell me full details about ${product.nameEn} (${product.code}) including fabric, design, and delivery.`
                   )
                 }
                 className="inline-flex items-center gap-1.5 text-[#1E242B] dark:text-white font-medium hover:text-[#F06A28] transition-colors"
               >
                 <Sparkles className="w-4 h-4 text-[#F06A28]" />
-                <span>{language === 'ur' ? 'اے آئی سے تفصیل پوچھیں' : 'Ask AI About Details'}</span>
+                <span>{isUr ? 'اے آئی سے تفصیل پوچھیں' : 'Ask AI About Details'}</span>
               </button>
 
               <a
@@ -594,13 +712,26 @@ export const ProductDetailsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 text-[#F06A28] font-medium hover:underline"
               >
                 <MessageCircle className="w-4 h-4" />
-                <span>WhatsApp 03065257564</span>
+                <span>{t('whatsappSupport')}</span>
               </a>
             </div>
 
+            {marketingDesc && (
+              <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#26313E] space-y-1.5">
+                <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'نمایاں خوبیاں' : 'Key Highlights'}
+                </p>
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed whitespace-pre-line">
+                  {marketingDesc}
+                </p>
+              </div>
+            )}
+
             {description && (
               <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] space-y-1.5">
-                <p className="text-xs font-semibold text-[#1E242B] dark:text-white">Description</p>
+                <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'مکمل تفصیل' : 'Description'}
+                </p>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-line">
                   {description}
                 </p>
@@ -611,37 +742,37 @@ export const ProductDetailsPage: React.FC = () => {
             <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
               {isWatch ? (
                 <>
-                  {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">Brand:</span> <strong>{product.watchBrand || product.brand}</strong></div>}
-                  {product.watchGender && <div><span className="text-[#64748B]">Gender:</span> <strong>{product.watchGender}</strong></div>}
-                  {product.movementType && <div><span className="text-[#64748B]">Movement:</span> <strong>{product.movementType}</strong></div>}
-                  {product.strapMaterial && <div><span className="text-[#64748B]">Strap:</span> <strong>{product.strapMaterial}</strong></div>}
-                  {product.dialColor && <div><span className="text-[#64748B]">Dial:</span> <strong>{product.dialColor}</strong></div>}
-                  {product.waterResistance && <div><span className="text-[#64748B]">Water Resistance:</span> <strong>{product.waterResistance}</strong></div>}
-                  {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">Warranty:</span> <strong>{product.warranty}</strong></div>}
+                  {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.watchBrand || product.brand}</strong></div>}
+                  {product.watchGender && <div><span className="text-[#64748B]">{isUr ? 'صنف:' : 'Gender:'}</span> <strong>{product.watchGender}</strong></div>}
+                  {product.movementType && <div><span className="text-[#64748B]">{isUr ? 'موومنٹ:' : 'Movement:'}</span> <strong>{product.movementType}</strong></div>}
+                  {product.strapMaterial && <div><span className="text-[#64748B]">{isUr ? 'اسٹریپ:' : 'Strap:'}</span> <strong>{product.strapMaterial}</strong></div>}
+                  {product.dialColor && <div><span className="text-[#64748B]">{isUr ? 'ڈائل رنگ:' : 'Dial:'}</span> <strong>{product.dialColor}</strong></div>}
+                  {product.waterResistance && <div><span className="text-[#64748B]">{isUr ? 'واٹر ریزسٹنس:' : 'Water Resistance:'}</span> <strong>{product.waterResistance}</strong></div>}
+                  {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'وارنٹی:' : 'Warranty:'}</span> <strong>{product.warranty}</strong></div>}
                 </>
               ) : (
                 <>
-                  {product.brand && <div><span className="text-[#64748B]">Brand:</span> <strong>{product.brand}</strong></div>}
-                  {product.collectionName && <div><span className="text-[#64748B]">Collection:</span> <strong>{product.collectionName}</strong></div>}
-                  {product.fabric && <div><span className="text-[#64748B]">Fabric:</span> <strong>{product.fabric}</strong></div>}
-                  {product.pieceType && <div><span className="text-[#64748B]">Type:</span> <strong>{product.pieceType}</strong></div>}
-                  {product.season && <div><span className="text-[#64748B]">Season:</span> <strong>{product.season}</strong></div>}
-                  {product.shirtFabric && <div><span className="text-[#64748B]">Shirt Fabric:</span> <strong>{product.shirtFabric}</strong></div>}
-                  {product.dupattaFabric && <div><span className="text-[#64748B]">Dupatta Fabric:</span> <strong>{product.dupattaFabric}</strong></div>}
-                  {product.trouserFabric && <div><span className="text-[#64748B]">Trouser Fabric:</span> <strong>{product.trouserFabric}</strong></div>}
-                  {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">Fabric Quality:</span> <strong>{product.fabricQuality}</strong></div>}
-                  {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">Measurements:</span> {product.fabricMeasurements}</div>}
-                  {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">Neck Design:</span> {product.neckDesign}</div>}
-                  {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">Embroidery:</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
-                  {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">Sleeves:</span> {product.sleevesDetails}</div>}
-                  {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">Front Design:</span> {product.frontDesign}</div>}
-                  {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">Back Design:</span> {product.backDesign}</div>}
-                  {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">Dupatta Design:</span> {product.dupattaDesign}</div>}
-                  {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">Trouser Design:</span> {product.trouserDesign}</div>}
-                  {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">Shirt:</span> {product.shirtDetails}</div>}
-                  {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">Trouser:</span> {product.trouserDetails}</div>}
-                  {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">Dupatta:</span> {product.dupattaDetails}</div>}
-                  {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">Fabric Details:</span> {product.fabricDetails}</div>}
+                  {product.brand && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.brand}</strong></div>}
+                  {product.collectionName && <div><span className="text-[#64748B]">{isUr ? 'کلیکشن:' : 'Collection:'}</span> <strong>{product.collectionName}</strong></div>}
+                  {product.fabric && <div><span className="text-[#64748B]">{isUr ? 'فیبرک:' : 'Fabric:'}</span> <strong>{product.fabric}</strong></div>}
+                  {product.pieceType && <div><span className="text-[#64748B]">{isUr ? 'قسم:' : 'Type:'}</span> <strong>{product.pieceType}</strong></div>}
+                  {product.season && <div><span className="text-[#64748B]">{isUr ? 'موسم:' : 'Season:'}</span> <strong>{product.season}</strong></div>}
+                  {product.shirtFabric && <div><span className="text-[#64748B]">{isUr ? 'قمیض کا کپڑا:' : 'Shirt Fabric:'}</span> <strong>{product.shirtFabric}</strong></div>}
+                  {product.dupattaFabric && <div><span className="text-[#64748B]">{isUr ? 'دوپٹہ کا کپڑا:' : 'Dupatta Fabric:'}</span> <strong>{product.dupattaFabric}</strong></div>}
+                  {product.trouserFabric && <div><span className="text-[#64748B]">{isUr ? 'شلوار / ٹراؤزر:' : 'Trouser Fabric:'}</span> <strong>{product.trouserFabric}</strong></div>}
+                  {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کپڑے کا معیار:' : 'Fabric Quality:'}</span> <strong>{product.fabricQuality}</strong></div>}
+                  {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'پیمائش / کٹنگ:' : 'Measurements:'}</span> <span dir="ltr" className="inline-block">{product.fabricMeasurements}</span></div>}
+                  {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'گلے کا ڈیزائن:' : 'Neck Design:'}</span> {product.neckDesign}</div>}
+                  {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کڑھائی:' : 'Embroidery:'}</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
+                  {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'آستین:' : 'Sleeves:'}</span> {product.sleevesDetails}</div>}
+                  {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فرنٹ ڈیزائن:' : 'Front Design:'}</span> {product.frontDesign}</div>}
+                  {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'بیک ڈیزائن:' : 'Back Design:'}</span> {product.backDesign}</div>}
+                  {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ ڈیزائن:' : 'Dupatta Design:'}</span> {product.dupattaDesign}</div>}
+                  {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر ڈیزائن:' : 'Trouser Design:'}</span> {product.trouserDesign}</div>}
+                  {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'قمیض کی تفصیل:' : 'Shirt:'}</span> {product.shirtDetails}</div>}
+                  {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر کی تفصیل:' : 'Trouser:'}</span> {product.trouserDetails}</div>}
+                  {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ کی تفصیل:' : 'Dupatta:'}</span> {product.dupattaDetails}</div>}
+                  {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فیبرک تفصیلات:' : 'Fabric Details:'}</span> {product.fabricDetails}</div>}
                   {product.tags && product.tags.length > 0 && (
                     <div className="col-span-2 text-[11px] text-[#64748B]">
                       {product.tags.join(' · ')}
@@ -659,17 +790,21 @@ export const ProductDetailsPage: React.FC = () => {
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
                 <h2 className="font-display text-2xl font-semibold">
-                  Customer Ratings &amp; Reviews
+                  {isUr ? 'صارفین کی درجہ بندی اور تبصرے' : 'Customer Ratings & Reviews'}
                 </h2>
                 <p className="text-xs text-[#64748B] mt-1">
                   {isWatch
-                    ? 'Verified feedback on dial finish, strap comfort, and timekeeping.'
+                    ? isUr
+                      ? 'ڈائل کی نفاست، اسٹریپ کے آرام اور وقت کی درستگی پر تصدیق شدہ رائے۔'
+                      : 'Verified feedback on dial finish, strap comfort, and timekeeping.'
+                    : isUr
+                    ? 'کپڑے کی کوالٹی، کڑھائی، پرنٹ کی صفائی اور ڈریپ پر تصدیق شدہ رائے۔'
                     : 'Verified feedback on fabric hand-feel, embroidery, print clarity, and drape.'}
                 </p>
               </div>
               {productReviews.length > 0 && (
                 <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]">
-                  <span className="font-mono-tabular text-2xl font-semibold text-[#1E242B] dark:text-white">
+                  <span dir="ltr" className="font-mono-tabular text-2xl font-semibold text-[#1E242B] dark:text-white">
                     {avgRating.toFixed(1)}
                   </span>
                   <div>
@@ -686,7 +821,9 @@ export const ProductDetailsPage: React.FC = () => {
                       ))}
                     </div>
                     <p className="text-[11px] text-[#64748B] font-mono-tabular">
-                      {productReviews.length} verified {productReviews.length === 1 ? 'review' : 'reviews'}
+                      {isUr
+                        ? `${productReviews.length} تصدیق شدہ تبصرے`
+                        : `${productReviews.length} verified ${productReviews.length === 1 ? 'review' : 'reviews'}`}
                     </p>
                   </div>
                 </div>
@@ -700,7 +837,7 @@ export const ProductDetailsPage: React.FC = () => {
                   const pct = Math.round((count / productReviews.length) * 100);
                   return (
                     <div key={star} className="flex items-center gap-2.5 text-xs">
-                      <span className="w-8 font-mono-tabular text-[#475569] dark:text-[#94A3B8]">
+                      <span dir="ltr" className="w-8 font-mono-tabular text-[#475569] dark:text-[#94A3B8]">
                         {star}★
                       </span>
                       <div className="flex-1 h-2 rounded-full bg-[#E5E7EB] dark:bg-[#26313E] overflow-hidden">
@@ -709,7 +846,7 @@ export const ProductDetailsPage: React.FC = () => {
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <span className="w-8 text-right font-mono-tabular text-[#64748B]">{count}</span>
+                      <span dir="ltr" className="w-8 text-right font-mono-tabular text-[#64748B]">{count}</span>
                     </div>
                   );
                 })}
@@ -718,7 +855,9 @@ export const ProductDetailsPage: React.FC = () => {
 
             {productReviews.length === 0 ? (
               <div className="p-6 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B]">
-                No verified reviews yet for this {isWatch ? 'watch' : 'fabric'}. Be the first verified buyer to share feedback!
+                {isUr
+                  ? `اس ${isWatch ? 'گھڑی' : 'فیبرک'} کے لیے ابھی تک کوئی تصدیق شدہ تبصرہ موجود نہیں۔ پہلی رائے دینے والے خریدار بنیں!`
+                  : `No verified reviews yet for this ${isWatch ? 'watch' : 'fabric'}. Be the first verified buyer to share feedback!`}
               </div>
             ) : (
               <div className="space-y-3">
@@ -751,10 +890,16 @@ export const ProductDetailsPage: React.FC = () => {
 
           <div className="lg:col-span-5 p-6 rounded-2xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4 h-fit">
             <div>
-              <h3 className="font-display text-xl font-semibold">Rate &amp; Review This Item</h3>
+              <h3 className="font-display text-xl font-semibold">
+                {isUr ? 'اس آئٹم کی درجہ بندی اور تبصرہ کریں' : 'Rate & Review This Item'}
+              </h3>
               <p className="text-xs text-[#64748B] mt-1">
                 {isWatch
-                  ? 'Share your thoughts on build quality, dial finish, and strap comfort.'
+                  ? isUr
+                    ? 'بلڈ کوالٹی، ڈائل فنش اور اسٹریپ کے آرام کے بارے میں اپنی رائے شیئر کریں۔'
+                    : 'Share your thoughts on build quality, dial finish, and strap comfort.'
+                  : isUr
+                  ? 'کپڑے کے معیار، رنگ کی درستگی اور سلائی کی موزونیت کے بارے میں اپنی رائے شیئر کریں۔'
                   : 'Share your thoughts on fabric feel, color accuracy, and stitching suitability.'}
               </p>
             </div>
@@ -762,18 +907,38 @@ export const ProductDetailsPage: React.FC = () => {
             {!user ? (
               <div className="space-y-3 text-xs text-[#64748B]">
                 <p>
-                  Please <Link to={`/login?redirect=/product/${product.id}`} className="text-[#F06A28] font-medium underline">sign in</Link> with a verified purchase to rate and review this item.
+                  {isUr ? (
+                    <>
+                      تبصرہ کرنے کے لیے برائے مہربانی تصدیق شدہ خریداری والے اکاؤنٹ سے{' '}
+                      <Link to={`/login?redirect=/product/${product.id}`} className="text-[#F06A28] font-medium underline">
+                        سائن ان کریں
+                      </Link>
+                      ۔
+                    </>
+                  ) : (
+                    <>
+                      Please{' '}
+                      <Link to={`/login?redirect=/product/${product.id}`} className="text-[#F06A28] font-medium underline">
+                        sign in
+                      </Link>{' '}
+                      with a verified purchase to rate and review this item.
+                    </>
+                  )}
                 </p>
               </div>
             ) : !canReviewOrderId ? (
               <p className="text-xs text-[#64748B] leading-relaxed">
-                Verified buyers who have ordered this NikZorah {isWatch ? 'watch' : 'fabric'} can submit a star rating and review right here.
+                {isUr
+                  ? `جن صارفین نے یہ نک زورا ${isWatch ? 'گھڑی' : 'فیبرک'} آرڈر کی ہے وہ یہاں اپنا تبصرہ اور اسٹار ریٹنگ درج کر سکتے ہیں۔`
+                  : `Verified buyers who have ordered this NikZorah ${isWatch ? 'watch' : 'fabric'} can submit a star rating and review right here.`}
               </p>
             ) : (
               <form onSubmit={handleReviewSubmit} className="space-y-3.5">
                 <div className="space-y-1.5">
                   <span className="block text-xs font-medium text-[#1E242B] dark:text-white">
-                    Your Rating ({hoverRating || reviewRating}/5)
+                    {isUr
+                      ? `آپ کی درجہ بندی (${hoverRating || reviewRating}/5)`
+                      : `Your Rating (${hoverRating || reviewRating}/5)`}
                   </span>
                   <div className="flex items-center gap-1">
                     {[1, 2, 3, 4, 5].map((starValue) => {
@@ -785,7 +950,7 @@ export const ProductDetailsPage: React.FC = () => {
                           onMouseEnter={() => setHoverRating(starValue)}
                           onMouseLeave={() => setHoverRating(0)}
                           onClick={() => setReviewRating(starValue)}
-                          aria-label={`Rate ${starValue} out of 5 stars`}
+                          aria-label={isUr ? `5 میں سے ${starValue} اسٹار دیں` : `Rate ${starValue} out of 5 stars`}
                           className="p-1 rounded-md transition-transform hover:scale-110"
                         >
                           <Star
@@ -810,7 +975,11 @@ export const ProductDetailsPage: React.FC = () => {
                   onChange={(e) => setReviewComment(e.target.value)}
                   placeholder={
                     isWatch
-                      ? 'How do you find the dial, strap, and overall finish?'
+                      ? isUr
+                        ? 'ڈائل، اسٹریپ اور مجموعی کوالٹی کے بارے میں آپ کی رائے؟'
+                        : 'How do you find the dial, strap, and overall finish?'
+                      : isUr
+                      ? 'کپڑے کا معیار، رنگ اور نفاست کیسی لگی؟'
                       : 'How was the fabric quality, color, and feel?'
                   }
                   className="w-full px-3 py-2.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] focus:outline-none focus:border-[#F06A28]"
@@ -820,7 +989,13 @@ export const ProductDetailsPage: React.FC = () => {
                   disabled={submittingReview}
                   className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white transition-colors disabled:opacity-50"
                 >
-                  {submittingReview ? 'Submitting...' : 'Submit Review'}
+                  {submittingReview
+                    ? isUr
+                      ? 'جمع ہو رہا ہے...'
+                      : 'Submitting...'
+                    : isUr
+                    ? 'تبصرہ جمع کروائیں'
+                    : 'Submit Review'}
                 </button>
               </form>
             )}
@@ -829,7 +1004,9 @@ export const ProductDetailsPage: React.FC = () => {
 
         {similarProducts.length > 0 && (
           <section className="space-y-5 pt-6 border-t border-[#E5E7EB] dark:border-[#26313E]">
-            <h2 className="font-display text-2xl font-semibold">Similar Products</h2>
+            <h2 className="font-display text-2xl font-semibold">
+              {isUr ? 'ملتی جلتی مصنوعات' : 'Similar Products'}
+            </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {similarProducts.map((p) => (
                 <ProductCard key={p.id} product={p} />
@@ -840,7 +1017,9 @@ export const ProductDetailsPage: React.FC = () => {
 
         {recentProducts.length > 0 && (
           <section className="space-y-5 pt-6 border-t border-[#E5E7EB] dark:border-[#26313E]">
-            <h2 className="font-display text-2xl font-semibold">Recently Viewed</h2>
+            <h2 className="font-display text-2xl font-semibold">
+              {isUr ? 'حال ہی میں دیکھی گئی مصنوعات' : 'Recently Viewed'}
+            </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {recentProducts.map((p) => (
                 <ProductCard key={p.id} product={p} />

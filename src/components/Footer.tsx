@@ -8,7 +8,7 @@ const BUSINESS_WHATSAPP = '03065257564';
 const BUSINESS_EMAIL = 'nikzorahfabrics@gmail.com';
 
 export const Footer: React.FC = () => {
-  const { t, language, activeCategories } = useApp();
+  const { t, language, activeCategories, setCookieBannerOpen } = useApp();
   const waHref = 'https://wa.me/923065257564';
 
   return (
@@ -75,7 +75,9 @@ export const Footer: React.FC = () => {
 
         <div className="lg:col-span-4 grid grid-cols-2 gap-6">
           <div>
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">Customer Care</h3>
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">
+              {t('customerCare')}
+            </h3>
             <ul className="space-y-2.5 text-sm text-slate-300">
               <li><Link to="/account" className="hover:text-[#F06A28] transition-colors">{t('account')}</Link></li>
               <li><Link to="/wishlist" className="hover:text-[#F06A28] transition-colors">{t('wishlist')}</Link></li>
@@ -87,21 +89,34 @@ export const Footer: React.FC = () => {
             <h3 className="text-sm font-semibold uppercase tracking-wider text-white mb-4">{t('policies')}</h3>
             <ul className="space-y-2.5 text-sm text-slate-300">
               <li><Link to="/shipping-policy" className="hover:text-[#F06A28] transition-colors">{t('shippingPolicy')}</Link></li>
+              <li><Link to="/terms" className="hover:text-[#F06A28] transition-colors">{t('termsConditions')}</Link></li>
               <li><Link to="/return-policy" className="hover:text-[#F06A28] transition-colors">{t('returnPolicy')}</Link></li>
               <li><Link to="/privacy-policy" className="hover:text-[#F06A28] transition-colors">{t('privacyPolicy')}</Link></li>
-              <li><Link to="/terms" className="hover:text-[#F06A28] transition-colors">{t('termsConditions')}</Link></li>
+              <li><Link to="/cancellation-policy" className="hover:text-[#F06A28] transition-colors">{t('cancellationPolicy')}</Link></li>
               <li><Link to="/faq" className="hover:text-[#F06A28] transition-colors">{t('faq')}</Link></li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => setCookieBannerOpen(true)}
+                  className="hover:text-[#F06A28] transition-colors text-start"
+                >
+                  {t('cookieSettings')}
+                </button>
+              </li>
             </ul>
           </div>
         </div>
       </div>
 
       <div className="border-t border-white/10 py-5 px-4 sm:px-6 max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-        <span>© {new Date().getFullYear()} NikZorah Pakistan. {t('allRightsReserved')}</span>
+        <span>
+          © <span className="font-mono-tabular">{new Date().getFullYear()}</span> {t('nikzorahPakistan')}.{' '}
+          {t('allRightsReserved')}
+        </span>
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 font-mono-tabular">
-          <span>Cash on Delivery (COD) Nationwide</span>
+          <span>{t('codNationwide')}</span>
           <a href={waHref} target="_blank" rel="noopener noreferrer" className="text-[#F06A28] hover:underline">
-            WhatsApp: {BUSINESS_WHATSAPP}
+            {language === 'ur' ? `واٹس ایپ: ${BUSINESS_WHATSAPP}` : `WhatsApp: ${BUSINESS_WHATSAPP}`}
           </a>
           <a href={`mailto:${BUSINESS_EMAIL}`} className="text-[#F06A28] hover:underline">
             {BUSINESS_EMAIL}

@@ -1,9 +1,12 @@
 import type { User } from 'firebase/auth';
 import type {
   AiGeneratedDescriptions,
+  AiProductJobMediaInput,
+  AiProductJobStatus,
   AiVisualAnalysisResult,
   CategoryDoc,
   ProductImageRole,
+  ProductSeoMeta,
 } from '../types/nikzorah';
 import type { AiProductEditUpdates } from '../components/admin/AiProductEditorPanel';
 
@@ -15,6 +18,7 @@ export interface VisionImageAssignment {
 
 export interface VisionOnlyAnalysisResponse {
   configured: boolean;
+  cacheHit?: boolean;
   visualObservations?: AiVisualAnalysisResult;
   imageAssignments?: VisionImageAssignment[];
   suggestedTitleEn?: string;
@@ -26,10 +30,63 @@ export interface VisionOnlyAnalysisResponse {
 
 export interface FullProductAnalysisResponse {
   configured: boolean;
+  cacheHit?: boolean;
   visualObservations?: AiVisualAnalysisResult;
   extractedFields?: Record<string, any>;
   descriptions?: AiGeneratedDescriptions;
+  seo?: ProductSeoMeta;
   imageAssignments?: VisionImageAssignment[];
+  stageDurationsMs?: {
+    visionAndTextMs: number;
+    copyAndSeoMs: number;
+    totalMs: number;
+  };
+}
+
+export interface BackgroundJobStartResponse {
+  deduplicated: boolean;
+  jobId: string;
+  inputHash: string;
+  status: AiProductJobStatus;
+  stageIndex: number;
+  stageLabel: string;
+  cacheHit?: boolean;
+  durationMs?: number;
+  result?: FullProductAnalysisResponse;
+  partial?: {
+    visionResult?: AiVisualAnalysisResult;
+    parsedResult?: Record<string, any>;
+    generatedCopy?: {
+      descriptions?: AiGeneratedDescriptions;
+      seo?: ProductSeoMeta;
+      imageAssignments?: VisionImageAssignment[];
+    };
+  };
+}
+
+export interface BackgroundJobStatusResponse {
+  jobId: string;
+  inputHash: string;
+  status: AiProductJobStatus;
+  stageIndex: number;
+  stageLabel: string;
+  cacheHit?: boolean;
+  durationMs?: number;
+  errorMessage?: string;
+  partial?: BackgroundJobStartResponse['partial'];
+  result?: FullProductAnalysisResponse;
+}
+
+export interface AiCacheStatsResponse {
+  cacheHits: number;
+  cacheMisses: number;
+  hitRatePct: number;
+  visionCacheEntries: number;
+  fullProductCacheEntries: number;
+  apiErrors: number;
+  lastError: string;
+  lastErrorAt: string;
+  activeJobsInMemory: number;
 }
 
 export async function prepareImageForVision(file: File, maxDim = 960): Promise<string> {
@@ -52,7 +109,7 @@ export async function prepareImageForVision(file: File, maxDim = 960): Promise<s
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', 0.84));
       };
       img.src = String(reader.result);
     };
@@ -68,19 +125,20 @@ function serializeCategoryHints(categories: CategoryDoc[]) {
   }));
 }
 
-async function postAuthenticatedAi<T>(
+async function fetchAuthenticatedAi<T>(
   user: User,
+  method: 'GET' | 'POST',
   endpoint: string,
-  payload: Record<string, unknown>
+  payload?: Record<string, unknown>
 ): Promise<T> {
   const token = await user.getIdToken();
   const resp = await fetch(endpoint, {
-    method: 'POST',
+    method,
     headers: {
-      'Content-Type': 'application/json',
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(payload),
+    ...(method === 'POST' && payload ? { body: JSON.stringify(payload) } : {}),
   });
 
   const data = (await resp.json().catch(() => ({}))) as { error?: string };
@@ -90,18 +148,14 @@ async function postAuthenticatedAi<T>(
   return data as T;
 }
 
-/**
- * Vision-only image analysis service call.
- * Inspects uploaded photos for visible clothing type, embroidery, printed patterns,
- * design style, and surface appearance without making unconfirmed fabric/quality claims.
- */
 export async function analyzeUploadedProductImages(params: {
   user: User;
-  images: Array<{ index: number; dataUrl: string }>;
+  images: Array<{ index: number; dataUrl: string; hash?: string }>;
   availableCategories: CategoryDoc[];
 }): Promise<VisionOnlyAnalysisResponse> {
-  return postAuthenticatedAi<VisionOnlyAnalysisResponse>(
+  return fetchAuthenticatedAi<VisionOnlyAnalysisResponse>(
     params.user,
+    'POST',
     '/api/ai/admin/analyze-images',
     {
       images: params.images.slice(0, 8),
@@ -110,25 +164,114 @@ export async function analyzeUploadedProductImages(params: {
   );
 }
 
-/**
- * Full multimodal product analyzer combining uploaded product images and pasted supplier text.
- */
 export async function analyzeFullProductListing(params: {
   user: User;
   supplierDetails: string;
-  images: Array<{ index: number; dataUrl: string }>;
+  images: Array<{ index: number; dataUrl: string; hash?: string }>;
+  videos?: Array<{ index: number; dataUrl: string; name?: string; hash?: string }>;
+  videoKeyframes?: Array<{ index: number; dataUrl: string }>;
   availableCategories: CategoryDoc[];
   existingSkus: string[];
 }): Promise<FullProductAnalysisResponse> {
-  return postAuthenticatedAi<FullProductAnalysisResponse>(
+  return fetchAuthenticatedAi<FullProductAnalysisResponse>(
     params.user,
+    'POST',
     '/api/ai/admin/analyze-product',
     {
       supplierDetails: params.supplierDetails.trim(),
       images: params.images.slice(0, 8),
+      videos: (params.videos || []).slice(0, 2),
+      videoKeyframes: (params.videoKeyframes || []).slice(0, 6),
       availableCategories: serializeCategoryHints(params.availableCategories),
       existingSkus: params.existingSkus,
     }
+  );
+}
+
+export async function startAiProductBackgroundJob(params: {
+  user: User;
+  inputHash?: string;
+  forceRerun?: boolean;
+  supplierDetails: string;
+  images: Array<{ index: number; dataUrl: string; hash?: string }>;
+  videos?: Array<{ index: number; dataUrl: string; name?: string; hash?: string }>;
+  videoKeyframes?: Array<{ index: number; dataUrl: string }>;
+  availableCategories: CategoryDoc[];
+  existingSkus: string[];
+  mediaItemsSummary: AiProductJobMediaInput[];
+}): Promise<BackgroundJobStartResponse> {
+  return fetchAuthenticatedAi<BackgroundJobStartResponse>(
+    params.user,
+    'POST',
+    '/api/ai/admin/jobs',
+    {
+      inputHash: params.inputHash,
+      forceRerun: params.forceRerun,
+      supplierDetails: params.supplierDetails.trim(),
+      images: params.images.slice(0, 8),
+      videos: (params.videos || []).slice(0, 2),
+      videoKeyframes: (params.videoKeyframes || []).slice(0, 6),
+      availableCategories: serializeCategoryHints(params.availableCategories),
+      existingSkus: params.existingSkus,
+      mediaItemsSummary: params.mediaItemsSummary,
+    }
+  );
+}
+
+export async function getAiProductJobStatus(
+  user: User,
+  jobId: string
+): Promise<BackgroundJobStatusResponse> {
+  return fetchAuthenticatedAi<BackgroundJobStatusResponse>(
+    user,
+    'GET',
+    `/api/ai/admin/jobs/${encodeURIComponent(jobId)}`
+  );
+}
+
+export async function cancelAiProductJob(
+  user: User,
+  jobId: string
+): Promise<{ jobId: string; status: AiProductJobStatus; stageLabel: string }> {
+  return fetchAuthenticatedAi(user, 'POST', `/api/ai/admin/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+}
+
+export async function retryAiProductJob(
+  user: User,
+  jobId: string
+): Promise<BackgroundJobStartResponse> {
+  return fetchAuthenticatedAi(user, 'POST', `/api/ai/admin/jobs/${encodeURIComponent(jobId)}/retry`, {});
+}
+
+export async function getAiCacheStatsService(user: User): Promise<AiCacheStatsResponse> {
+  return fetchAuthenticatedAi<AiCacheStatsResponse>(user, 'GET', '/api/ai/admin/cache-stats');
+}
+
+export async function translateMissingProductFieldsService(params: {
+  user: User;
+  fields: {
+    titleEn?: string;
+    titleUr?: string;
+    shortEn?: string;
+    shortUr?: string;
+    fullEn?: string;
+    fullUr?: string;
+    marketingEn?: string;
+    marketingUr?: string;
+    seoTitleEn?: string;
+    seoTitleUr?: string;
+    seoDescEn?: string;
+    seoDescUr?: string;
+  };
+}): Promise<{
+  configured: boolean;
+  translations: Record<string, string>;
+}> {
+  return fetchAuthenticatedAi(
+    params.user,
+    'POST',
+    '/api/ai/admin/translate-missing',
+    params.fields as Record<string, unknown>
   );
 }
 
@@ -137,8 +280,9 @@ export async function regenerateProductCopyWithAi(params: {
   productDraft: Record<string, unknown>;
   originalSupplierDetails: string;
 }): Promise<{ configured: boolean; descriptions?: AiGeneratedDescriptions }> {
-  return postAuthenticatedAi(
+  return fetchAuthenticatedAi(
     params.user,
+    'POST',
     '/api/ai/admin/regenerate-descriptions',
     {
       productDraft: params.productDraft,
@@ -153,8 +297,9 @@ export async function editProductWithAiService(params: {
   productDraft: Record<string, unknown>;
   originalSupplierDetails: string;
 }): Promise<{ configured: boolean; updates?: AiProductEditUpdates }> {
-  return postAuthenticatedAi(
+  return fetchAuthenticatedAi(
     params.user,
+    'POST',
     '/api/ai/admin/edit-product',
     {
       command: params.command,

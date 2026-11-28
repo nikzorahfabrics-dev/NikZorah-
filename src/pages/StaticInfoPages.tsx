@@ -1,26 +1,54 @@
-import React, { useState } from 'react';
-import { MessageCircle, Mail, Copy, Phone } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { MessageCircle, Mail, Copy, Phone, ShieldCheck, Globe } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import {
+  OFFICIAL_BUSINESS_CONTACT,
+  POLICY_ORDER,
+  parsePolicyBody,
+} from '../data/finalizedPolicies';
+import {
+  CustomerComplaintForm,
+  PreDispatchCancellationForm,
+  ReturnRefundRequestForm,
+} from '../components/PolicyActionForms';
+import type { PolicySlug } from '../types/nikzorah';
 
-const BUSINESS_WHATSAPP = '03065257564';
-const BUSINESS_EMAIL = 'nikzorahfabrics@gmail.com';
+const BUSINESS_WHATSAPP = OFFICIAL_BUSINESS_CONTACT.whatsappLocal;
+const BUSINESS_EMAIL = OFFICIAL_BUSINESS_CONTACT.email;
+
+const POLICY_ROUTES: Record<PolicySlug, { path: string; labelEn: string; labelUr: string }> = {
+  shipping: { path: '/shipping-policy', labelEn: 'Shipping Policy', labelUr: 'شپنگ پالیسی' },
+  terms: { path: '/terms', labelEn: 'Terms & Conditions', labelUr: 'شرائط و ضوابط' },
+  return: { path: '/return-policy', labelEn: 'Return & Refund', labelUr: 'واپسی و ریفنڈ' },
+  privacy: { path: '/privacy-policy', labelEn: 'Privacy Policy', labelUr: 'پرائیویسی پالیسی' },
+  cancellation: { path: '/cancellation-policy', labelEn: 'Cancellation Policy', labelUr: 'آرڈر منسوخی' },
+  faq: { path: '/faq', labelEn: 'FAQ', labelUr: 'عام سوالات' },
+};
 
 export const AboutPage: React.FC = () => {
   const { language, publicSettings } = useApp();
+  const isUr = language === 'ur';
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-14 space-y-12">
       <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
         <div className="md:col-span-6 space-y-4">
-          <p className="text-xs uppercase tracking-widest text-[#F06A28] font-semibold">Our Story</p>
-          <h1 className="font-display text-4xl font-semibold">About NikZorah</h1>
+          <p className="text-xs uppercase tracking-widest text-[#F06A28] font-semibold">
+            {isUr ? 'ہماری کہانی' : 'Our Story'}
+          </p>
+          <h1 className="font-display text-4xl font-semibold">
+            {isUr ? 'نک زورا کے بارے میں' : 'About NikZorah'}
+          </h1>
           <p className="text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed whitespace-pre-line">
-            {language === 'ur' ? publicSettings.aboutUsUr : publicSettings.aboutUsEn}
+            {isUr ? publicSettings.aboutUsUr : publicSettings.aboutUsEn}
           </p>
         </div>
         <div className="md:col-span-6 rounded-2xl overflow-hidden aspect-[4/3] bg-[#F4F2EE]">
           <img
             src="/src/assets/images/nikzorah_studio_fabrics_1795620182206.jpg"
-            alt="NikZorah studio fabrics"
+            alt={isUr ? 'نک زورا اسٹوڈیو فیبرکس' : 'NikZorah studio fabrics'}
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-cover"
           />
         </div>
@@ -31,9 +59,7 @@ export const AboutPage: React.FC = () => {
 
 export const ContactPage: React.FC = () => {
   const { showToast, language } = useApp();
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [message, setMessage] = useState('');
+  const isUr = language === 'ur';
 
   const whatsapp = BUSINESS_WHATSAPP;
   const contactEmail = BUSINESS_EMAIL;
@@ -41,34 +67,36 @@ export const ContactPage: React.FC = () => {
 
   const copyContact = (value: string, label: string) => {
     navigator.clipboard?.writeText(value);
-    showToast(`${label} (${value}) copied.`, 'success');
+    showToast(isUr ? `${label} (${value}) کاپی ہو گیا۔` : `${label} (${value}) copied.`, 'success');
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-14 space-y-12">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
-        <div className="space-y-5">
-          <p className="text-xs uppercase tracking-widest text-[#F06A28] font-semibold">Customer Care</p>
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-14 space-y-10">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-5 space-y-5">
+          <p className="text-xs uppercase tracking-widest text-[#F06A28] font-semibold">
+            {isUr ? 'کسٹمر کیئر' : 'Customer Care'}
+          </p>
           <h1 className="font-display text-4xl font-semibold">
-            {language === 'ur' ? 'نک زورا سے رابطہ کریں' : 'Contact NikZorah'}
+            {isUr ? 'نک زورا سے رابطہ کریں' : 'Contact NikZorah'}
           </h1>
           <p className="text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-            {language === 'ur'
+            {isUr
               ? 'آرڈرز، ڈلیوری یا پروڈکٹ معلومات کے لیے ہمارے آفیشل واٹس ایپ نمبر یا ای میل پر براہِ راست رابطہ کریں۔'
-              : 'Reach our customer support team directly via official WhatsApp, email, or phone for order updates and product questions.'}
+              : '24/7 Online Customer Support across Pakistan via official WhatsApp, email, or the Customer Complaint & Acknowledgement portal.'}
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-            <div className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2.5">
+          <div className="space-y-3.5 pt-1">
+            <div className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-[#1E242B] dark:text-white text-xs font-semibold">
                   <MessageCircle className="w-4 h-4 text-[#F06A28]" />
-                  <span>{language === 'ur' ? 'واٹس ایپ' : 'Business WhatsApp'}</span>
+                  <span>{isUr ? 'بزنس واٹس ایپ' : 'Business WhatsApp'}</span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => copyContact(whatsapp, 'WhatsApp number')}
-                  aria-label="Copy WhatsApp number"
+                  onClick={() => copyContact('+92 306 5257564', isUr ? 'واٹس ایپ نمبر' : 'WhatsApp number')}
+                  aria-label={isUr ? 'واٹس ایپ نمبر کاپی کریں' : 'Copy WhatsApp number'}
                   className="p-1 text-[#64748B] hover:text-[#1E242B] dark:hover:text-white"
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -78,174 +106,363 @@ export const ContactPage: React.FC = () => {
                 href={waHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="block font-mono-tabular text-base font-semibold hover:underline"
+                dir="ltr"
+                className="inline-block font-mono-tabular text-base font-semibold hover:underline"
               >
-                03065257564
+                +92 306 5257564
               </a>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                {language === 'ur' ? 'آرڈرز اور معلومات کے لیے' : 'Orders, Sizing & Delivery Help'}
+                {isUr ? 'ٹی سی ایس ٹریکنگ، آرڈرز اور ریٹیل/ہول سیل سپورٹ' : 'TCS Tracking, Orders & Retail/Wholesale Support'}
               </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2.5">
+            <div className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-[#1E242B] dark:text-white text-xs font-semibold">
                   <Mail className="w-4 h-4 text-[#F06A28]" />
-                  <span>{language === 'ur' ? 'ای میل' : 'Business Email'}</span>
+                  <span>{isUr ? 'بزنس ای میل' : 'Business Email'}</span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => copyContact(contactEmail, 'Email address')}
-                  aria-label="Copy email address"
+                  onClick={() => copyContact(contactEmail, isUr ? 'ای میل ایڈریس' : 'Email address')}
+                  aria-label={isUr ? 'ای میل کاپی کریں' : 'Copy email address'}
                   className="p-1 text-[#64748B] hover:text-[#1E242B] dark:hover:text-white"
                 >
                   <Copy className="w-3.5 h-3.5" />
                 </button>
               </div>
               <a
-                href="mailto:nikzorahfabrics@gmail.com"
-                className="block text-sm font-semibold break-all hover:underline"
+                href={`mailto:${contactEmail}`}
+                dir="ltr"
+                className="inline-block text-sm font-semibold break-all hover:underline"
               >
-                nikzorahfabrics@gmail.com
+                {contactEmail}
               </a>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                {language === 'ur' ? 'آفیشل سپورٹ ای میل' : 'Official Store Support Email'}
+                {isUr ? 'آفیشل اسٹور سپورٹ ای میل' : 'Official Store Support Email'}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap gap-2.5">
             <a
               href={waHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] transition-colors"
             >
               <MessageCircle className="w-4 h-4" />
-              <span>Chat on WhatsApp</span>
+              <span>{isUr ? 'واٹس ایپ پر چیٹ کریں' : 'Chat on WhatsApp'}</span>
             </a>
             <a
-              href="tel:03065257564"
+              href={`tel:${whatsapp}`}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
             >
               <Phone className="w-4 h-4" />
-              <span>Call 03065257564</span>
-            </a>
-            <a
-              href="mailto:nikzorahfabrics@gmail.com"
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
-            >
-              <Mail className="w-4 h-4" />
-              <span>Email nikzorahfabrics@gmail.com</span>
+              <span>{isUr ? 'کال کریں ' : 'Call '}</span>
+              <span dir="ltr" className="font-mono-tabular">+92 306 5257564</span>
             </a>
           </div>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            showToast(
-              `Thank you! For quick help, message WhatsApp ${whatsapp} or email ${contactEmail}.`,
-              'success'
-            );
-            setName('');
-            setEmail('');
-            setMessage('');
-          }}
-          className="p-6 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4"
-        >
-          <h2 className="font-display text-2xl font-semibold">Send an Inquiry</h2>
-          <input
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Your Name"
-            className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
-          />
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email Address"
-            className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
-          />
-          <textarea
-            required
-            rows={4}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="How can our team assist you?"
-            className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
-          />
-          <button
-            type="submit"
-            className="w-full py-2.5 text-xs font-semibold rounded-lg bg-[#1E242B] text-white dark:bg-[#F06A28]"
-          >
-            Submit Inquiry
-          </button>
-        </form>
+        <div className="lg:col-span-7">
+          <CustomerComplaintForm lang={language} />
+        </div>
       </div>
-
     </div>
   );
 };
 
 export const PolicyPage: React.FC<{
-  type: 'faq' | 'shipping' | 'return' | 'privacy' | 'terms';
+  type: PolicySlug;
 }> = ({ type }) => {
-  const { publicSettings } = useApp();
-  const content: Record<typeof type, { title: string; sections: Array<{ h: string; p: string }> }> = {
-    faq: {
-      title: 'Frequently Asked Questions',
-      sections: [
-        { h: 'How do I place an order on NikZorah?', p: 'Add your chosen fabric suit or watch to your Cart, sign in to your NikZorah account, enter or select your shipping address, and confirm your Cash on Delivery order.' },
-        { h: 'Which payment methods are supported?', p: 'Cash on Delivery (COD) is currently active nationwide across Pakistan. Additional digital payment methods will be enabled in a future update.' },
-        { h: 'How can I contact NikZorah support?', p: 'Message us directly on WhatsApp at 03065257564 or email nikzorahfabrics@gmail.com for quick order or product support.' },
-      ],
-    },
-    shipping: {
-      title: 'Shipping Policy',
-      sections: [
-        { h: 'Nationwide Delivery', p: `Standard nationwide shipping across Pakistan is PKR ${publicSettings.shippingFeePkr}, and free on qualifying orders above PKR ${publicSettings.freeShippingThresholdPkr.toLocaleString()}.` },
-        { h: 'Courier Dispatch', p: 'Dispatches are handled via NikZorah verified nationwide couriers. Consignment numbers and dispatch updates are added to your order once your parcel ships.' },
-      ],
-    },
-    return: {
-      title: 'Return & Refund Policy',
-      sections: [
-        { h: 'Return Eligibility', p: 'Unstitched fabric suits and watches must remain unused, unwashed, unworn, and in original packaging with tags/seals intact. Return requests can be initiated from your Account Returns portal.' },
-        { h: 'Pre-Order Cancellation', p: 'Pre-order items follow the expected availability schedule listed on the product page and can be cancelled prior to dispatch.' },
-      ],
-    },
-    privacy: {
-      title: 'Privacy Policy',
-      sections: [
-        { h: 'Customer Data Protection', p: 'Personal contact details, addresses, and private order records are strictly isolated in Firestore and accessible only to you and authorized NikZorah staff.' },
-        { h: 'Marketing Consent', p: 'Email and WhatsApp updates are sent strictly with explicit user consent.' },
-      ],
-    },
-    terms: {
-      title: 'Terms & Conditions',
-      sections: [
-        { h: 'Official Brand Storefront', p: 'This platform is the official online store for NikZorah Pakistan offering Pakistani Fabrics and Watches.' },
-        { h: 'Pricing & Verification', p: 'All prices and stock levels are validated prior to order confirmation.' },
-      ],
-    },
+  const {
+    language,
+    setLanguage,
+    policyDocs,
+    publicationInfo,
+    setCookieBannerOpen,
+  } = useApp();
+
+  const [policyLang, setPolicyLang] = useState<'en' | 'ur'>(language);
+
+  useEffect(() => {
+    setPolicyLang(language);
+  }, [language]);
+
+  const activeDoc = policyDocs[type];
+  const isUr = policyLang === 'ur';
+  const title = isUr ? activeDoc.titleUr : activeDoc.titleEn;
+  const bodyRaw = isUr ? activeDoc.bodyUr : activeDoc.bodyEn;
+  const sections = parsePolicyBody(bodyRaw);
+
+  const switchPolicyLanguage = (nextLang: 'en' | 'ur') => {
+    setPolicyLang(nextLang);
+    setLanguage(nextLang);
   };
 
-  const docData = content[type];
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14 space-y-8">
-      <h1 className="font-display text-4xl font-semibold">{docData.title}</h1>
-      <div className="space-y-6">
-        {docData.sections.map((s) => (
-          <div key={s.h} className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2">
-            <h2 className="font-display text-xl font-semibold">{s.h}</h2>
-            <p className="text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">{s.p}</p>
+    <div className="bg-[#F8F9FB] dark:bg-[#0F1419] min-h-[75vh] py-10 sm:py-14">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-8">
+        {/* Top Policy Navigation Tabs */}
+        <nav aria-label="NikZorah Policies" className="flex flex-wrap gap-2">
+          {POLICY_ORDER.map((slug) => {
+            const meta = POLICY_ROUTES[slug];
+            const active = slug === type;
+            return (
+              <Link
+                key={slug}
+                to={meta.path}
+                className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-[#1E242B] text-white dark:bg-[#F06A28] dark:text-white'
+                    : 'bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-[#475569] dark:text-[#94A3B8] hover:border-[#F06A28]'
+                }`}
+              >
+                {isUr ? meta.labelUr : meta.labelEn}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* Policy Header & EN / UR Switch */}
+        <header className="rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 sm:p-8 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <p className="text-[11px] uppercase tracking-[0.2em] font-semibold text-[#F06A28]">
+                {isUr
+                  ? 'نک زورا فیبرک · ریٹیل و ہول سیل · پاکستانی فیشن'
+                  : 'NikZorah Fabric · Retail & Wholesale · Pakistani Fashion'}
+              </p>
+              <h1
+                className={`font-display text-3xl sm:text-4xl font-semibold text-[#1E242B] dark:text-white ${
+                  isUr ? 'leading-relaxed' : ''
+                }`}
+                dir={isUr ? 'rtl' : 'ltr'}
+              >
+                {title}
+              </h1>
+            </div>
+
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] dark:bg-[#0F1419] shrink-0">
+              <Globe className="w-3.5 h-3.5 text-[#64748B] mx-1.5" />
+              <button
+                type="button"
+                onClick={() => switchPolicyLanguage('en')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  policyLang === 'en'
+                    ? 'bg-[#1E242B] text-white dark:bg-[#F06A28]'
+                    : 'text-[#64748B] hover:text-[#1E242B] dark:hover:text-white'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                onClick={() => switchPolicyLanguage('ur')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  policyLang === 'ur'
+                    ? 'bg-[#1E242B] text-white dark:bg-[#F06A28]'
+                    : 'text-[#64748B] hover:text-[#1E242B] dark:hover:text-white'
+                }`}
+              >
+                اردو
+              </button>
+            </div>
           </div>
-        ))}
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#64748B] dark:text-[#94A3B8] pt-2 border-t border-[#E5E7EB] dark:border-[#26313E]">
+            {isUr ? (
+              <>
+                <span>ڈلیوری: پاکستان (ٹی سی ایس کوریئر)</span>
+                <span>·</span>
+                <span>معیاری شپنگ: 250 روپے (10,000 روپے سے کم پر)</span>
+                <span>·</span>
+                <span>مفت شپنگ: 10,000 روپے یا زائد</span>
+                <span>·</span>
+                <span>ادائیگی: صرف کیش آن ڈلیوری</span>
+              </>
+            ) : (
+              <>
+                <span>Delivery: Pakistan (TCS Courier)</span>
+                <span>·</span>
+                <span>Standard Shipping: Rs. 250 (&lt; Rs. 10,000)</span>
+                <span>·</span>
+                <span>Free Shipping: Rs. 10,000+</span>
+                <span>·</span>
+                <span>Payment: Cash on Delivery Only</span>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Policy Body Sections (Urdu styled with Jameel Noori Nastaleeq 14px) */}
+        <div className="space-y-4">
+          {sections.map((sec, idx) => (
+            <section
+              key={idx}
+              dir={isUr ? 'rtl' : 'ltr'}
+              className="rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-3"
+            >
+              {sec.heading && (
+                <h2
+                  className={`font-display text-lg sm:text-xl font-semibold text-[#1E242B] dark:text-white ${
+                    isUr ? 'text-right' : ''
+                  }`}
+                >
+                  {sec.heading}
+                </h2>
+              )}
+              <div
+                className={`space-y-2.5 text-[#475569] dark:text-[#CBD5E1] ${
+                  isUr ? 'font-urdu-policy text-right' : 'text-sm leading-relaxed'
+                }`}
+              >
+                {sec.blocks.map((blk, bIdx) => {
+                  if (blk.type === 'subheading') {
+                    return (
+                      <p key={bIdx} className="font-semibold text-[#1E242B] dark:text-white pt-1">
+                        {blk.text}
+                      </p>
+                    );
+                  }
+                  if (blk.type === 'list') {
+                    return (
+                      <ul key={bIdx} className="list-disc ps-5 space-y-1.5">
+                        {blk.items.map((item, liIdx) => (
+                          <li key={liIdx}>{item}</li>
+                        ))}
+                      </ul>
+                    );
+                  }
+                  return <p key={bIdx}>{blk.text}</p>;
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+
+        {/* Context-Specific Policy Actions */}
+        {type === 'privacy' && (
+          <div className="rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#F06A28]" />
+                <span>
+                  {isUr ? 'کوکیز اور اینالیٹکس ترجیحات منظم کریں' : 'Manage Cookie & Analytics Preferences'}
+                </span>
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                {isUr
+                  ? 'ضروری کوکیز فعال رہتی ہیں۔ اختیاری اینالیٹکس کوکیز آپ کی اجازت کے بغیر بند رہتی ہیں۔'
+                  : 'Essential cookies remain active. Optional analytics cookies stay off unless you consent.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCookieBannerOpen(true)}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#1E242B] dark:bg-[#F06A28] text-white"
+            >
+              {isUr ? 'کوکیز ترجیحات کھولیں' : 'Open Cookie Preferences'}
+            </button>
+          </div>
+        )}
+
+        {type === 'return' && (
+          <div className="space-y-6">
+            <ReturnRefundRequestForm lang={policyLang} />
+            <CustomerComplaintForm lang={policyLang} />
+          </div>
+        )}
+
+        {type === 'cancellation' && <PreDispatchCancellationForm lang={policyLang} />}
+
+        {/* Official Business Contact & Configurable Publication Information */}
+        <footer className="rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F06A28]">
+                {isUr ? 'آفیشل بزنس رابطہ' : 'Official Business Contact'}
+              </h3>
+              <p>
+                <strong>{isUr ? 'کاروبار / برانڈ:' : 'Business / Brand:'}</strong> {OFFICIAL_BUSINESS_CONTACT.brand}
+              </p>
+              <p>
+                <strong>{isUr ? 'واٹس ایپ:' : 'WhatsApp:'}</strong>{' '}
+                <a
+                  href="https://wa.me/923065257564"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  dir="ltr"
+                  className="font-mono-tabular text-[#F06A28] hover:underline inline-block"
+                >
+                  {OFFICIAL_BUSINESS_CONTACT.whatsapp}
+                </a>
+              </p>
+              <p>
+                <strong>{isUr ? 'ای میل:' : 'Email:'}</strong>{' '}
+                <a
+                  href={`mailto:${OFFICIAL_BUSINESS_CONTACT.email}`}
+                  dir="ltr"
+                  className="text-[#F06A28] hover:underline inline-block"
+                >
+                  {OFFICIAL_BUSINESS_CONTACT.email}
+                </a>
+              </p>
+              <p>
+                <strong>{isUr ? 'سپورٹ:' : 'Support:'}</strong> {OFFICIAL_BUSINESS_CONTACT.supportHours} ·{' '}
+                {OFFICIAL_BUSINESS_CONTACT.businessModel}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F06A28]">
+                {isUr ? 'اشاعت کی معلومات' : 'Publication Information'}
+              </h3>
+              <p>
+                <strong>{isUr ? 'نفاذ کی تاریخ:' : 'Effective Date:'}</strong>{' '}
+                <span dir="ltr" className="font-mono-tabular">{publicationInfo.effectiveDate}</span>
+              </p>
+              <p>
+                <strong>{isUr ? 'آخری اپ ڈیٹ:' : 'Last Updated:'}</strong>{' '}
+                <span dir="ltr" className="font-mono-tabular">{publicationInfo.lastUpdatedDate}</span>
+              </p>
+              <p>
+                <strong>{isUr ? 'کاروبار کا قانونی نام:' : 'Business Legal Name:'}</strong> {publicationInfo.legalBusinessName}
+              </p>
+              <p>
+                <strong>{isUr ? 'رجسٹرڈ پتہ:' : 'Registered Business Address:'}</strong> {publicationInfo.registeredBusinessAddress}
+              </p>
+              <p>
+                <strong>{isUr ? 'واپسی کا پتہ:' : 'Return Address:'}</strong> {publicationInfo.returnAddress}
+              </p>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] pt-3 border-t border-[#E5E7EB] dark:border-[#26313E] leading-relaxed">
+            <strong>{isUr ? 'متعلقہ قانون اور نوٹس:' : 'Applicable Law & Notice:'}</strong>{' '}
+            {isUr
+              ? publicationInfo.applicableLawUr || publicationInfo.applicableLawEn
+              : publicationInfo.applicableLawEn}{' '}
+            {isUr ? (
+              <>
+                یہ پالیسیاں صارفین کے لازمی قانونی حقوق کو ختم نہیں کرتیں۔ رسمی سپورٹ یا رسید حاصل کرنے کے لیے{' '}
+                <Link to="/contact" className="text-[#F06A28] font-semibold hover:underline">
+                  کسٹمر شکایت درج کریں
+                </Link>
+                ۔
+              </>
+            ) : (
+              <>
+                These policies do not override mandatory statutory consumer rights. Need formal support or an acknowledgement receipt?{' '}
+                <Link to="/contact" className="text-[#F06A28] font-semibold hover:underline">
+                  Submit a Customer Complaint
+                </Link>
+                .
+              </>
+            )}
+          </p>
+        </footer>
       </div>
     </div>
   );

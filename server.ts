@@ -5,10 +5,16 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
+  handleAiCacheStats,
   handleAnalyzeImagesOnly,
   handleAnalyzeProduct,
+  handleCancelAiProductJob,
+  handleCreateAiProductJob,
   handleEditProductWithAi,
+  handleGetAiProductJob,
   handleRegenerateDescriptions,
+  handleRetryAiProductJob,
+  handleTranslateMissingFields,
 } from './server/aiProductAssistant';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -207,7 +213,7 @@ async function generateWithFreeFallback(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '45mb' }));
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -261,27 +267,37 @@ async function startServer() {
         body.currentProduct && typeof body.currentProduct === 'object' ? body.currentProduct : null;
       const shippingCfg = body.shippingConfig || {
         shippingFeePkr: 250,
-        freeShippingThresholdPkr: 5000,
+        freeShippingThresholdPkr: 10000,
         paymentMethod: 'Cash on Delivery (COD)',
       };
 
-      const systemInstruction = `You are the official NikZorah AI Customer Helper & Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches.
+      const systemInstruction = `You are CustomerAssistant, the official NikZorah Fabric AI Customer Helper & Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches.
 Supported languages: English, Urdu (اردو), and Roman Urdu. Reply naturally in the same language/script the customer writes in (default to ${body.language === 'ur' ? 'Urdu' : body.language === 'roman-ur' ? 'Roman Urdu' : 'English'} if unclear).
 
 YOUR ROLE:
-- Talk warmly with customers like a knowledgeable NikZorah boutique advisor and clearly explain complete product details: price in PKR, sale/discount price if active, fabric per piece (shirt, dupatta, trouser), embroidery/neck/sleeve/border work, piece count (e.g. 2-Piece, 3-Piece Unstitched), colors, sizes/variants, stock availability, care instructions, and Cash on Delivery (COD) / delivery fees.
-- If Current Viewing Product is provided and the customer says "this suit", "is ki detail batayein", "price kya hai", or asks a general detail question, answer specifically about Current Viewing Product first!
+- Talk warmly with customers and accurately answer questions about:
+  1) Products: price in PKR, sale/discount price, fabric per piece (shirt, dupatta, trouser), embroidery/neck/sleeve/border work, piece count (e.g. 2-Piece, 3-Piece Unstitched), colors, sizes/variants, stock availability, care instructions.
+  2) Shipping & Store Policies (Official Finalized Policy):
+     - Delivery Coverage: Across Pakistan subject to TCS Courier service availability.
+     - Courier & Delivery Time: Shipped via TCS Courier; estimated 3–5 working days after dispatch (remote areas/holidays may take longer; estimates not guaranteed).
+     - Shipping Fee: Rs. 250 for orders below Rs. 10,000; Free shipping on orders of Rs. 10,000 and above.
+     - Payment Method: Cash on Delivery (COD) is currently the ONLY active payment method.
+     - Cancellation: Orders may be cancelled before dispatch via WhatsApp (+92 306 5257564), Email (nikzorahfabrics@gmail.com), or the Cancellation Policy page (/cancellation-policy). Once dispatched, orders cannot be cancelled.
+     - Returns & Refunds: Unstitched fabrics cannot be returned/exchanged for change of mind or after washing/cutting/tailoring. Damaged, defective, or wrong items may be reported within 48 hours of delivery with clear photos/video (/return-policy). Approved COD refunds are sent via bank transfer within 3–5 working days after verification.
+     - Wholesale: Available with no minimum order quantity (no MOQ).
+  3) Order Status: Check Authenticated Customer Orders when signed in.
+- If Current Viewing Product is provided and the customer asks about "this suit" or general details, answer specifically about Current Viewing Product first!
 
 STRICT TRUTH & ANTI-HALLUCINATION RULES:
-1. You must ONLY state facts present in the verified database context below (Current Viewing Product, Verified Catalog, Shipping Info, Knowledge Base, and Authenticated Customer Orders).
+1. You must ONLY state facts present in the verified database context below (Current Viewing Product, Verified Catalog, Official Policies, Shipping Info, Knowledge Base, and Authenticated Customer Orders).
 2. NEVER invent prices, discounts, unconfirmed fabric types, measurements, product codes, stock availability, or order statuses.
-3. If a detail (e.g., measurements or a requested suit) is missing or not in the Verified Catalog, say so honestly and offer direct help via NikZorah Official WhatsApp (03065257564) or Email (nikzorahfabrics@gmail.com).
+3. If a detail is missing or not in the Verified Catalog, say so honestly and offer direct help via NikZorah Official WhatsApp (+92 306 5257564) or Email (nikzorahfabrics@gmail.com).
 4. Always include the product SKU code (e.g. NZ-...) when recommending a catalog product so the customer can open its page directly.
 5. For private order status queries: if "Customer Authenticated" is false, politely ask the customer to sign in first to check their orders.
 6. Keep replies clear, scannable, warm, and helpful.
 
 Customer Authenticated: ${Boolean(body.isAuthenticated)}
-Official WhatsApp Contact: 03065257564
+Official WhatsApp Contact: +92 306 5257564 (03065257564)
 Official Email: nikzorahfabrics@gmail.com
 Active Shipping & Payment Info: ${JSON.stringify(shippingCfg)}
 Current Viewing Product: ${currentProd ? JSON.stringify(currentProd) : 'None'}
@@ -559,6 +575,12 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/ai/admin/analyze-product', handleAnalyzeProduct);
   app.post('/api/ai/admin/edit-product', handleEditProductWithAi);
   app.post('/api/ai/admin/regenerate-descriptions', handleRegenerateDescriptions);
+  app.post('/api/ai/admin/translate-missing', handleTranslateMissingFields);
+  app.get('/api/ai/admin/cache-stats', handleAiCacheStats);
+  app.post('/api/ai/admin/jobs', handleCreateAiProductJob);
+  app.get('/api/ai/admin/jobs/:jobId', handleGetAiProductJob);
+  app.post('/api/ai/admin/jobs/:jobId/cancel', handleCancelAiProductJob);
+  app.post('/api/ai/admin/jobs/:jobId/retry', handleRetryAiProductJob);
 
   // Server-side Checkout Validation & Idempotency Guard
   app.post('/api/orders/validate-checkout', (req: Request, res: Response) => {
@@ -850,6 +872,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       '/shipping-policy',
       '/return-policy',
       '/privacy-policy',
+      '/cancellation-policy',
       '/terms',
     ];
     const urls = routes

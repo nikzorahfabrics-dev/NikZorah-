@@ -28,6 +28,8 @@ import {
   CheckCircle2,
   Clock,
   Sparkles,
+  Activity,
+  Languages,
 } from 'lucide-react';
 import {
   addDoc,
@@ -52,13 +54,21 @@ import {
 } from '../../config/featureFlags';
 import { AdminCategoriesTab, AdminOrdersTab, AdminProductsTab } from './AdminCatalogAndOrders';
 import { AiProductAssistantTab } from '../../components/admin/AiProductAssistantTab';
+import { SalesOverviewDashboard } from '../../components/admin/SalesOverviewDashboard';
+import { AdminPoliciesManager } from '../../components/admin/AdminPoliciesManager';
+import { AdminSupportRequestsPanel } from '../../components/admin/AdminSupportRequestsPanel';
+import { PerformanceMonitorPanel } from '../../components/admin/PerformanceMonitorPanel';
+import { getLocalizedProductTitle, getProductCardThumbUrl } from '../../lib/i18nHelpers';
 import type {
   BannerDoc,
+  CancellationRequestDoc,
   CategoryDoc,
+  ComplaintDoc,
   CouponDoc,
   ExpenseDoc,
   OrderDoc,
   ProductDoc,
+  ReturnRequestDoc,
   ReviewDoc,
   StaffRoleDoc,
   StaffRoleType,
@@ -77,6 +87,7 @@ type AdminTab =
   | 'marketing'
   | 'reviews'
   | 'support'
+  | 'performance'
   | 'content'
   | 'staff'
   | 'integrations'
@@ -115,11 +126,15 @@ export const AdminDashboardPage: React.FC = () => {
     featureFlags,
     theme,
     toggleTheme,
+    language,
+    setLanguage,
     logout,
     showToast,
   } = useApp();
+  const isUr = language === 'ur';
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [editingProduct, setEditingProduct] = useState<ProductDoc | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [headerSearch, setHeaderSearch] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -133,6 +148,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [banners, setBanners] = useState<BannerDoc[]>([]);
   const [reviews, setReviews] = useState<ReviewDoc[]>([]);
   const [tickets, setTickets] = useState<SupportTicketDoc[]>([]);
+  const [complaints, setComplaints] = useState<ComplaintDoc[]>([]);
+  const [returnRequests, setReturnRequests] = useState<ReturnRequestDoc[]>([]);
+  const [cancellationRequests, setCancellationRequests] = useState<CancellationRequestDoc[]>([]);
   const [expenses, setExpenses] = useState<ExpenseDoc[]>([]);
   const [auditLogs, setAuditLogs] = useState<
     Array<{ id: string; actorUid: string; action: string; summary?: string; createdAt?: unknown }>
@@ -272,6 +290,38 @@ export const AdminDashboardPage: React.FC = () => {
           collection(db, 'supportTickets'),
           (snap) => {
             setTickets(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketDoc, 'id'>) })));
+          },
+          () => {}
+        ),
+        onSnapshot(
+          collection(db, 'complaints'),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ComplaintDoc, 'id'>) }));
+            list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+            setComplaints(list);
+          },
+          () => {}
+        )
+      );
+    }
+
+    if (hasStaffPermission(['customer_support', 'order_manager'])) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'returnRequests'),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReturnRequestDoc, 'id'>) }));
+            list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+            setReturnRequests(list);
+          },
+          () => {}
+        ),
+        onSnapshot(
+          collection(db, 'cancellationRequests'),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CancellationRequestDoc, 'id'>) }));
+            list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+            setCancellationRequests(list);
           },
           () => {}
         )
@@ -479,21 +529,31 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
           <div>
             <h1 className="text-2xl font-semibold text-[#1E242B] dark:text-white">
-              Protected NikZorah Admin
+              {isUr ? 'محفوظ نک زورا ایڈمن پینل' : 'Protected NikZorah Admin'}
             </h1>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-2 leading-relaxed">
-              Sign in with your authorized NikZorah administrator account (<span className="font-mono-tabular">nikzorahfabrics@gmail.com</span>) to access store management.
+              {isUr ? (
+                <>
+                  اسٹور مینجمنٹ تک رسائی کے لیے اپنے مجاز نک زورا ایڈمن اکاؤنٹ (
+                  <span className="font-mono-tabular">nikzorahfabrics@gmail.com</span>) سے سائن ان کریں۔
+                </>
+              ) : (
+                <>
+                  Sign in with your authorized NikZorah administrator account (
+                  <span className="font-mono-tabular">nikzorahfabrics@gmail.com</span>) to access store management.
+                </>
+              )}
             </p>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
             <Link to="/login?redirect=/admin" className={primaryBtnCls}>
-              Admin Sign In
+              {isUr ? 'ایڈمن سائن ان' : 'Admin Sign In'}
             </Link>
             <Link
               to="/"
               className="inline-flex items-center justify-center px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white"
             >
-              Return to Store
+              {isUr ? 'اسٹور پر واپس جائیں' : 'Return to Store'}
             </Link>
           </div>
         </div>
@@ -590,49 +650,60 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const navTabs: Array<{ id: AdminTab; label: string; icon: any; allow: boolean; badge?: number }> = [
-    { id: 'overview', label: 'Dashboard', icon: LayoutDashboard, allow: true },
+    { id: 'overview', label: isUr ? 'ڈیش بورڈ' : 'Dashboard', icon: LayoutDashboard, allow: true },
     {
       id: 'ai-assistant',
-      label: 'AI Product Assistant',
+      label: isUr ? 'AI پروڈکٹ مینیجر' : 'AI Product Manager',
       icon: Sparkles,
       allow: hasStaffPermission(['product_manager']),
     },
     {
       id: 'orders',
-      label: 'Orders',
+      label: isUr ? 'آرڈرز' : 'Orders',
       icon: ShoppingBag,
       allow: hasStaffPermission(['order_manager', 'accountant']),
       badge: metrics.pendingOrders > 0 ? metrics.pendingOrders : undefined,
     },
-    { id: 'products', label: 'Products', icon: Package, allow: hasStaffPermission(['product_manager']) },
-    { id: 'categories', label: 'Categories', icon: Layers, allow: hasStaffPermission(['product_manager']) },
+    { id: 'products', label: isUr ? 'مصنوعات' : 'Products', icon: Package, allow: hasStaffPermission(['product_manager']) },
+    { id: 'categories', label: isUr ? 'کیٹیگریز' : 'Categories', icon: Layers, allow: hasStaffPermission(['product_manager']) },
     {
       id: 'inventory',
-      label: 'Inventory',
+      label: isUr ? 'انوینٹری' : 'Inventory',
       icon: ClipboardList,
       allow: hasStaffPermission(['inventory_manager', 'product_manager']),
       badge: metrics.lowStock + metrics.outOfStock > 0 ? metrics.lowStock + metrics.outOfStock : undefined,
     },
     {
       id: 'customers',
-      label: 'Customers',
+      label: isUr ? 'کسٹمرز' : 'Customers',
       icon: Users,
       allow: hasStaffPermission(['order_manager', 'customer_support']),
     },
-    { id: 'finance', label: 'Finances', icon: DollarSign, allow: hasStaffPermission(['accountant']) },
-    { id: 'marketing', label: 'Discounts', icon: Megaphone, allow: hasStaffPermission(['marketing_manager']) },
+    { id: 'finance', label: isUr ? 'مالیات' : 'Finances', icon: DollarSign, allow: hasStaffPermission(['accountant']) },
+    { id: 'marketing', label: isUr ? 'ڈسکاؤنٹس' : 'Discounts', icon: Megaphone, allow: hasStaffPermission(['marketing_manager']) },
     {
       id: 'reviews',
-      label: 'Reviews',
+      label: isUr ? 'تبصرے' : 'Reviews',
       icon: Star,
       allow: isSuperAdmin,
       badge: reviews.filter((r) => !r.approved).length || undefined,
     },
-    { id: 'support', label: 'Support', icon: Headphones, allow: hasStaffPermission(['customer_support']) },
-    { id: 'content', label: 'Settings', icon: FileText, allow: isSuperAdmin },
-    { id: 'staff', label: 'Staff & RBAC', icon: Shield, allow: isSuperAdmin },
-    { id: 'integrations', label: 'Integrations', icon: Settings, allow: isSuperAdmin },
-    { id: 'audit', label: 'Audit Logs', icon: ClipboardList, allow: isSuperAdmin },
+    {
+      id: 'support',
+      label: isUr ? 'سپورٹ' : 'Support',
+      icon: Headphones,
+      allow: hasStaffPermission(['customer_support', 'order_manager']),
+      badge:
+        complaints.filter((c) => c.status === 'submitted').length +
+          returnRequests.filter((r) => r.status === 'submitted').length +
+          cancellationRequests.filter((c) => c.status === 'submitted').length +
+          tickets.filter((tk) => tk.status === 'open').length || undefined,
+    },
+    { id: 'performance', label: isUr ? 'پرفارمنس' : 'Performance', icon: Activity, allow: isSuperAdmin },
+    { id: 'content', label: isUr ? 'ترتیبات' : 'Settings', icon: FileText, allow: isSuperAdmin },
+    { id: 'staff', label: isUr ? 'اسٹاف اور اختیارات' : 'Staff & RBAC', icon: Shield, allow: isSuperAdmin },
+    { id: 'integrations', label: isUr ? 'انٹیگریشنز' : 'Integrations', icon: Settings, allow: isSuperAdmin },
+    { id: 'audit', label: isUr ? 'آڈٹ لاگز' : 'Audit Logs', icon: ClipboardList, allow: isSuperAdmin },
   ];
 
   const visibleNavTabs = navTabs.filter((n) => {
@@ -667,7 +738,7 @@ export const AdminDashboardPage: React.FC = () => {
             type="text"
             value={sidebarSearch}
             onChange={(e) => setSidebarSearch(e.target.value)}
-            placeholder="Search menu..."
+            placeholder={isUr ? 'مینو تلاش کریں...' : 'Search menu...'}
             className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]"
           />
         </div>
@@ -716,7 +787,7 @@ export const AdminDashboardPage: React.FC = () => {
           to="/shop"
           className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-xl text-[#64748B] dark:text-[#9CA3AF] hover:bg-[#F8F9FB] dark:hover:bg-white/5 hover:text-[#1E242B]"
         >
-          <span>View Storefront</span>
+          <span>{isUr ? 'اسٹور فرنٹ دیکھیں' : 'View Storefront'}</span>
           <ExternalLink className="w-3.5 h-3.5" />
         </Link>
 
@@ -727,7 +798,15 @@ export const AdminDashboardPage: React.FC = () => {
         >
           <span className="flex items-center gap-2">
             {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-            <span>{theme === 'light' ? 'Dark Mode' : 'Light Mode'}</span>
+            <span>
+              {theme === 'light'
+                ? isUr
+                  ? 'ڈارک موڈ'
+                  : 'Dark Mode'
+                : isUr
+                ? 'لائٹ موڈ'
+                : 'Light Mode'}
+            </span>
           </span>
           <span
             className={`w-8 h-4 rounded-full p-0.5 transition-colors ${
@@ -802,10 +881,10 @@ export const AdminDashboardPage: React.FC = () => {
             </button>
             <div>
               <h1 className="text-lg sm:text-xl font-semibold text-[#1E242B] dark:text-white">
-                Hi, {adminFirstName}
+                {isUr ? `خوش آمدید، ${adminFirstName}` : `Hi, ${adminFirstName}`}
               </h1>
               <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-                Welcome back to NikZorah Store Admin
+                {isUr ? 'نک زورا اسٹور ایڈمن پینل میں خوش آمدید' : 'Welcome back to NikZorah Store Admin'}
               </p>
             </div>
           </div>
@@ -817,20 +896,31 @@ export const AdminDashboardPage: React.FC = () => {
                 type="text"
                 value={headerSearch}
                 onChange={(e) => setHeaderSearch(e.target.value)}
-                placeholder="Search products or orders..."
+                placeholder={isUr ? 'مصنوعات یا آرڈرز تلاش کریں...' : 'Search products or orders...'}
                 className="w-56 pl-8 pr-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] focus:outline-none focus:border-[#6366F1]"
               />
             </div>
 
             <button
               type="button"
+              onClick={() => setLanguage(isUr ? 'en' : 'ur')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] bg-[#F8F9FB] dark:bg-[#0D1117]"
+              title={isUr ? 'Switch to English' : 'اردو میں تبدیل کریں'}
+              aria-label="Toggle language"
+            >
+              <Languages className="w-3.5 h-3.5 text-[#6366F1]" />
+              <span>{isUr ? 'EN | اردو' : 'EN | اردو'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setTab('orders')}
               className="relative p-2 rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:bg-[#F8F9FB] dark:hover:bg-white/5"
-              title="Pending orders & alerts"
+              title={isUr ? 'زیر التواء آرڈرز اور اطلاعات' : 'Pending orders & alerts'}
             >
               <Bell className="w-4 h-4 text-[#64748B] dark:text-[#9CA3AF]" />
               {alertCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#F06A28] text-white text-[10px] font-bold flex items-center justify-center">
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#F06A28] text-white text-[10px] font-bold flex items-center justify-center font-mono-tabular">
                   {alertCount > 9 ? '9+' : alertCount}
                 </span>
               )}
@@ -841,28 +931,21 @@ export const AdminDashboardPage: React.FC = () => {
               className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
             >
               <ExternalLink className="w-3.5 h-3.5 text-[#64748B]" />
-              <span>Storefront</span>
+              <span>{isUr ? 'اسٹور فرنٹ' : 'Storefront'}</span>
             </Link>
 
             {hasStaffPermission(['product_manager']) && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTab('ai-assistant')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#6366F1] hover:bg-[#4F46E5] text-white shadow-sm transition-colors"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>AI Product Assistant</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('products')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Product</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setTab('ai-assistant');
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isUr ? 'نیا پروڈکٹ شامل کریں' : 'Add Product'}</span>
+              </button>
             )}
           </div>
         </header>
@@ -877,9 +960,11 @@ export const AdminDashboardPage: React.FC = () => {
                   <section className={`${cardCls} p-5 sm:p-6 space-y-5`}>
                     <div className="flex items-center justify-between">
                       <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                        Overview Performance
+                        {isUr ? 'مجموعی کارکردگی' : 'Overview Performance'}
                       </h2>
-                      <span className="text-[11px] font-medium text-[#64748B]">Live Firestore Data</span>
+                      <span className="text-[11px] font-medium text-[#64748B]">
+                        {isUr ? 'لائیو فائر اسٹور ڈیٹا' : 'Live Firestore Data'}
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -890,19 +975,23 @@ export const AdminDashboardPage: React.FC = () => {
                             <DollarSign className="w-4 h-4" />
                           </div>
                           <div>
-                            <p className="text-[11px] text-[#64748B]">Collected Revenue</p>
+                            <p className="text-[11px] text-[#64748B]">
+                              {isUr ? 'وصول شدہ آمدنی' : 'Collected Revenue'}
+                            </p>
                             <p className="text-lg font-bold font-mono-tabular text-[#1E242B] dark:text-white">
                               PKR {metrics.collectedRevenue.toLocaleString()}
                             </p>
                           </div>
                         </div>
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-[#64748B]">COD Pending</span>
+                          <span className="text-[#64748B]">
+                            {isUr ? 'کیش آن ڈیلیوری باقی' : 'COD Pending'}
+                          </span>
                           <span className="font-mono-tabular font-semibold text-[#6366F1]">
                             PKR {metrics.codPending.toLocaleString()}
                           </span>
                         </div>
-                        <div className="flex items-end gap-1.5 h-8 pt-1">
+                        <div className="flex items-end gap-1.5 h-8 pt-1" dir="ltr">
                           {salesChart.buckets.map((b) => {
                             const pct = Math.max(12, Math.round((b.value / salesChart.maxVal) * 100));
                             return (
@@ -924,17 +1013,23 @@ export const AdminDashboardPage: React.FC = () => {
                             <ShoppingBag className="w-4 h-4" />
                           </div>
                           <div>
-                            <p className="text-[11px] text-[#64748B]">Total Orders</p>
+                            <p className="text-[11px] text-[#64748B]">
+                              {isUr ? 'کل آرڈرز' : 'Total Orders'}
+                            </p>
                             <p className="text-lg font-bold font-mono-tabular text-[#1E242B] dark:text-white">
                               {orders.length}
                             </p>
                           </div>
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-[#64748B]">
-                          <span>Delivered: {metrics.deliveredOrders}</span>
-                          <span>Pending: {metrics.pendingOrders}</span>
+                          <span>
+                            {isUr ? 'ڈیلیور شدہ:' : 'Delivered:'} <span className="font-mono-tabular">{metrics.deliveredOrders}</span>
+                          </span>
+                          <span>
+                            {isUr ? 'زیر التواء:' : 'Pending:'} <span className="font-mono-tabular">{metrics.pendingOrders}</span>
+                          </span>
                         </div>
-                        <div className="flex items-center justify-between pt-1">
+                        <div className="flex items-center justify-between pt-1" dir="ltr">
                           <div className="w-full h-2 rounded-full bg-[#E5E7EB] dark:bg-white/10 overflow-hidden">
                             <div
                               className="h-full bg-[#F06A28] rounded-full transition-all"
@@ -954,121 +1049,39 @@ export const AdminDashboardPage: React.FC = () => {
                             <Package className="w-4 h-4" />
                           </div>
                           <div>
-                            <p className="text-[11px] text-[#64748B]">Total Products</p>
+                            <p className="text-[11px] text-[#64748B]">
+                              {isUr ? 'کل مصنوعات' : 'Total Products'}
+                            </p>
                             <p className="text-lg font-bold font-mono-tabular text-[#1E242B] dark:text-white">
                               {allProducts.length}
                             </p>
                           </div>
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-[#64748B]">
-                          <span>Published: {metrics.publishedProducts}</span>
-                          <span>Low/Out: {metrics.lowStock + metrics.outOfStock}</span>
+                          <span>
+                            {isUr ? 'شائع شدہ:' : 'Published:'} <span className="font-mono-tabular">{metrics.publishedProducts}</span>
+                          </span>
+                          <span>
+                            {isUr ? 'کم/ختم اسٹاک:' : 'Low/Out:'} <span className="font-mono-tabular">{metrics.lowStock + metrics.outOfStock}</span>
+                          </span>
                         </div>
                         <div className="flex items-center gap-2 pt-1 text-[11px]">
                           <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium">
-                            {allCategories.filter((c) => c.active).length || 2} Active Categories
+                            <span className="font-mono-tabular">{allCategories.filter((c) => c.active).length || 2}</span>{' '}
+                            {isUr ? 'فعال کیٹیگریز' : 'Active Categories'}
                           </span>
                         </div>
                       </div>
                     </div>
                   </section>
 
-                  {/* Sales Report Chart Card */}
-                  <section className={`${cardCls} p-5 sm:p-6 space-y-5`}>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                          Sales Report
-                        </h2>
-                        <p className="text-xs text-[#64748B]">
-                          Last 7 days order revenue (excluding cancelled &amp; returned)
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setTab('finance')}
-                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] text-[#1E242B] dark:text-white"
-                      >
-                        Details
-                      </button>
-                    </div>
-
-                    <div className="w-full overflow-hidden">
-                      <svg
-                        viewBox={`0 0 ${salesChart.width} ${salesChart.height}`}
-                        className="w-full h-44"
-                        role="img"
-                        aria-label="7-day order revenue trend"
-                      >
-                        <defs>
-                          <linearGradient id="nzSalesGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#6366F1" stopOpacity="0.22" />
-                            <stop offset="100%" stopColor="#6366F1" stopOpacity="0.01" />
-                          </linearGradient>
-                        </defs>
-                        {[0.25, 0.5, 0.75].map((ratio) => (
-                          <line
-                            key={ratio}
-                            x1={14}
-                            x2={salesChart.width - 14}
-                            y1={18 + ratio * (salesChart.height - 36)}
-                            y2={18 + ratio * (salesChart.height - 36)}
-                            stroke="#E5E7EB"
-                            strokeDasharray="4 4"
-                            strokeWidth="1"
-                          />
-                        ))}
-                        <path d={salesChart.areaPath} fill="url(#nzSalesGrad)" />
-                        <path
-                          d={salesChart.linePath}
-                          fill="none"
-                          stroke="#6366F1"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        {salesChart.pts.map((pt) => (
-                          <circle
-                            key={pt.label}
-                            cx={pt.x}
-                            cy={pt.y}
-                            r="3.5"
-                            fill="#FFFFFF"
-                            stroke="#6366F1"
-                            strokeWidth="2"
-                          >
-                            <title>{`${pt.label}: PKR ${pt.value.toLocaleString()}`}</title>
-                          </circle>
-                        ))}
-                      </svg>
-                      <div className="flex justify-between text-[11px] text-[#64748B] px-2 pt-1 font-mono-tabular">
-                        {salesChart.buckets.map((b) => (
-                          <span key={b.label}>{b.label}</span>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
-                      <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10">
-                        <p className="text-[11px] text-[#64748B]">Last 7 Days</p>
-                        <p className="font-mono-tabular text-base font-bold text-[#1E242B] dark:text-white mt-0.5">
-                          PKR {metrics.weeklySales.toLocaleString()}
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10">
-                        <p className="text-[11px] text-[#64748B]">Last 30 Days</p>
-                        <p className="font-mono-tabular text-base font-bold text-[#1E242B] dark:text-white mt-0.5">
-                          PKR {metrics.monthlySales.toLocaleString()}
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10">
-                        <p className="text-[11px] text-[#64748B]">Valid Order Total</p>
-                        <p className="font-mono-tabular text-base font-bold text-[#1E242B] dark:text-white mt-0.5">
-                          PKR {metrics.orderValueTotal.toLocaleString()}
-                        </p>
-                      </div>
-                    </div>
-                  </section>
+                  {/* Recharts Sales Overview: Daily Order Volume & Top-Selling Categories */}
+                  <SalesOverviewDashboard
+                    orders={orders}
+                    products={allProducts}
+                    categories={allCategories}
+                    onViewFinance={() => setTab('finance')}
+                  />
                 </div>
 
                 {/* Right 4 Columns: Top Customers + Recent Activities */}
@@ -1077,20 +1090,22 @@ export const AdminDashboardPage: React.FC = () => {
                   <section className={`${cardCls} p-5 space-y-4`}>
                     <div className="flex items-center justify-between">
                       <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                        Top Customers
+                        {isUr ? 'اہم کسٹمرز' : 'Top Customers'}
                       </h2>
                       <button
                         type="button"
                         onClick={() => setTab('customers')}
                         className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
                       >
-                        See All
+                        {isUr ? 'سب دیکھیں' : 'See All'}
                       </button>
                     </div>
 
                     {topCustomers.length === 0 ? (
                       <p className="text-xs text-[#64748B] py-6 text-center">
-                        Top buyers will appear here automatically once real customer orders are placed.
+                        {isUr
+                          ? 'کسٹمر آرڈرز موصول ہونے کے بعد اہم خریدار خود بخود یہاں نظر آئیں گے۔'
+                          : 'Top buyers will appear here automatically once real customer orders are placed.'}
                       </p>
                     ) : (
                       <div className="space-y-3">
@@ -1105,7 +1120,8 @@ export const AdminDashboardPage: React.FC = () => {
                                   {c.name}
                                 </p>
                                 <p className="text-[11px] text-[#64748B] truncate">
-                                  {c.ordersCount} {c.ordersCount === 1 ? 'Purchase' : 'Purchases'} · {c.city || 'Pakistan'}
+                                  <span className="font-mono-tabular">{c.ordersCount}</span>{' '}
+                                  {isUr ? 'خریداری' : c.ordersCount === 1 ? 'Purchase' : 'Purchases'} · {c.city || (isUr ? 'پاکستان' : 'Pakistan')}
                                 </p>
                               </div>
                             </div>
@@ -1123,10 +1139,11 @@ export const AdminDashboardPage: React.FC = () => {
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                          Recent Activities
+                          {isUr ? 'حالیہ سرگرمیاں' : 'Recent Activities'}
                         </h2>
                         <p className="text-[11px] text-[#64748B]">
-                          {recentActivities.length} live store events
+                          <span className="font-mono-tabular">{recentActivities.length}</span>{' '}
+                          {isUr ? 'لائیو اسٹور ایونٹس' : 'live store events'}
                         </p>
                       </div>
                       <button
@@ -1134,7 +1151,7 @@ export const AdminDashboardPage: React.FC = () => {
                         onClick={() => setTab('audit')}
                         className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
                       >
-                        See All
+                        {isUr ? 'سب دیکھیں' : 'See All'}
                       </button>
                     </div>
 
@@ -1150,14 +1167,14 @@ export const AdminDashboardPage: React.FC = () => {
                               : 'text-[#64748B]'
                           }`}
                         >
-                          {f === 'all' ? 'All Recent' : 'Today'}
+                          {f === 'all' ? (isUr ? 'تمام حالیہ' : 'All Recent') : isUr ? 'آج' : 'Today'}
                         </button>
                       ))}
                     </div>
 
                     {recentActivities.length === 0 ? (
                       <p className="text-xs text-[#64748B] py-5 text-center">
-                        No activity recorded for this filter yet.
+                        {isUr ? 'اس فلٹر کے لیے ابھی کوئی سرگرمی ریکارڈ نہیں ہوئی۔' : 'No activity recorded for this filter yet.'}
                       </p>
                     ) : (
                       <div className="space-y-3">
@@ -1195,6 +1212,8 @@ export const AdminDashboardPage: React.FC = () => {
                                     hour: '2-digit',
                                     minute: '2-digit',
                                   })
+                                : isUr
+                                ? 'لائیو'
                                 : 'Live'}
                             </span>
                           </div>
@@ -1211,7 +1230,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <TrendingUp className="w-4 h-4 text-[#6366F1]" />
                     <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                      Top Selling Products
+                      {isUr ? 'زیادہ فروخت ہونے والی مصنوعات' : 'Top Selling Products'}
                     </h2>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1221,7 +1240,7 @@ export const AdminDashboardPage: React.FC = () => {
                         type="text"
                         value={headerSearch}
                         onChange={(e) => setHeaderSearch(e.target.value)}
-                        placeholder="Search Products..."
+                        placeholder={isUr ? 'مصنوعات تلاش کریں...' : 'Search Products...'}
                         className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]"
                       />
                     </div>
@@ -1230,76 +1249,86 @@ export const AdminDashboardPage: React.FC = () => {
                       onClick={() => setTab('products')}
                       className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
                     >
-                      Manage Catalog
+                      {isUr ? 'کیٹلاگ منظم کریں' : 'Manage Catalog'}
                     </button>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
-                    <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-left text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
+                    <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-start text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
                       <tr>
-                        <th className="p-3.5 font-medium">Product</th>
-                        <th className="p-3.5 font-medium">Category</th>
-                        <th className="p-3.5 font-medium">Price</th>
-                        <th className="p-3.5 font-medium">Stock</th>
-                        <th className="p-3.5 font-medium">Sold</th>
-                        <th className="p-3.5 font-medium">Status</th>
+                        <th className="p-3.5 font-medium">{isUr ? 'پروڈکٹ' : 'Product'}</th>
+                        <th className="p-3.5 font-medium">{isUr ? 'کیٹیگری' : 'Category'}</th>
+                        <th className="p-3.5 font-medium">{isUr ? 'قیمت' : 'Price'}</th>
+                        <th className="p-3.5 font-medium">{isUr ? 'اسٹاک' : 'Stock'}</th>
+                        <th className="p-3.5 font-medium">{isUr ? 'فروخت' : 'Sold'}</th>
+                        <th className="p-3.5 font-medium">{isUr ? 'اسٹیٹس' : 'Status'}</th>
                         <th className="p-3.5 font-medium"></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
-                      {topSellingProducts.map((p) => (
-                        <tr key={p.id} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
-                          <td className="p-3.5">
-                            <div className="flex items-center gap-3">
-                              {p.images?.[0] ? (
-                                <img
-                                  src={p.images[0]}
-                                  alt={p.nameEn}
-                                  className="w-9 h-9 rounded-lg object-cover bg-[#F4F2EE] border border-[#E5E7EB] dark:border-white/10 shrink-0"
-                                />
-                              ) : (
-                                <div className="w-9 h-9 rounded-lg bg-[#F4F2EE] dark:bg-white/5 shrink-0" />
-                              )}
-                              <div>
-                                <p className="font-semibold text-[#1E242B] dark:text-white">{p.nameEn}</p>
-                                <p className="font-mono-tabular text-[11px] text-[#64748B]">{p.code}</p>
+                      {topSellingProducts.map((p) => {
+                        const title = getLocalizedProductTitle(p, language);
+                        const thumbUrl = getProductCardThumbUrl(p);
+                        return (
+                          <tr key={p.id} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
+                            <td className="p-3.5">
+                              <div className="flex items-center gap-3">
+                                {thumbUrl ? (
+                                  <img
+                                    src={thumbUrl}
+                                    alt={title}
+                                    loading="lazy"
+                                    className="w-9 h-9 rounded-lg object-cover bg-[#F4F2EE] border border-[#E5E7EB] dark:border-white/10 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-9 h-9 rounded-lg bg-[#F4F2EE] dark:bg-white/5 shrink-0" />
+                                )}
+                                <div>
+                                  <p className="font-semibold text-[#1E242B] dark:text-white">{title}</p>
+                                  <p className="font-mono-tabular text-[11px] text-[#64748B]">{p.code}</p>
+                                </div>
                               </div>
-                            </div>
-                          </td>
-                          <td className="p-3.5 capitalize text-[#64748B]">{p.categorySlug}</td>
-                          <td className="p-3.5 font-mono-tabular font-semibold">
-                            PKR {(p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice).toLocaleString()}
-                          </td>
-                          <td className="p-3.5 font-mono-tabular">{p.stockQuantity}</td>
-                          <td className="p-3.5 font-mono-tabular">{p.salesCount || 0}</td>
-                          <td className="p-3.5">
-                            <span
-                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
-                                p.published
-                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                  : 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300'
-                              }`}
-                            >
-                              {p.published ? 'Published' : 'Draft'}
-                            </span>
-                          </td>
-                          <td className="p-3.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setTab('products')}
-                              className="text-[#6366F1] hover:underline inline-flex items-center gap-0.5 font-medium"
-                            >
-                              <span>Edit</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="p-3.5 capitalize text-[#64748B]">{p.categorySlug}</td>
+                            <td className="p-3.5 font-mono-tabular font-semibold">
+                              PKR {(p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice).toLocaleString()}
+                            </td>
+                            <td className="p-3.5 font-mono-tabular">{p.stockQuantity}</td>
+                            <td className="p-3.5 font-mono-tabular">{p.salesCount || 0}</td>
+                            <td className="p-3.5">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                                  p.published
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    : 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300'
+                                }`}
+                              >
+                                {p.published ? (isUr ? 'شائع شدہ' : 'Published') : isUr ? 'ڈرافٹ' : 'Draft'}
+                              </span>
+                            </td>
+                            <td className="p-3.5 text-end">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingProduct(p);
+                                  setTab('ai-assistant');
+                                }}
+                                className="text-[#6366F1] hover:underline inline-flex items-center gap-0.5 font-medium"
+                              >
+                                <span>{isUr ? 'ترمیم' : 'Edit'}</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                       {topSellingProducts.length === 0 && (
                         <tr>
                           <td colSpan={7} className="p-8 text-center text-[#64748B]">
-                            No products added yet. Click &ldquo;Add Product&rdquo; above to publish your first NikZorah item.
+                            {isUr
+                              ? 'ابھی کوئی پروڈکٹ شامل نہیں کی گئی۔ پہلی پروڈکٹ شامل کرنے کے لیے اوپر "نیا پروڈکٹ شامل کریں" پر کلک کریں۔'
+                              : 'No products added yet. Click "Add Product" above to publish your first NikZorah item.'}
                           </td>
                         </tr>
                       )}
@@ -1315,6 +1344,12 @@ export const AdminDashboardPage: React.FC = () => {
               allProducts={allProducts}
               allCategories={allCategories}
               geminiConfigured={Boolean(integrationStatus?.geminiAi?.configured)}
+              editingProduct={editingProduct}
+              onClearEditingProduct={() => setEditingProduct(null)}
+              onProductSaved={() => {
+                setEditingProduct(null);
+                setTab('products');
+              }}
               onAudit={recordAudit}
             />
           )}
@@ -1328,6 +1363,14 @@ export const AdminDashboardPage: React.FC = () => {
               allProducts={allProducts}
               allCategories={allCategories}
               searchQuery={headerSearch}
+              onAddNewProduct={() => {
+                setEditingProduct(null);
+                setTab('ai-assistant');
+              }}
+              onEditProduct={(prod) => {
+                setEditingProduct(prod);
+                setTab('ai-assistant');
+              }}
               onAudit={recordAudit}
             />
           )}
@@ -1336,28 +1379,32 @@ export const AdminDashboardPage: React.FC = () => {
             <AdminOrdersTab orders={orders} searchQuery={headerSearch} onAudit={recordAudit} />
           )}
 
+          {tab === 'performance' && (
+            <PerformanceMonitorPanel allProducts={allProducts} />
+          )}
+
           {tab === 'inventory' && (
             <div className="space-y-4">
               <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                Inventory Stock Control
+                {isUr ? 'انوینٹری اسٹاک کنٹرول' : 'Inventory Stock Control'}
               </h2>
               <div className={`${cardCls} overflow-x-auto`}>
                 <table className="w-full text-xs">
-                  <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-left text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
+                  <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-start text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
                     <tr>
                       <th className="p-3.5 font-medium">SKU</th>
-                      <th className="p-3.5 font-medium">Product</th>
-                      <th className="p-3.5 font-medium">Stock</th>
-                      <th className="p-3.5 font-medium">Quick Adjust</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'پروڈکٹ' : 'Product'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'اسٹاک' : 'Stock'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'فوری تبدیلی' : 'Quick Adjust'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
                     {allProducts.map((p) => (
                       <tr key={p.id}>
                         <td className="p-3.5 font-mono-tabular text-[#64748B]">{p.code}</td>
-                        <td className="p-3.5 font-medium">{p.nameEn}</td>
+                        <td className="p-3.5 font-medium">{getLocalizedProductTitle(p, language)}</td>
                         <td className="p-3.5 font-mono-tabular font-semibold">{p.stockQuantity}</td>
-                        <td className="p-3.5 flex gap-2">
+                        <td className="p-3.5 flex gap-2" dir="ltr">
                           <button
                             type="button"
                             onClick={async () => {
@@ -1372,7 +1419,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 actorUid: user.uid,
                                 createdAt: serverTimestamp(),
                               });
-                              showToast('Stock increased by 5.', 'success');
+                              showToast(isUr ? 'اسٹاک میں 5 کا اضافہ ہو گیا۔' : 'Stock increased by 5.', 'success');
                             }}
                             className="px-3 py-1 rounded-lg bg-[#6366F1] text-white font-medium hover:bg-[#4F46E5]"
                           >
@@ -1393,7 +1440,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   actorUid: user.uid,
                                   createdAt: serverTimestamp(),
                                 });
-                                showToast('Stock reduced by 1.', 'info');
+                                showToast(isUr ? 'اسٹاک میں 1 کی کمی کر دی گئی۔' : 'Stock reduced by 1.', 'info');
                               }}
                               className="px-3 py-1 rounded-lg border border-[#E5E7EB] dark:border-white/15 font-medium"
                             >
@@ -1406,7 +1453,7 @@ export const AdminDashboardPage: React.FC = () => {
                     {allProducts.length === 0 && (
                       <tr>
                         <td colSpan={4} className="p-8 text-center text-[#64748B]">
-                          No products in inventory yet.
+                          {isUr ? 'انوینٹری میں ابھی کوئی پروڈکٹ موجود نہیں۔' : 'No products in inventory yet.'}
                         </td>
                       </tr>
                     )}
@@ -1420,21 +1467,24 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="space-y-4">
               <div>
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  Verified Customers ({topCustomers.length})
+                  {isUr ? 'تصدیق شدہ کسٹمرز' : 'Verified Customers'}{' '}
+                  (<span className="font-mono-tabular">{topCustomers.length}</span>)
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  Live buyer directory aggregated directly from completed and active Firestore orders.
+                  {isUr
+                    ? 'مکمل اور فعال فائر اسٹور آرڈرز سے براہِ راست تیار کردہ خریداروں کی فہرست۔'
+                    : 'Live buyer directory aggregated directly from completed and active Firestore orders.'}
                 </p>
               </div>
               <div className={`${cardCls} overflow-x-auto`}>
                 <table className="w-full text-xs">
-                  <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-left text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
+                  <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-start text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
                     <tr>
-                      <th className="p-3.5 font-medium">Customer</th>
-                      <th className="p-3.5 font-medium">Phone</th>
-                      <th className="p-3.5 font-medium">City</th>
-                      <th className="p-3.5 font-medium">Orders</th>
-                      <th className="p-3.5 font-medium">Total Spent</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'کسٹمر' : 'Customer'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'فون' : 'Phone'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'شہر' : 'City'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'آرڈرز' : 'Orders'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'کل خرچ' : 'Total Spent'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
@@ -1452,7 +1502,7 @@ export const AdminDashboardPage: React.FC = () => {
                     {topCustomers.length === 0 && (
                       <tr>
                         <td colSpan={5} className="p-8 text-center text-[#64748B]">
-                          No customer purchases recorded yet.
+                          {isUr ? 'ابھی تک کوئی کسٹمر آرڈر ریکارڈ نہیں ہوا۔' : 'No customer purchases recorded yet.'}
                         </td>
                       </tr>
                     )}
@@ -1476,33 +1526,35 @@ export const AdminDashboardPage: React.FC = () => {
                     updatedAt: serverTimestamp(),
                   });
                   recordAudit('ASSIGN_ROLE', `staffRoles/${newStaff.uid}`, `${newStaff.email} -> ${newStaff.role}`);
-                  showToast('Staff RBAC role assigned.', 'success');
+                  showToast(isUr ? 'اسٹاف RBAC کردار تفویض کر دیا گیا۔' : 'Staff RBAC role assigned.', 'success');
                 }}
                 className={`${cardCls} p-6 space-y-4`}
               >
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  Assign Staff Role (RBAC)
+                  {isUr ? 'اسٹاف کا کردار تفویض کریں (RBAC)' : 'Assign Staff Role (RBAC)'}
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <input
                     required
+                    dir="ltr"
                     value={newStaff.uid}
                     onChange={(e) => setNewStaff({ ...newStaff, uid: e.target.value })}
-                    placeholder="Firebase User UID *"
+                    placeholder={isUr ? 'فائر بیس یوزر UID *' : 'Firebase User UID *'}
                     className={`${inputCls} font-mono-tabular`}
                   />
                   <input
                     required
                     type="email"
+                    dir="ltr"
                     value={newStaff.email}
                     onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
-                    placeholder="Staff Email *"
+                    placeholder={isUr ? 'اسٹاف ای میل *' : 'Staff Email *'}
                     className={inputCls}
                   />
                   <input
                     value={newStaff.displayName}
                     onChange={(e) => setNewStaff({ ...newStaff, displayName: e.target.value })}
-                    placeholder="Staff Name"
+                    placeholder={isUr ? 'اسٹاف کا نام' : 'Staff Name'}
                     className={inputCls}
                   />
                   <select
@@ -1510,17 +1562,17 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value as StaffRoleType })}
                     className={inputCls}
                   >
-                    <option value="super_admin">Super Admin</option>
-                    <option value="product_manager">Product Manager</option>
-                    <option value="order_manager">Order Manager</option>
-                    <option value="inventory_manager">Inventory Manager</option>
-                    <option value="customer_support">Customer Support</option>
-                    <option value="marketing_manager">Marketing Manager</option>
-                    <option value="accountant">Accountant</option>
+                    <option value="super_admin">{isUr ? 'سپر ایڈمن' : 'Super Admin'}</option>
+                    <option value="product_manager">{isUr ? 'پروڈکٹ مینیجر' : 'Product Manager'}</option>
+                    <option value="order_manager">{isUr ? 'آرڈر مینیجر' : 'Order Manager'}</option>
+                    <option value="inventory_manager">{isUr ? 'انوینٹری مینیجر' : 'Inventory Manager'}</option>
+                    <option value="customer_support">{isUr ? 'کسٹمر سپورٹ' : 'Customer Support'}</option>
+                    <option value="marketing_manager">{isUr ? 'مارکیٹنگ مینیجر' : 'Marketing Manager'}</option>
+                    <option value="accountant">{isUr ? 'اکاؤنٹنٹ' : 'Accountant'}</option>
                   </select>
                 </div>
                 <button type="submit" className={primaryBtnCls}>
-                  Save Staff Role
+                  {isUr ? 'اسٹاف کردار محفوظ کریں' : 'Save Staff Role'}
                 </button>
               </form>
 
@@ -1530,7 +1582,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <span className="font-medium">
                       {sr.displayName || sr.email} <span className="text-[#6366F1]">({sr.role})</span>
                     </span>
-                    <span className="font-mono-tabular text-[#64748B]">{sr.uid}</span>
+                    <span dir="ltr" className="font-mono-tabular text-[#64748B]">{sr.uid}</span>
                   </div>
                 ))}
               </div>
@@ -1551,18 +1603,19 @@ export const AdminDashboardPage: React.FC = () => {
                     updatedAt: serverTimestamp(),
                   });
                   setNewCoupon({ code: '', discountType: 'percentage', value: 10, minOrderAmount: 0 });
-                  showToast('Coupon created.', 'success');
+                  showToast(isUr ? 'ڈسکاؤنٹ کوپن بنا دیا گیا۔' : 'Coupon created.', 'success');
                 }}
                 className={`${cardCls} p-6 space-y-3.5`}
               >
                 <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                  Create Discount Coupon
+                  {isUr ? 'ڈسکاؤنٹ کوپن بنائیں' : 'Create Discount Coupon'}
                 </h2>
                 <input
                   required
+                  dir="ltr"
                   value={newCoupon.code}
                   onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value })}
-                  placeholder="CODE (e.g. NIKZORAH10)"
+                  placeholder={isUr ? 'کوڈ (مثلاً NIKZORAH10)' : 'CODE (e.g. NIKZORAH10)'}
                   className={`${inputCls} w-full uppercase font-mono-tabular`}
                 />
                 <div className="grid grid-cols-2 gap-2.5">
@@ -1571,11 +1624,12 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) => setNewCoupon({ ...newCoupon, discountType: e.target.value })}
                     className={inputCls}
                   >
-                    <option value="percentage">Percentage %</option>
-                    <option value="fixed">Fixed PKR</option>
+                    <option value="percentage">{isUr ? 'فیصد %' : 'Percentage %'}</option>
+                    <option value="fixed">{isUr ? 'مقررہ رقم PKR' : 'Fixed PKR'}</option>
                   </select>
                   <input
                     type="number"
+                    dir="ltr"
                     required
                     value={newCoupon.value}
                     onChange={(e) => setNewCoupon({ ...newCoupon, value: Number(e.target.value) })}
@@ -1583,7 +1637,7 @@ export const AdminDashboardPage: React.FC = () => {
                   />
                 </div>
                 <button type="submit" className={primaryBtnCls}>
-                  Save Coupon
+                  {isUr ? 'کوپن محفوظ کریں' : 'Save Coupon'}
                 </button>
                 <div className="pt-3 space-y-1.5 text-xs">
                   {coupons.map((c) => (
@@ -1591,7 +1645,7 @@ export const AdminDashboardPage: React.FC = () => {
                       key={c.id}
                       className="flex items-center justify-between py-1.5 border-b border-[#E5E7EB] dark:border-white/10"
                     >
-                      <span className="font-mono-tabular font-semibold">
+                      <span dir="ltr" className="font-mono-tabular font-semibold">
                         {c.code} — {c.value}
                         {c.discountType === 'percentage' ? '%' : ' PKR'}
                       </span>
@@ -1600,7 +1654,7 @@ export const AdminDashboardPage: React.FC = () => {
                         onClick={() => deleteDoc(doc(db, 'coupons', c.id))}
                         className="text-red-500 hover:underline"
                       >
-                        Remove
+                        {isUr ? 'ہٹائیں' : 'Remove'}
                       </button>
                     </div>
                   ))}
@@ -1616,28 +1670,28 @@ export const AdminDashboardPage: React.FC = () => {
                     updatedAt: serverTimestamp(),
                   });
                   setNewBanner({ titleEn: '', titleUr: '', subtitleEn: '', linkUrl: '/shop' });
-                  showToast('Promotional banner published.', 'success');
+                  showToast(isUr ? 'پروموشنل بینر شائع کر دیا گیا۔' : 'Promotional banner published.', 'success');
                 }}
                 className={`${cardCls} p-6 space-y-3.5`}
               >
                 <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                  Publish Campaign Banner
+                  {isUr ? 'کیمپین بینر شائع کریں' : 'Publish Campaign Banner'}
                 </h2>
                 <input
                   required
                   value={newBanner.titleEn}
                   onChange={(e) => setNewBanner({ ...newBanner, titleEn: e.target.value })}
-                  placeholder="Banner Headline (English)"
+                  placeholder={isUr ? 'بینر عنوان (انگریزی)' : 'Banner Headline (English)'}
                   className={`${inputCls} w-full`}
                 />
                 <input
                   value={newBanner.subtitleEn}
                   onChange={(e) => setNewBanner({ ...newBanner, subtitleEn: e.target.value })}
-                  placeholder="Subtitle"
+                  placeholder={isUr ? 'ذیلی عنوان' : 'Subtitle'}
                   className={`${inputCls} w-full`}
                 />
                 <button type="submit" className={primaryBtnCls}>
-                  Publish Banner
+                  {isUr ? 'بینر شائع کریں' : 'Publish Banner'}
                 </button>
                 <div className="pt-3 space-y-1.5 text-xs">
                   {banners.map((b) => (
@@ -1651,7 +1705,7 @@ export const AdminDashboardPage: React.FC = () => {
                         onClick={() => deleteDoc(doc(db, 'banners', b.id))}
                         className="text-red-500 hover:underline"
                       >
-                        Delete
+                        {isUr ? 'حذف کریں' : 'Delete'}
                       </button>
                     </div>
                   ))}
@@ -1664,14 +1718,18 @@ export const AdminDashboardPage: React.FC = () => {
             <div className={`${cardCls} p-6 space-y-4`}>
               <div>
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  Customer Review Moderation
+                  {isUr ? 'کسٹمر ریویوز کی منظوری' : 'Customer Review Moderation'}
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  Verified buyer reviews stay pending until approved for the product detail page.
+                  {isUr
+                    ? 'تصدیق شدہ خریداروں کے تبصرے پروڈکٹ کے صفحے پر ظاہر ہونے سے پہلے منظوری کے منتظر رہتے ہیں۔'
+                    : 'Verified buyer reviews stay pending until approved for the product detail page.'}
                 </p>
               </div>
               {reviews.length === 0 ? (
-                <p className="text-xs text-[#64748B] py-4">No customer reviews submitted yet.</p>
+                <p className="text-xs text-[#64748B] py-4">
+                  {isUr ? 'ابھی تک کوئی کسٹمر ریویو جمع نہیں کروایا گیا۔' : 'No customer reviews submitted yet.'}
+                </p>
               ) : (
                 <div className="space-y-3">
                   {reviews.map((r) => (
@@ -1681,7 +1739,7 @@ export const AdminDashboardPage: React.FC = () => {
                     >
                       <div>
                         <p className="font-semibold text-[#1E242B] dark:text-white">
-                          {r.authorName} ({r.rating}★)
+                          {r.authorName} (<span dir="ltr">{r.rating}★</span>)
                         </p>
                         <p className="text-[#64748B] mt-0.5">{r.comment}</p>
                       </div>
@@ -1692,11 +1750,11 @@ export const AdminDashboardPage: React.FC = () => {
                             onClick={() => updateDoc(doc(db, 'reviews', r.id), { approved: true })}
                             className={primaryBtnCls}
                           >
-                            Approve
+                            {isUr ? 'منظور کریں' : 'Approve'}
                           </button>
                         ) : (
                           <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-medium">
-                            Approved
+                            {isUr ? 'منظور شدہ' : 'Approved'}
                           </span>
                         )}
                         <button
@@ -1704,7 +1762,7 @@ export const AdminDashboardPage: React.FC = () => {
                           onClick={() => deleteDoc(doc(db, 'reviews', r.id))}
                           className="px-2.5 py-1 rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
                         >
-                          Delete
+                          {isUr ? 'حذف کریں' : 'Delete'}
                         </button>
                       </div>
                     </div>
@@ -1718,32 +1776,32 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="space-y-6">
               <form onSubmit={handleSaveCms} className={`${cardCls} p-6 space-y-4`}>
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  Website Content &amp; Store Settings
+                  {isUr ? 'ویب سائٹ مواد اور اسٹور کی ترتیبات' : 'Website Content & Store Settings'}
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <input
                     value={cmsForm.announcementEn}
                     onChange={(e) => setCmsForm({ ...cmsForm, announcementEn: e.target.value })}
-                    placeholder="Announcement Bar (EN)"
+                    placeholder={isUr ? 'اعلان بار (انگریزی)' : 'Announcement Bar (EN)'}
                     className={inputCls}
                   />
                   <input
                     value={cmsForm.announcementUr}
                     onChange={(e) => setCmsForm({ ...cmsForm, announcementUr: e.target.value })}
-                    placeholder="Announcement Bar (UR)"
+                    placeholder={isUr ? 'اعلان بار (اردو)' : 'Announcement Bar (UR)'}
                     dir="rtl"
                     className={inputCls}
                   />
                   <input
                     value={cmsForm.heroHeadlineEn}
                     onChange={(e) => setCmsForm({ ...cmsForm, heroHeadlineEn: e.target.value })}
-                    placeholder="Hero Headline (EN)"
+                    placeholder={isUr ? 'ہیرو ہیڈلائن (انگریزی)' : 'Hero Headline (EN)'}
                     className={inputCls}
                   />
                   <input
                     value={cmsForm.heroHeadlineUr}
                     onChange={(e) => setCmsForm({ ...cmsForm, heroHeadlineUr: e.target.value })}
-                    placeholder="Hero Headline (UR)"
+                    placeholder={isUr ? 'ہیرو ہیڈلائن (اردو)' : 'Hero Headline (UR)'}
                     dir="rtl"
                     className={inputCls}
                   />
@@ -1752,7 +1810,7 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) =>
                       setCmsForm({ ...cmsForm, featuredCollectionsTitleEn: e.target.value })
                     }
-                    placeholder="Featured Collections Heading (EN, default: Featured Collections)"
+                    placeholder={isUr ? 'فیچرڈ کلیکشنز عنوان (انگریزی)' : 'Featured Collections Heading (EN, default: Featured Collections)'}
                     className={inputCls}
                   />
                   <input
@@ -1760,54 +1818,60 @@ export const AdminDashboardPage: React.FC = () => {
                     onChange={(e) =>
                       setCmsForm({ ...cmsForm, featuredCollectionsTitleUr: e.target.value })
                     }
-                    placeholder="Featured Collections Heading (اردو)"
+                    placeholder={isUr ? 'فیچرڈ کلیکشنز عنوان (اردو)' : 'Featured Collections Heading (اردو)'}
                     dir="rtl"
                     className={inputCls}
                   />
                   <input
+                    dir="ltr"
                     value={cmsForm.logoUrl || ''}
                     onChange={(e) => setCmsForm({ ...cmsForm, logoUrl: e.target.value })}
-                    placeholder="Official NikZorah Logo Image URL (optional)"
+                    placeholder={isUr ? 'آفیشل نک زورا لوگو امیج URL (اختیاری)' : 'Official NikZorah Logo Image URL (optional)'}
                     className={inputCls}
                   />
                   <input
+                    dir="ltr"
                     value={cmsForm.whatsappNumber}
                     onChange={(e) => setCmsForm({ ...cmsForm, whatsappNumber: e.target.value })}
-                    placeholder="Customer Care WhatsApp (03065257564)"
+                    placeholder={isUr ? 'کسٹمر کیئر واٹس ایپ (03065257564)' : 'Customer Care WhatsApp (03065257564)'}
                     className={`${inputCls} font-mono-tabular`}
                   />
                   <div>
                     <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                      Default Shipping Fee (PKR)
+                      {isUr ? 'ڈیفالٹ شپنگ فیس (PKR)' : 'Default Shipping Fee (PKR)'}
                     </label>
                     <input
                       type="number"
+                      dir="ltr"
                       min={0}
                       value={cmsForm.shippingFeePkr}
                       onChange={(e) => setCmsForm({ ...cmsForm, shippingFeePkr: Number(e.target.value) })}
-                      placeholder="Shipping Fee PKR"
+                      placeholder={isUr ? 'شپنگ فیس PKR' : 'Shipping Fee PKR'}
                       className={`${inputCls} w-full font-mono-tabular`}
                     />
                   </div>
                   <div>
                     <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                      Free Shipping Threshold (PKR)
+                      {isUr ? 'مفت شپنگ کی حد (PKR)' : 'Free Shipping Threshold (PKR)'}
                     </label>
                     <input
                       type="number"
+                      dir="ltr"
                       min={0}
                       value={cmsForm.freeShippingThresholdPkr}
                       onChange={(e) =>
                         setCmsForm({ ...cmsForm, freeShippingThresholdPkr: Number(e.target.value) })
                       }
-                      placeholder="Free Shipping Threshold PKR"
+                      placeholder={isUr ? 'مفت شپنگ کی حد PKR' : 'Free Shipping Threshold PKR'}
                       className={`${inputCls} w-full font-mono-tabular`}
                     />
                   </div>
                 </div>
                 <div>
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Manual Courier Options for Checkout &amp; Order Dispatch (comma-separated)
+                    {isUr
+                      ? 'چیک آؤٹ اور آرڈر ڈسپیچ کے لیے دستی کوریئر اختیارات (کوما سے الگ کریں)'
+                      : 'Manual Courier Options for Checkout & Order Dispatch (comma-separated)'}
                   </label>
                   <input
                     value={courierOptionsText}
@@ -1820,12 +1884,12 @@ export const AdminDashboardPage: React.FC = () => {
                   rows={3}
                   value={cmsForm.aboutUsEn}
                   onChange={(e) => setCmsForm({ ...cmsForm, aboutUsEn: e.target.value })}
-                  placeholder="About Us (EN)"
+                  placeholder={isUr ? 'ہمارے بارے میں (انگریزی)' : 'About Us (EN)'}
                   className={`${inputCls} w-full`}
                 />
                 <div className="flex flex-wrap items-center gap-3">
                   <button type="submit" className={primaryBtnCls}>
-                    Save Storefront &amp; Shipping Settings
+                    {isUr ? 'اسٹور فرنٹ اور شپنگ کی ترتیبات محفوظ کریں' : 'Save Storefront & Shipping Settings'}
                   </button>
                   <button
                     type="button"
@@ -1833,116 +1897,138 @@ export const AdminDashboardPage: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] text-[#1E242B] dark:text-white transition-colors"
                   >
                     <Layers className="w-3.5 h-3.5 text-[#F06A28]" />
-                    <span>Manage Pinned Homepage Categories</span>
+                    <span>{isUr ? 'پن کی گئی ہوم پیج کیٹیگریز منظم کریں' : 'Manage Pinned Homepage Categories'}</span>
                   </button>
                 </div>
               </form>
+
+              <AdminPoliciesManager onAudit={recordAudit} />
             </div>
           )}
 
           {tab === 'support' && (
-            <div className="space-y-4">
-              <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                Customer Support Tickets
-              </h2>
-              {tickets.length === 0 ? (
-                <div className={`${cardCls} p-8 text-xs text-[#64748B]`}>
-                  No support tickets submitted yet.
-                </div>
-              ) : (
-                tickets.map((tk) => (
-                  <div key={tk.id} className={`${cardCls} p-5 space-y-3`}>
-                    <div className="flex justify-between items-center text-xs">
-                      <p className="font-semibold text-sm">
-                        {tk.subject} — {tk.customerName}
-                      </p>
-                      <select
-                        value={tk.status}
-                        onChange={(e) =>
-                          updateDoc(doc(db, 'supportTickets', tk.id), {
-                            status: e.target.value,
-                            updatedAt: serverTimestamp(),
-                          })
-                        }
-                        className={inputCls}
-                      >
-                        <option value="open">Open</option>
-                        <option value="in_progress">In Progress</option>
-                        <option value="resolved">Resolved</option>
-                        <option value="closed">Closed</option>
-                      </select>
-                    </div>
-                    <div className="flex gap-2">
-                      <input
-                        value={ticketReplyText[tk.id] || ''}
-                        onChange={(e) => setTicketReplyText({ ...ticketReplyText, [tk.id]: e.target.value })}
-                        placeholder="Reply as NikZorah Support..."
-                        className={`${inputCls} flex-1`}
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const txt = ticketReplyText[tk.id]?.trim();
-                          if (!txt) return;
-                          await addDoc(collection(db, 'supportTickets', tk.id, 'messages'), {
-                            senderId: user.uid,
-                            senderRole: 'staff',
-                            text: txt,
-                            createdAt: serverTimestamp(),
-                          });
-                          setTicketReplyText({ ...ticketReplyText, [tk.id]: '' });
-                          showToast('Support reply sent.', 'success');
-                        }}
-                        className={primaryBtnCls}
-                      >
-                        Send Reply
-                      </button>
-                    </div>
+            <div className="space-y-8">
+              <AdminSupportRequestsPanel
+                complaints={complaints}
+                returnRequests={returnRequests}
+                cancellationRequests={cancellationRequests}
+              />
+
+              <div className="space-y-4">
+                <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'کسٹمر سپورٹ ٹکٹس' : 'Customer Support Tickets'}
+                </h2>
+                {tickets.length === 0 ? (
+                  <div className={`${cardCls} p-8 text-xs text-[#64748B]`}>
+                    {isUr ? 'ابھی تک کوئی سپورٹ ٹکٹ جمع نہیں کروایا گیا۔' : 'No support tickets submitted yet.'}
                   </div>
-                ))
-              )}
+                ) : (
+                  tickets.map((tk) => (
+                    <div key={tk.id} className={`${cardCls} p-5 space-y-3`}>
+                      <div className="flex justify-between items-center text-xs">
+                        <p className="font-semibold text-sm">
+                          {tk.subject} — {tk.customerName}
+                        </p>
+                        <select
+                          value={tk.status}
+                          onChange={(e) =>
+                            updateDoc(doc(db, 'supportTickets', tk.id), {
+                              status: e.target.value,
+                              updatedAt: serverTimestamp(),
+                            })
+                          }
+                          className={inputCls}
+                        >
+                          <option value="open">{isUr ? 'کھلا' : 'Open'}</option>
+                          <option value="in_progress">{isUr ? 'جاری ہے' : 'In Progress'}</option>
+                          <option value="resolved">{isUr ? 'حل شدہ' : 'Resolved'}</option>
+                          <option value="closed">{isUr ? 'بند' : 'Closed'}</option>
+                        </select>
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          value={ticketReplyText[tk.id] || ''}
+                          onChange={(e) => setTicketReplyText({ ...ticketReplyText, [tk.id]: e.target.value })}
+                          placeholder={isUr ? 'نک زورا سپورٹ کے طور پر جواب لکھیں...' : 'Reply as NikZorah Support...'}
+                          className={`${inputCls} flex-1`}
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const txt = ticketReplyText[tk.id]?.trim();
+                            if (!txt) return;
+                            await addDoc(collection(db, 'supportTickets', tk.id, 'messages'), {
+                              senderId: user.uid,
+                              senderRole: 'staff',
+                              text: txt,
+                              createdAt: serverTimestamp(),
+                            });
+                            setTicketReplyText({ ...ticketReplyText, [tk.id]: '' });
+                            showToast(isUr ? 'سپورٹ جواب بھیج دیا گیا۔' : 'Support reply sent.', 'success');
+                          }}
+                          className={primaryBtnCls}
+                        >
+                          {isUr ? 'جواب بھیجیں' : 'Send Reply'}
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           )}
 
           {tab === 'finance' && (
             <div className="space-y-6">
               <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                Financial Accounting &amp; P&amp;L
+                {isUr ? 'مالیاتی حساب کتاب اور منافع و نقصان (P&L)' : 'Financial Accounting & P&L'}
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                 <div className={`${cardCls} p-4`}>
-                  <p className="text-xs text-[#64748B]">Order Value (Excl. Cancelled)</p>
-                  <p className="font-mono-tabular text-lg font-bold mt-1">
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'آرڈر ویلیو (منسوخ شدہ کے علاوہ)' : 'Order Value (Excl. Cancelled)'}
+                  </p>
+                  <p dir="ltr" className="font-mono-tabular text-lg font-bold mt-1">
                     PKR {metrics.orderValueTotal.toLocaleString()}
                   </p>
                 </div>
                 <div className={`${cardCls} p-4`}>
-                  <p className="text-xs text-[#64748B]">Actual Payments Collected</p>
-                  <p className="font-mono-tabular text-lg font-bold text-emerald-600 mt-1">
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'وصول شدہ اصل ادائیگیاں' : 'Actual Payments Collected'}
+                  </p>
+                  <p dir="ltr" className="font-mono-tabular text-lg font-bold text-emerald-600 mt-1">
                     PKR {metrics.collectedRevenue.toLocaleString()}
                   </p>
                 </div>
                 <div className={`${cardCls} p-4`}>
-                  <p className="text-xs text-[#64748B]">COD Pending Collection</p>
-                  <p className="font-mono-tabular text-lg font-bold text-[#6366F1] mt-1">
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'وصولی کی منتظر COD رقم' : 'COD Pending Collection'}
+                  </p>
+                  <p dir="ltr" className="font-mono-tabular text-lg font-bold text-[#6366F1] mt-1">
                     PKR {metrics.codPending.toLocaleString()}
                   </p>
                 </div>
                 <div className={`${cardCls} p-4`}>
-                  <p className="text-xs text-[#64748B]">Refunds Issued</p>
-                  <p className="font-mono-tabular text-lg font-bold mt-1">
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'جاری کردہ ریفنڈز' : 'Refunds Issued'}
+                  </p>
+                  <p dir="ltr" className="font-mono-tabular text-lg font-bold mt-1">
                     PKR {metrics.refundedTotal.toLocaleString()}
                   </p>
                 </div>
                 <div className={`${cardCls} p-4`}>
-                  <p className="text-xs text-[#64748B]">Total Expenses</p>
-                  <p className="font-mono-tabular text-lg font-bold text-red-600 mt-1">
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'کل اخراجات' : 'Total Expenses'}
+                  </p>
+                  <p dir="ltr" className="font-mono-tabular text-lg font-bold text-red-600 mt-1">
                     PKR {metrics.expensesTotal.toLocaleString()}
                   </p>
                 </div>
                 <div className={`${cardCls} p-4`}>
-                  <p className="text-xs text-[#64748B]">Net Collected Profit</p>
-                  <p className="font-mono-tabular text-lg font-bold mt-1">
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'خالص وصول شدہ منافع' : 'Net Collected Profit'}
+                  </p>
+                  <p dir="ltr" className="font-mono-tabular text-lg font-bold mt-1">
                     PKR {metrics.netProfit.toLocaleString()}
                   </p>
                 </div>
@@ -1958,12 +2044,12 @@ export const AdminDashboardPage: React.FC = () => {
                     createdAt: serverTimestamp(),
                   });
                   setNewExpense({ ...newExpense, description: '', amount: 0 });
-                  showToast('Expense recorded.', 'success');
+                  showToast(isUr ? 'خرچ ریکارڈ کر لیا گیا۔' : 'Expense recorded.', 'success');
                 }}
                 className={`${cardCls} p-6 space-y-3.5`}
               >
                 <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                  Record Business Expense
+                  {isUr ? 'کاروباری خرچ درج کریں' : 'Record Business Expense'}
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                   <select
@@ -1972,17 +2058,17 @@ export const AdminDashboardPage: React.FC = () => {
                     className={inputCls}
                   >
                     {[
-                      'Product Purchase',
-                      'Packaging',
-                      'Courier',
-                      'Advertising',
-                      'Marketing',
-                      'Staff Expenses',
-                      'Operating Expenses',
-                      'Other Expenses',
-                    ].map((c) => (
-                      <option key={c} value={c}>
-                        {c}
+                      ['Product Purchase', 'پروڈکٹ خریداری'],
+                      ['Packaging', 'پیکجنگ'],
+                      ['Courier', 'کوریئر'],
+                      ['Advertising', 'اشتہارات'],
+                      ['Marketing', 'مارکیٹنگ'],
+                      ['Staff Expenses', 'اسٹاف اخراجات'],
+                      ['Operating Expenses', 'آپریٹنگ اخراجات'],
+                      ['Other Expenses', 'دیگر اخراجات'],
+                    ].map(([val, urLabel]) => (
+                      <option key={val} value={val}>
+                        {isUr ? urLabel : val}
                       </option>
                     ))}
                   </select>
@@ -1990,21 +2076,22 @@ export const AdminDashboardPage: React.FC = () => {
                     required
                     value={newExpense.description}
                     onChange={(e) => setNewExpense({ ...newExpense, description: e.target.value })}
-                    placeholder="Description"
+                    placeholder={isUr ? 'تفصیل' : 'Description'}
                     className={`${inputCls} sm:col-span-2`}
                   />
                   <input
                     type="number"
+                    dir="ltr"
                     required
                     min={0}
                     value={newExpense.amount}
                     onChange={(e) => setNewExpense({ ...newExpense, amount: Number(e.target.value) })}
-                    placeholder="Amount PKR"
+                    placeholder={isUr ? 'رقم PKR' : 'Amount PKR'}
                     className={`${inputCls} font-mono-tabular`}
                   />
                 </div>
                 <button type="submit" className={primaryBtnCls}>
-                  Save Expense
+                  {isUr ? 'خرچ محفوظ کریں' : 'Save Expense'}
                 </button>
               </form>
             </div>
@@ -2016,13 +2103,17 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                      Current Mode: Cash on Delivery (COD) &amp; Manual Fulfillment
+                      {isUr
+                        ? 'موجودہ موڈ: کیش آن ڈیلیوری (COD) اور دستی تکمیل'
+                        : 'Current Mode: Cash on Delivery (COD) & Manual Fulfillment'}
                     </span>
                     <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white mt-1.5">
-                      Payment Gateway &amp; Courier Feature Flags
+                      {isUr ? 'ادائیگی گیٹ وے اور کوریئر فیچر فلیگز' : 'Payment Gateway & Courier Feature Flags'}
                     </h2>
                     <p className="text-xs text-[#64748B] mt-1 max-w-2xl">
-                      Enable or disable each payment gateway and courier API independently without requiring API keys, merchant IDs, or bank credentials during development.
+                      {isUr
+                        ? 'ہر ادائیگی گیٹ وے اور کوریئر API کو آزادانہ طور پر فعال یا غیر فعال کریں، بغیر کسی بیرونی API کیز یا بینک اسناد کی ضرورت کے۔'
+                        : 'Enable or disable each payment gateway and courier API independently without requiring API keys, merchant IDs, or bank credentials during development.'}
                     </p>
                   </div>
                   <button
@@ -2031,7 +2122,7 @@ export const AdminDashboardPage: React.FC = () => {
                     onClick={handleResetCodOnlyMode}
                     className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-emerald-500 transition-colors disabled:opacity-50"
                   >
-                    Reset to COD-Only Mode
+                    {isUr ? 'صرف COD موڈ پر ری سیٹ کریں' : 'Reset to COD-Only Mode'}
                   </button>
                 </div>
 
@@ -2040,33 +2131,33 @@ export const AdminDashboardPage: React.FC = () => {
                     [
                       {
                         key: 'cod' as keyof IntegrationFeatureFlags,
-                        title: 'Cash on Delivery (COD)',
-                        note: 'Primary active payment method',
+                        title: isUr ? 'کیش آن ڈیلیوری (COD)' : 'Cash on Delivery (COD)',
+                        note: isUr ? 'بنیادی فعال ادائیگی کا طریقہ' : 'Primary active payment method',
                       },
                       {
                         key: 'jazzcash' as keyof IntegrationFeatureFlags,
-                        title: 'JazzCash Gateway',
-                        note: 'External gateway (Optional)',
+                        title: isUr ? 'جاز کیش گیٹ وے' : 'JazzCash Gateway',
+                        note: isUr ? 'بیرونی گیٹ وے (اختیاری)' : 'External gateway (Optional)',
                       },
                       {
                         key: 'easypaisa' as keyof IntegrationFeatureFlags,
-                        title: 'Easypaisa Online',
-                        note: 'External gateway (Optional)',
+                        title: isUr ? 'ایزی پیسہ آن لائن' : 'Easypaisa Online',
+                        note: isUr ? 'بیرونی گیٹ وے (اختیاری)' : 'External gateway (Optional)',
                       },
                       {
                         key: 'stripe' as keyof IntegrationFeatureFlags,
-                        title: 'Stripe Card Checkout',
-                        note: 'External gateway (Optional)',
+                        title: isUr ? 'اسٹرائپ کارڈ چیک آؤٹ' : 'Stripe Card Checkout',
+                        note: isUr ? 'بیرونی گیٹ وے (اختیاری)' : 'External gateway (Optional)',
                       },
                       {
                         key: 'raast' as keyof IntegrationFeatureFlags,
-                        title: 'Raast Instant Pay',
-                        note: 'External bank rail (Optional)',
+                        title: isUr ? 'راست فوری ادائیگی' : 'Raast Instant Pay',
+                        note: isUr ? 'بیرونی بینک نظام (اختیاری)' : 'External bank rail (Optional)',
                       },
                       {
                         key: 'tcsCourier' as keyof IntegrationFeatureFlags,
-                        title: 'TCS Courier Live API',
-                        note: 'Manual dispatch used when OFF',
+                        title: isUr ? 'TCS کوریئر لائیو API' : 'TCS Courier Live API',
+                        note: isUr ? 'بند ہونے پر دستی ڈسپیچ استعمال ہوتا ہے' : 'Manual dispatch used when OFF',
                       },
                     ]
                   ).map((item) => {
@@ -2102,10 +2193,12 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="space-y-3">
                 <div>
                   <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                    Server Integration Registry (No Required Third-Party Keys)
+                    {isUr ? 'سرور انٹیگریشن رجسٹری (بغیر اضافی کیز کے)' : 'Server Integration Registry (No Required Third-Party Keys)'}
                   </h3>
                   <p className="text-xs text-[#64748B] mt-0.5">
-                    Firebase Auth, Firestore, COD Checkout, and WhatsApp Support (03065257564) operate with zero external payment or courier credentials.
+                    {isUr
+                      ? <>فائر بیس آتھ، فائر اسٹور، COD چیک آؤٹ اور واٹس ایپ سپورٹ (<span dir="ltr" className="font-mono-tabular">03065257564</span>) بغیر کسی بیرونی ادائیگی یا کوریئر کیز کے کام کرتے ہیں۔</>
+                      : 'Firebase Auth, Firestore, COD Checkout, and WhatsApp Support (03065257564) operate with zero external payment or courier credentials.'}
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2119,11 +2212,19 @@ export const AdminDashboardPage: React.FC = () => {
                           : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300';
                       const badgeText =
                         info.mode === 'active'
-                          ? 'Active'
+                          ? isUr
+                            ? 'فعال'
+                            : 'Active'
                           : info.mode === 'live'
-                          ? 'Connected'
+                          ? isUr
+                            ? 'منسلک'
+                            : 'Connected'
                           : info.mode === 'disabled'
-                          ? 'Disabled (Manual / COD Mode)'
+                          ? isUr
+                            ? 'غیر فعال (دستی / COD موڈ)'
+                            : 'Disabled (Manual / COD Mode)'
+                          : isUr
+                          ? 'فعال (اختیاری Env غائب)'
                           : 'Enabled (Optional Env Missing)';
 
                       return (
@@ -2137,9 +2238,11 @@ export const AdminDashboardPage: React.FC = () => {
                           {info.description && (
                             <p className="text-[#64748B]">{info.description}</p>
                           )}
-                          <p className="text-[#64748B] font-mono-tabular">
+                          <p dir="ltr" className="text-[#64748B] font-mono-tabular">
                             {(info.requiredEnv || []).length > 0
-                              ? `Optional Env Keys: ${(info.requiredEnv || []).join(', ')}`
+                              ? `${isUr ? 'اختیاری Env کیز:' : 'Optional Env Keys:'} ${(info.requiredEnv || []).join(', ')}`
+                              : isUr
+                              ? 'کسی بیرونی API کی کی ضرورت نہیں'
                               : 'Zero external API keys required'}
                           </p>
                         </div>
@@ -2153,7 +2256,7 @@ export const AdminDashboardPage: React.FC = () => {
           {tab === 'audit' && (
             <div className="space-y-3">
               <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                Security &amp; Admin Audit Logs
+                {isUr ? 'سیکیورٹی اور ایڈمن آڈٹ لاگز' : 'Security & Admin Audit Logs'}
               </h2>
               <div className={`${cardCls} divide-y divide-[#E5E7EB] dark:divide-white/10 text-xs`}>
                 {auditLogs.map((l) => (
@@ -2165,7 +2268,9 @@ export const AdminDashboardPage: React.FC = () => {
                   </div>
                 ))}
                 {auditLogs.length === 0 && (
-                  <p className="p-6 text-center text-[#64748B]">No admin audit entries recorded yet.</p>
+                  <p className="p-6 text-center text-[#64748B]">
+                    {isUr ? 'ابھی تک کوئی ایڈمن آڈٹ انٹری ریکارڈ نہیں ہوئی۔' : 'No admin audit entries recorded yet.'}
+                  </p>
                 )}
               </div>
             </div>

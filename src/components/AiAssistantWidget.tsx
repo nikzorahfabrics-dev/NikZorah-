@@ -17,6 +17,7 @@ import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db } from '../lib/firebase';
 import { SafeImage } from './SafeImage';
+import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import type { ProductDoc } from '../types/nikzorah';
 
 interface ChatMessage {
@@ -111,6 +112,7 @@ export const AiAssistantWidget: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -129,6 +131,10 @@ export const AiAssistantWidget: React.FC = () => {
   const ttsSupported = typeof window !== 'undefined';
 
   useEffect(() => {
+    setAssistantLang(language === 'ur' ? 'ur' : 'en');
+  }, [language]);
+
+  useEffect(() => {
     if (aiPromptPreset && aiOpen) {
       setInput(aiPromptPreset);
     }
@@ -139,19 +145,35 @@ export const AiAssistantWidget: React.FC = () => {
   }, [messages, aiOpen]);
 
   const quickPrompts = useMemo(() => {
+    const isUr = assistantLang === 'ur' || language === 'ur';
     if (currentProduct) {
+      const prodTitle = getLocalizedProductTitle(currentProduct, language);
+      if (isUr) {
+        return [
+          `${prodTitle} کے کپڑے اور کڑھائی کی مکمل تفصیل بتائیں`,
+          `اس پروڈکٹ کے شپنگ چارجز، ڈلیوری کا وقت اور کیش آن ڈلیوری اصول کیا ہیں؟`,
+          `میرے حالیہ آرڈر کا اسٹیٹس چیک کریں`,
+        ];
+      }
       return [
         `Tell me complete fabric & embroidery details of ${currentProduct.nameEn}`,
-        `Is ki price aur delivery charges kya hain?`,
-        `What pieces & colors are included?`,
+        `What is the shipping fee, delivery time, and COD rule for this item?`,
+        `Check my recent order status`,
+      ];
+    }
+    if (isUr) {
+      return [
+        'شپنگ چارجز اور ڈلیوری کا وقت کیا ہے؟',
+        'میرے حالیہ آرڈر کا اسٹیٹس چیک کریں',
+        'دستیاب تھری پیس ان سٹچڈ سوٹس اور قیمتیں دکھائیں',
       ];
     }
     return [
+      'What are your shipping charges and delivery time?',
+      'Check my recent order status',
       'Show available 3-piece unstitched suits & prices',
-      'Kya Cash on Delivery aur free shipping available hai?',
-      'Which winter velvet or khaddar suits are in stock?',
     ];
-  }, [currentProduct]);
+  }, [currentProduct, assistantLang, language]);
 
   const speakText = async (text: string) => {
     if (!ttsEnabled) return;
@@ -190,33 +212,54 @@ export const AiAssistantWidget: React.FC = () => {
   };
 
   const toggleVoiceInput = async () => {
+    setVoiceError(null);
     if (speechSupported) {
       if (listening && recognitionRef.current) {
         recognitionRef.current.stop();
         setListening(false);
         return;
       }
-      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      const rec = new SpeechRec();
-      rec.lang = assistantLang === 'ur' ? 'ur-PK' : 'en-PK';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onresult = (event: any) => {
-        const transcript = event.results?.[0]?.[0]?.transcript || '';
-        if (transcript) {
-          setInput(transcript);
-        }
+      try {
+        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        const rec = new SpeechRec();
+        rec.lang = assistantLang === 'ur' ? 'ur-PK' : 'en-PK';
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        rec.onresult = (event: any) => {
+          const transcript = event.results?.[0]?.[0]?.transcript || '';
+          if (transcript) {
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+          }
+          setListening(false);
+        };
+        rec.onerror = (ev: any) => {
+          const code = ev?.error || '';
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            setVoiceError('Microphone access was blocked. Allow microphone permission in your browser settings.');
+          } else if (code === 'no-speech') {
+            setVoiceError('No speech detected. Tap the mic and speak clearly.');
+          } else if (code === 'audio-capture') {
+            setVoiceError('No working microphone found on this device.');
+          } else {
+            setVoiceError('Voice recognition could not complete. Please type or try again.');
+          }
+          setListening(false);
+        };
+        rec.onend = () => setListening(false);
+        recognitionRef.current = rec;
+        setListening(true);
+        rec.start();
+      } catch {
+        setVoiceError('Could not start Web Speech API voice input in this browser.');
         setListening(false);
-      };
-      rec.onerror = () => setListening(false);
-      rec.onend = () => setListening(false);
-      recognitionRef.current = rec;
-      setListening(true);
-      rec.start();
+      }
       return;
     }
 
-    if (!mediaRecorderSupported) return;
+    if (!mediaRecorderSupported) {
+      setVoiceError('Voice input is not supported in this browser.');
+      return;
+    }
     if (listening && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       setListening(false);
@@ -258,6 +301,8 @@ export const AiAssistantWidget: React.FC = () => {
           if (apiRes.ok) {
             const data = (await apiRes.json()) as { transcript?: string };
             if (data.transcript) setInput(data.transcript);
+          } else {
+            setVoiceError('Unable to transcribe recorded voice right now.');
           }
         } finally {
           setTranscribing(false);
@@ -267,6 +312,7 @@ export const AiAssistantWidget: React.FC = () => {
       setListening(true);
       recorder.start();
     } catch {
+      setVoiceError('Microphone permission denied or unavailable.');
       setListening(false);
     }
   };
@@ -374,18 +420,18 @@ export const AiAssistantWidget: React.FC = () => {
         <button
           type="button"
           onClick={() => setAiOpen(true)}
-          aria-label="Open NikZorah AI Helper Chatbot"
+          aria-label="Open NikZorah CustomerAssistant Chatbot"
           className="fixed bottom-36 md:bottom-20 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#1E242B] text-white dark:bg-white dark:text-[#0F1419] shadow-md ring-1 ring-black/10 dark:ring-white/15 hover:-translate-y-0.5 transition-all text-xs font-semibold whitespace-nowrap"
         >
           <Sparkles className="w-4 h-4 text-[#F06A28]" />
-          <span>{language === 'ur' ? 'اے آئی ہیلپر' : 'AI Shopping Helper'}</span>
+          <span>{language === 'ur' ? 'کسٹمر اسسٹنٹ' : 'CustomerAssistant'}</span>
         </button>
       )}
 
       {aiOpen && (
         <div
           role="dialog"
-          aria-label="NikZorah Customer AI Helper"
+          aria-label="NikZorah CustomerAssistant Chatbot"
           className="fixed bottom-20 md:bottom-6 right-4 sm:right-5 z-50 w-[92vw] max-w-md h-[560px] max-h-[82vh] bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-white/15 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
           {/* Header */}
@@ -396,10 +442,12 @@ export const AiAssistantWidget: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h3 className="font-display text-sm font-semibold truncate">
-                  NikZorah AI Helper
+                  {language === 'ur' ? 'کسٹمر اسسٹنٹ' : 'CustomerAssistant'}
                 </h3>
                 <p className="text-[11px] text-white/70 truncate">
-                  Product Details · English / اردو / Roman Urdu
+                  {language === 'ur'
+                    ? 'مصنوعات، شپنگ اور آرڈر اسٹیٹس · EN / اردو / Roman Urdu'
+                    : 'Products, Shipping & Order Status · EN / اردو / Roman Urdu'}
                 </p>
               </div>
             </div>
@@ -451,7 +499,7 @@ export const AiAssistantWidget: React.FC = () => {
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E242B] dark:text-slate-200 hover:text-[#F06A28]"
               >
                 <Headphones className="w-3 h-3" />
-                <span>Support</span>
+                <span>{language === 'ur' ? 'سپورٹ' : 'Support'}</span>
               </Link>
               <a
                 href={`https://wa.me/92${publicSettings.whatsappNumber.replace(/^0/, '')}`}
@@ -460,7 +508,7 @@ export const AiAssistantWidget: React.FC = () => {
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F06A28] hover:underline"
               >
                 <MessageCircle className="w-3 h-3" />
-                <span>WhatsApp</span>
+                <span>{language === 'ur' ? 'واٹس ایپ' : 'WhatsApp'}</span>
               </a>
             </div>
           </div>
@@ -469,7 +517,8 @@ export const AiAssistantWidget: React.FC = () => {
           {currentProduct && (
             <div className="px-4 py-2 bg-[#FFF7ED] dark:bg-[#F06A28]/10 border-b border-[#F06A28]/20 flex items-center justify-between gap-2 text-[11px]">
               <span className="text-[#1E242B] dark:text-white truncate font-medium">
-                Viewing: {currentProduct.nameEn}
+                {language === 'ur' ? 'زیر مشاہدہ: ' : 'Viewing: '}
+                {getLocalizedProductTitle(currentProduct, language)}
               </span>
               <span className="font-mono-tabular text-[#F06A28] shrink-0">
                 {currentProduct.code}
@@ -496,35 +545,39 @@ export const AiAssistantWidget: React.FC = () => {
 
                 {m.matchedProducts && m.matchedProducts.length > 0 && (
                   <div className="space-y-1.5 pl-1">
-                    {m.matchedProducts.map((mp) => (
-                      <Link
-                        key={mp.id}
-                        to={`/product/${mp.id}`}
-                        onClick={() => setAiOpen(false)}
-                        className="flex items-center justify-between gap-2.5 p-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0F1419] hover:border-[#F06A28] transition-colors"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {mp.images?.[0] ? (
-                            <SafeImage
-                              src={mp.images[0]}
-                              alt={mp.nameEn}
-                              className="w-10 h-12 rounded-lg object-cover shrink-0"
-                            />
-                          ) : (
-                            <div className="w-10 h-12 rounded-lg bg-[#E5E7EB] dark:bg-white/10 shrink-0" />
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
-                              {mp.nameEn}
-                            </p>
-                            <p className="text-[11px] font-mono-tabular text-[#F06A28]">
-                              PKR {(mp.salePrice && mp.salePrice > 0 ? mp.salePrice : mp.retailPrice).toLocaleString()} · {mp.code}
-                            </p>
+                    {m.matchedProducts.map((mp) => {
+                      const mpTitle = getLocalizedProductTitle(mp, language);
+                      const mpThumb = getProductCardThumbUrl(mp) || mp.images?.[0];
+                      return (
+                        <Link
+                          key={mp.id}
+                          to={`/product/${mp.id}`}
+                          onClick={() => setAiOpen(false)}
+                          className="flex items-center justify-between gap-2.5 p-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0F1419] hover:border-[#F06A28] transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {mpThumb ? (
+                              <SafeImage
+                                src={mpThumb}
+                                alt={mpTitle}
+                                className="w-10 h-12 rounded-lg object-cover shrink-0"
+                              />
+                            ) : (
+                              <div className="w-10 h-12 rounded-lg bg-[#E5E7EB] dark:bg-white/10 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
+                                {mpTitle}
+                              </p>
+                              <p className="text-[11px] font-mono-tabular text-[#F06A28]">
+                                PKR {(mp.salePrice && mp.salePrice > 0 ? mp.salePrice : mp.retailPrice).toLocaleString()} · {mp.code}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                        <ExternalLink className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                      </Link>
-                    ))}
+                          <ExternalLink className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                        </Link>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -537,7 +590,7 @@ export const AiAssistantWidget: React.FC = () => {
                     key={qp}
                     type="button"
                     onClick={() => sendMessage(qp)}
-                    className="text-left px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0F1419] text-[11px] text-[#475569] dark:text-[#94A3B8] hover:border-[#F06A28] hover:text-[#1E242B] dark:hover:text-white transition-colors"
+                    className="text-start px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0F1419] text-[11px] text-[#475569] dark:text-[#94A3B8] hover:border-[#F06A28] hover:text-[#1E242B] dark:hover:text-white transition-colors"
                   >
                     {qp}
                   </button>
@@ -547,11 +600,36 @@ export const AiAssistantWidget: React.FC = () => {
 
             {loading && (
               <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Checking product details...
+                {assistantLang === 'ur' || language === 'ur'
+                  ? 'پروڈکٹ کی تفصیل چیک کی جا رہی ہے...'
+                  : 'Checking product details...'}
               </div>
             )}
             <div ref={endRef} />
           </div>
+
+          {/* Voice listening or error indicator */}
+          {(listening || voiceError) && (
+            <div
+              className={`px-3.5 py-1.5 text-[11px] border-t flex items-center justify-between gap-2 ${
+                voiceError
+                  ? 'bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900'
+                  : 'bg-[#FFF7ED] dark:bg-[#F06A28]/15 text-[#9A3412] dark:text-[#FDBA74] border-[#F06A28]/20'
+              }`}
+            >
+              <span>
+                {voiceError ||
+                  (assistantLang === 'ur' || language === 'ur'
+                    ? 'مائیکروفون سن رہا ہے — پروڈکٹ، شپنگ یا آرڈر کے بارے میں سوال بولیں...'
+                    : 'Listening via microphone — speak your product, shipping, or order question...')}
+              </span>
+              {voiceError && (
+                <button type="button" onClick={() => setVoiceError(null)} className="underline shrink-0">
+                  {language === 'ur' ? 'بند کریں' : 'Dismiss'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Input Bar */}
           <form
@@ -584,11 +662,13 @@ export const AiAssistantWidget: React.FC = () => {
               placeholder={
                 transcribing
                   ? 'Transcribing voice...'
+                  : listening
+                  ? 'Listening...'
                   : assistantLang === 'ur'
-                  ? 'سوٹ، کپڑے یا قیمت کے بارے میں پوچھیں...'
+                  ? 'سوٹ، شپنگ یا آرڈر کی تفصیل پوچھیں...'
                   : assistantLang === 'roman-ur'
-                  ? 'Suit, kapray ya price ki detail poochein...'
-                  : 'Ask about fabric, price, embroidery, or COD...'
+                  ? 'Suit, shipping ya order status poochein...'
+                  : 'Ask about products, shipping, or order status...'
               }
               className="flex-1 bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-white/15 rounded-lg text-xs text-[#1E242B] dark:text-white outline-none focus:border-[#F06A28] px-3 py-2"
             />

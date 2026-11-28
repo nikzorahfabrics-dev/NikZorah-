@@ -198,6 +198,8 @@ export const ShopPage: React.FC<{
     };
   }, [hasMoreProducts, catalogLoading, isLoadingMore, filteredProducts.length]);
 
+  const isUr = language === 'ur';
+
   const pageTitle =
     mode === 'new-arrivals'
       ? t('newArrivals')
@@ -206,15 +208,17 @@ export const ShopPage: React.FC<{
       : mode === 'sale'
       ? t('flashSales')
       : activeCategoryObj
-      ? language === 'ur' && activeCategoryObj.nameUr
+      ? isUr && activeCategoryObj.nameUr
         ? activeCategoryObj.nameUr
         : activeCategoryObj.nameEn
+      : isUr
+      ? 'مصنوعات'
       : 'Products';
 
   return (
     <div className="bg-[#F8F9FB] dark:bg-[#0F1419] min-h-[80vh]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {/* Top Title Header Row (Screenshot 2) */}
+        {/* Top Title Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-4">
             <h1 className="text-2xl sm:text-3xl font-semibold text-[#1E242B] dark:text-white tracking-tight">
@@ -226,13 +230,15 @@ export const ShopPage: React.FC<{
                 setSelectedCategory(e.target.value);
                 setSelectedSubcategory('all');
               }}
-              aria-label="Category quick filter"
+              aria-label={isUr ? 'کیٹیگری فلٹر' : 'Category quick filter'}
               className="text-xs font-medium text-[#475569] dark:text-[#94A3B8] bg-transparent border border-[#E5E7EB] dark:border-[#26313E] rounded-lg px-2.5 py-1.5"
             >
-              <option value="all">All products ({products.length})</option>
+              <option value="all">
+                {isUr ? `تمام مصنوعات (${products.length})` : `All products (${products.length})`}
+              </option>
               {activeCategories.map((c) => (
                 <option key={c.slug} value={c.slug}>
-                  {language === 'ur' && c.nameUr ? c.nameUr : c.nameEn}
+                  {isUr && c.nameUr ? c.nameUr : c.nameEn}
                 </option>
               ))}
             </select>
@@ -245,7 +251,7 @@ export const ShopPage: React.FC<{
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search products or code..."
+                placeholder={isUr ? 'پروڈکٹ یا کوڈ تلاش کریں...' : 'Search products or code...'}
                 className="ps-8 pe-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] w-48 sm:w-64"
               />
             </div>
@@ -256,7 +262,7 @@ export const ShopPage: React.FC<{
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#1E242B] text-white hover:bg-[#F06A28] transition-colors whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add product</span>
+                <span>{isUr ? 'نئی پروڈکٹ شامل کریں' : 'Add product'}</span>
               </Link>
             )}
           </div>
@@ -268,13 +274,15 @@ export const ShopPage: React.FC<{
           <aside className="space-y-4">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]">
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Filter</span>
+              <span>{isUr ? 'فلٹر' : 'Filter'}</span>
             </div>
 
             <div className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-5 text-xs">
               {/* Category List */}
               <div className="space-y-2">
-                <p className="font-semibold text-[#1E242B] dark:text-white">Category</p>
+                <p className="font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'کیٹیگری' : 'Category'}
+                </p>
                 <div className="space-y-1.5">
                   <button
                     type="button"
@@ -286,8 +294,8 @@ export const ShopPage: React.FC<{
                       selectedCategory === 'all' ? 'font-semibold text-[#F06A28]' : 'text-[#475569] dark:text-[#94A3B8]'
                     }`}
                   >
-                    <span>All</span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                    <span>{isUr ? 'سب' : 'All'}</span>
+                    <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
                       {products.length}
                     </span>
                   </button>
@@ -307,8 +315,8 @@ export const ShopPage: React.FC<{
                             : 'text-[#475569] dark:text-[#94A3B8]'
                         }`}
                       >
-                        <span>{language === 'ur' && cat.nameUr ? cat.nameUr : cat.nameEn}</span>
-                        <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                        <span>{isUr && cat.nameUr ? cat.nameUr : cat.nameEn}</span>
+                        <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
                           {count}
                         </span>
                       </button>
@@ -320,16 +328,18 @@ export const ShopPage: React.FC<{
               {/* Subcategories if category selected */}
               {subcategoryOptions.length > 0 && (
                 <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
-                  <p className="font-semibold text-[#1E242B] dark:text-white">Subcategory</p>
+                  <p className="font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'ذیلی کیٹیگری' : 'Subcategory'}
+                  </p>
                   <select
                     value={selectedSubcategory}
                     onChange={(e) => setSelectedSubcategory(e.target.value)}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
                   >
-                    <option value="all">All Subcategories</option>
+                    <option value="all">{isUr ? 'تمام ذیلی کیٹیگریز' : 'All Subcategories'}</option>
                     {subcategoryOptions.map((s) => (
                       <option key={s.slug} value={s.slug}>
-                        {language === 'ur' && s.nameUr ? s.nameUr : s.nameEn}
+                        {isUr && s.nameUr ? s.nameUr : s.nameEn}
                       </option>
                     ))}
                   </select>
@@ -338,12 +348,14 @@ export const ShopPage: React.FC<{
 
               {/* Availability */}
               <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
-                <p className="font-semibold text-[#1E242B] dark:text-white">Availability</p>
+                <p className="font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'دستیابی' : 'Availability'}
+                </p>
                 {(
                   [
-                    { id: 'in', label: 'In stock', count: availabilityCounts.in },
-                    { id: 'low', label: 'Low stock', count: availabilityCounts.low },
-                    { id: 'out', label: 'Out of stock', count: availabilityCounts.out },
+                    { id: 'in', label: isUr ? 'اسٹاک میں دستیاب' : 'In stock', count: availabilityCounts.in },
+                    { id: 'low', label: isUr ? 'کم اسٹاک' : 'Low stock', count: availabilityCounts.low },
+                    { id: 'out', label: isUr ? 'اسٹاک ختم' : 'Out of stock', count: availabilityCounts.out },
                   ] as const
                 ).map((item) => (
                   <label key={item.id} className="flex items-center justify-between cursor-pointer text-[#475569] dark:text-[#94A3B8]">
@@ -357,7 +369,7 @@ export const ShopPage: React.FC<{
                       />
                       <span>{item.label}</span>
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                    <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
                       {item.count}
                     </span>
                   </label>
@@ -366,9 +378,12 @@ export const ShopPage: React.FC<{
 
               {/* Price Range */}
               <div className="space-y-2.5 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
-                <p className="font-semibold text-[#1E242B] dark:text-white">Price (PKR)</p>
+                <p className="font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'قیمت (روپے)' : 'Price (PKR)'}
+                </p>
                 <input
                   type="range"
+                  dir="ltr"
                   min={0}
                   max={maxCatalogPrice}
                   step={500}
@@ -376,7 +391,7 @@ export const ShopPage: React.FC<{
                   onChange={(e) => setMaxPrice(e.target.value)}
                   className="w-full accent-[#1E242B] dark:accent-[#F06A28]"
                 />
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2" dir="ltr">
                   <input
                     type="number"
                     min={0}
@@ -399,12 +414,14 @@ export const ShopPage: React.FC<{
               {/* Fabric / Brand Filter */}
               {brandFabricOptions.length > 0 && (
                 <div className="space-y-2 pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
-                  <p className="font-semibold text-[#1E242B] dark:text-white">Fabric / Brand</p>
+                  <p className="font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'کپڑا / برانڈ' : 'Fabric / Brand'}
+                  </p>
                   <input
                     type="text"
                     value={brandSearch}
                     onChange={(e) => setBrandSearch(e.target.value)}
-                    placeholder="Search fabric or brand"
+                    placeholder={isUr ? 'کپڑا یا برانڈ تلاش کریں' : 'Search fabric or brand'}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
                   />
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
@@ -420,7 +437,7 @@ export const ShopPage: React.FC<{
                           />
                           <span className="truncate">{name}</span>
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
+                        <span dir="ltr" className="px-1.5 py-0.5 rounded bg-[#F4F2EE] dark:bg-[#1A222B] text-[10px] font-mono-tabular">
                           {count}
                         </span>
                       </label>
@@ -448,7 +465,7 @@ export const ShopPage: React.FC<{
                   }}
                   className="w-full py-1.5 text-[11px] font-semibold text-[#F06A28] hover:underline"
                 >
-                  Clear All Filters
+                  {isUr ? 'تمام فلٹرز صاف کریں' : 'Clear All Filters'}
                 </button>
               )}
             </div>
@@ -458,8 +475,18 @@ export const ShopPage: React.FC<{
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Showing {visibleProducts.length > 0 ? `1–${visibleProducts.length}` : 0} of{' '}
-                {filteredProducts.length} products
+                {isUr ? (
+                  <>
+                    کل <span dir="ltr" className="font-mono-tabular">{filteredProducts.length}</span> میں سے{' '}
+                    <span dir="ltr" className="font-mono-tabular">{visibleProducts.length > 0 ? `1–${visibleProducts.length}` : 0}</span>{' '}
+                    مصنوعات دکھائی جا رہی ہیں
+                  </>
+                ) : (
+                  <>
+                    Showing {visibleProducts.length > 0 ? `1–${visibleProducts.length}` : 0} of{' '}
+                    {filteredProducts.length} products
+                  </>
+                )}
               </p>
 
               <div className="flex items-center gap-2">
@@ -467,7 +494,7 @@ export const ShopPage: React.FC<{
                   <button
                     type="button"
                     onClick={() => setViewMode('grid')}
-                    aria-label="Grid View"
+                    aria-label={isUr ? 'گرڈ ویو' : 'Grid View'}
                     className={`p-1.5 rounded-md ${viewMode === 'grid' ? 'bg-[#F4F2EE] dark:bg-[#1A222B] text-[#1E242B] dark:text-white' : 'text-[#64748B]'}`}
                   >
                     <LayoutGrid className="w-3.5 h-3.5" />
@@ -475,7 +502,7 @@ export const ShopPage: React.FC<{
                   <button
                     type="button"
                     onClick={() => setViewMode('list')}
-                    aria-label="List View"
+                    aria-label={isUr ? 'لسٹ ویو' : 'List View'}
                     className={`p-1.5 rounded-md ${viewMode === 'list' ? 'bg-[#F4F2EE] dark:bg-[#1A222B] text-[#1E242B] dark:text-white' : 'text-[#64748B]'}`}
                   >
                     <List className="w-3.5 h-3.5" />
@@ -487,10 +514,10 @@ export const ShopPage: React.FC<{
                   onChange={(e) => setSortBy(e.target.value as any)}
                   className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24]"
                 >
-                  <option value="newest">Sort by: Newest</option>
-                  <option value="price-asc">Price: Low to High</option>
-                  <option value="price-desc">Price: High to Low</option>
-                  <option value="best-selling">Best Selling</option>
+                  <option value="newest">{isUr ? 'ترتیب: تازہ ترین' : 'Sort by: Newest'}</option>
+                  <option value="price-asc">{isUr ? 'قیمت: کم سے زیادہ' : 'Price: Low to High'}</option>
+                  <option value="price-desc">{isUr ? 'قیمت: زیادہ سے کم' : 'Price: High to Low'}</option>
+                  <option value="best-selling">{isUr ? 'سب سے زیادہ فروخت ہونے والی' : 'Best Selling'}</option>
                 </select>
               </div>
             </div>
@@ -512,11 +539,17 @@ export const ShopPage: React.FC<{
             ) : filteredProducts.length === 0 ? (
               <div className="p-12 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-center space-y-3">
                 <h2 className="font-display text-2xl font-semibold">
-                  {products.length === 0 ? t('emptyCatalogTitle') : 'No Matching Products'}
+                  {products.length === 0
+                    ? t('emptyCatalogTitle')
+                    : isUr
+                    ? 'کوئی مماثل پروڈکٹ نہیں ملی'
+                    : 'No Matching Products'}
                 </h2>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] max-w-md mx-auto">
                   {products.length === 0
                     ? t('emptyCatalogDesc')
+                    : isUr
+                    ? 'برائے مہربانی کیٹیگری، دستیابی یا قیمت کے فلٹرز تبدیل کر کے دیکھیں۔'
                     : 'Try adjusting your category, availability, or price filters.'}
                 </p>
                 {products.length === 0 && isAnyStaff && (
@@ -557,7 +590,9 @@ export const ShopPage: React.FC<{
                   }
                   className="px-5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] text-[#1E242B] dark:text-white hover:border-[#F06A28] hover:text-[#F06A28] transition-colors"
                 >
-                  Load More ({filteredProducts.length - visibleProducts.length} remaining)
+                  {isUr
+                    ? `مزید دیکھیں (${filteredProducts.length - visibleProducts.length} باقی)`
+                    : `Load More (${filteredProducts.length - visibleProducts.length} remaining)`}
                 </button>
               </div>
             )}

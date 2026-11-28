@@ -83,7 +83,9 @@ export const HomePage: React.FC = () => {
             {/* Parallax Depth Background Layer */}
             <motion.img
               src="/src/assets/images/nikzorah_studio_hero_1795620182263.jpg"
-              alt="NikZorah Pakistani Fabrics & Watches"
+              alt={language === 'ur' ? 'نک زورا پاکستانی فیبرکس اور گھڑیاں' : 'NikZorah Pakistani Fabrics & Watches'}
+              loading="eager"
+              decoding="async"
               initial={shouldReduceMotion ? { opacity: 0.95 } : { scale: 1.08, opacity: 0 }}
               animate={{ scale: 1.02, opacity: 0.95 }}
               transition={{ duration: 1.1, ease: [0.22, 1, 0.36, 1] }}
@@ -111,7 +113,7 @@ export const HomePage: React.FC = () => {
                 transition={{ duration: 0.6, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
                 className="text-[11px] uppercase tracking-[0.26em] font-semibold text-[#F06A28]"
               >
-                NikZorah · Official Store
+                {language === 'ur' ? 'نک زورا · آفیشل اسٹور' : 'NikZorah · Official Store'}
               </motion.p>
 
               <motion.h1

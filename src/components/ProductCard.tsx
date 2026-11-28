@@ -2,6 +2,12 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bookmark, Eye, ShoppingBag, Star } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import {
+  getLocalizedProductFullDesc,
+  getLocalizedProductShortDesc,
+  getLocalizedProductTitle,
+  getProductCardThumbUrl,
+} from '../lib/i18nHelpers';
 import type { ProductDoc } from '../types/nikzorah';
 import { SafeImage } from './SafeImage';
 
@@ -48,9 +54,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   const { language, t, reviews, wishlistIds, toggleWishlist, addToCart, getEffectivePrice } = useApp();
   const isWishlisted = wishlistIds.includes(product.id);
   const pricing = getEffectivePrice(product);
-  const title = language === 'ur' && product.nameUr ? product.nameUr : product.nameEn;
-  const primaryImage = product.images?.[0];
-  const secondaryImage = product.images?.[1];
+  const title = getLocalizedProductTitle(product, language);
+  const shortOrFullDesc =
+    getLocalizedProductShortDesc(product, language) || getLocalizedProductFullDesc(product, language);
+  const primaryImage = getProductCardThumbUrl(product) || product.images?.[0];
+  const secondaryThumb = product.mediaMetadata?.filter((m) => m.kind === 'image')?.[1]?.thumbUrl;
+  const secondaryImage = secondaryThumb || product.images?.[1];
 
   const [selectedColor, setSelectedColor] = useState<string | undefined>(product.colors?.[0]);
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>(product.variants?.[0]);
@@ -72,9 +81,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   const badge = hasDiscount
     ? { label: `-${discountPct}%`, cls: 'bg-[#F87171] text-white' }
     : (product.salesCount || 0) >= 5
-    ? { label: 'Bestseller', cls: 'bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/30' }
+    ? {
+        label: language === 'ur' ? 'سب سے زیادہ فروخت' : 'Bestseller',
+        cls: 'bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/30',
+      }
     : product.isNewArrival
-    ? { label: 'New', cls: 'bg-[#ECFDF5] text-[#059669] border border-[#10B981]/30' }
+    ? {
+        label: language === 'ur' ? 'نیا' : 'New',
+        cls: 'bg-[#ECFDF5] text-[#059669] border border-[#10B981]/30',
+      }
     : null;
 
   const handleAdd = (e: React.MouseEvent) => {
@@ -84,8 +99,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
     addToCart({
       productId: product.id,
       code: product.code,
-      nameEn: product.nameEn,
-      nameUr: product.nameUr,
+      nameEn: product.title?.en || product.nameEn,
+      nameUr: product.title?.ur || product.nameUr,
       imageUrl: primaryImage,
       variant: selectedVariant || product.variants?.[0],
       color: selectedColor || product.colors?.[0],
@@ -117,9 +132,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
                   {title}
                 </h3>
               </Link>
-              {product.descriptionEn && (
+              {shortOrFullDesc && (
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] line-clamp-2 mt-1">
-                  {language === 'ur' && product.descriptionUr ? product.descriptionUr : product.descriptionEn}
+                  {shortOrFullDesc}
                 </p>
               )}
             </div>

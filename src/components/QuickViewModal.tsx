@@ -4,6 +4,11 @@ import { X, ShoppingBag } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import type { ProductDoc } from '../types/nikzorah';
 import { SafeImage } from './SafeImage';
+import {
+  getLocalizedProductFullDesc,
+  getLocalizedProductTitle,
+  getProductCardThumbUrl,
+} from '../lib/i18nHelpers';
 
 export const QuickViewModal: React.FC<{
   product: ProductDoc | null;
@@ -15,14 +20,19 @@ export const QuickViewModal: React.FC<{
 
   if (!product) return null;
   const pricing = getEffectivePrice(product);
-  const title = language === 'ur' && product.nameUr ? product.nameUr : product.nameEn;
+  const title = getLocalizedProductTitle(product, language);
+  const desc = getLocalizedProductFullDesc(product, language);
   const isOutOfStock = product.stockQuantity <= 0 && !product.isPreOrder;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-white dark:bg-[#161D24] max-w-2xl w-full rounded-2xl overflow-hidden shadow-2xl border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-1 md:grid-cols-2">
         <div className="aspect-[3/4] bg-[#F4F2EE] dark:bg-[#1A222B]">
-          <SafeImage src={product.images?.[0]} alt={title} className="w-full h-full object-cover" />
+          <SafeImage
+            src={getProductCardThumbUrl(product) || product.images?.[0]}
+            alt={title}
+            className="w-full h-full object-cover"
+          />
         </div>
         <div className="p-6 flex flex-col justify-between gap-4">
           <div>
@@ -37,12 +47,12 @@ export const QuickViewModal: React.FC<{
               {t('pkr')} {pricing.price.toLocaleString()}
             </p>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-3 line-clamp-4 leading-relaxed">
-              {language === 'ur' && product.descriptionUr ? product.descriptionUr : product.descriptionEn}
+              {desc}
             </p>
 
             {product.colors && product.colors.length > 0 && (
               <div className="mt-4">
-                <p className="text-xs font-semibold mb-1.5">Color</p>
+                <p className="text-xs font-semibold mb-1.5">{t('color')}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {product.colors.map((c) => (
                     <button
@@ -64,7 +74,7 @@ export const QuickViewModal: React.FC<{
 
             {product.variants && product.variants.length > 0 && (
               <div className="mt-3">
-                <p className="text-xs font-semibold mb-1.5">Size / Option</p>
+                <p className="text-xs font-semibold mb-1.5">{t('sizeOption')}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {product.variants.map((v) => (
                     <button
@@ -114,7 +124,7 @@ export const QuickViewModal: React.FC<{
               onClick={onClose}
               className="block w-full py-2.5 text-center text-xs font-semibold border border-[#E5E7EB] dark:border-[#26313E] rounded-full hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]"
             >
-              View Full Product Details
+              {t('viewFullDetails')}
             </Link>
           </div>
         </div>

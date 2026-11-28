@@ -117,8 +117,8 @@ export function fuzzySearchProducts(
   for (const product of products) {
     const weightedFields: Array<{ label: string; value: string; weight: number }> = [
       { label: 'SKU', value: normalize(product.code), weight: 1.35 },
-      { label: 'Title', value: normalize(product.nameEn), weight: 1.3 },
-      { label: 'Urdu Title', value: normalize(product.nameUr), weight: 1.2 },
+      { label: 'Title', value: normalize(product.title?.en || product.nameEn), weight: 1.3 },
+      { label: 'Urdu Title', value: normalize(product.title?.ur || product.nameUr), weight: 1.25 },
       { label: 'Brand', value: normalize(product.brand || product.watchBrand), weight: 1.15 },
       { label: 'Collection', value: normalize(product.collectionName || product.collectionSlug), weight: 1.05 },
       { label: 'Fabric', value: normalize([product.fabric, product.shirtFabric, product.dupattaFabric].filter(Boolean).join(' ')), weight: 1.05 },

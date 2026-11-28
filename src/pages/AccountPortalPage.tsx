@@ -32,6 +32,7 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { SafeImage } from '../components/SafeImage';
 import type {
   BackInStockAlertDoc,
@@ -73,6 +74,7 @@ export const AccountPortalPage: React.FC<{
     showToast,
     t,
   } = useApp();
+  const isUr = language === 'ur';
   const navigate = useNavigate();
 
   const [section, setSection] = useState<AccountSection>(initialSection);
@@ -175,15 +177,19 @@ export const AccountPortalPage: React.FC<{
   if (!user) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
-        <h1 className="font-display text-3xl font-semibold">Sign In to Your Account</h1>
+        <h1 className="font-display text-3xl font-semibold">
+          {isUr ? 'اپنے اکاؤنٹ میں سائن ان کریں' : 'Sign In to Your Account'}
+        </h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          Access your orders, wishlist, saved addresses, and support tickets.
+          {isUr
+            ? 'اپنے آرڈرز، وش لسٹ، محفوظ پتے اور سپورٹ ٹکٹس تک رسائی حاصل کریں۔'
+            : 'Access your orders, wishlist, saved addresses, and support tickets.'}
         </p>
         <Link
           to="/login"
           className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
         >
-          Sign In / Register
+          {isUr ? 'سائن ان / رجسٹر کریں' : 'Sign In / Register'}
         </Link>
       </div>
     );
@@ -220,7 +226,7 @@ export const AccountPortalPage: React.FC<{
         },
         { merge: true }
       );
-      showToast('Profile saved.', 'success');
+      showToast(isUr ? 'پروفائل محفوظ ہو گیا۔' : 'Profile saved.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     }
@@ -240,8 +246,8 @@ export const AccountPortalPage: React.FC<{
         },
         { merge: true }
       );
-      setNewAddress({ label: 'Home', fullName: '', phone: '', city: '', address: '', postalCode: '' });
-      showToast('Address saved.', 'success');
+      setNewAddress({ label: isUr ? 'گھر' : 'Home', fullName: '', phone: '', city: '', address: '', postalCode: '' });
+      showToast(isUr ? 'پتہ محفوظ ہو گیا۔' : 'Address saved.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/private/profile`);
     }
@@ -260,7 +266,13 @@ export const AccountPortalPage: React.FC<{
         updatedAt: serverTimestamp(),
       });
       showToast(
-        `${activeActionOrder.type === 'cancel' ? 'Cancellation' : 'Return'} request sent to NikZorah support.`,
+        activeActionOrder.type === 'cancel'
+          ? isUr
+            ? 'آرڈر منسوخی کی درخواست نک زورا سپورٹ کو بھیج دی گئی۔'
+            : 'Cancellation request sent to NikZorah support.'
+          : isUr
+          ? 'واپسی کی درخواست نک زورا سپورٹ کو بھیج دی گئی۔'
+          : 'Return request sent to NikZorah support.',
         'success'
       );
       setActiveActionOrder(null);
@@ -289,7 +301,7 @@ export const AccountPortalPage: React.FC<{
       setTicketSubject('');
       setTicketOrderNum('');
       setSelectedTicketId(ref.id);
-      showToast('Support ticket created.', 'success');
+      showToast(isUr ? 'سپورٹ ٹکٹ بنا دیا گیا۔' : 'Support ticket created.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'supportTickets');
     }
@@ -323,7 +335,16 @@ export const AccountPortalPage: React.FC<{
         },
         { merge: true }
       );
-      showToast(perm === 'granted' ? 'Notifications enabled.' : 'Notification permission declined.', 'info');
+      showToast(
+        perm === 'granted'
+          ? isUr
+            ? 'اطلاعات فعال کر دی گئیں۔'
+            : 'Notifications enabled.'
+          : isUr
+          ? 'اطلاعات کی اجازت مسترد کر دی گئی۔'
+          : 'Notification permission declined.',
+        'info'
+      );
     }
   };
 
@@ -338,19 +359,28 @@ export const AccountPortalPage: React.FC<{
       },
       { merge: true }
     );
-    showToast(nextValue ? 'Subscribed to NikZorah updates.' : 'Marketing updates paused.', 'success');
+    showToast(
+      nextValue
+        ? isUr
+          ? 'نک زورا اپ ڈیٹس کی سبسکرپشن فعال ہو گئی۔'
+          : 'Subscribed to NikZorah updates.'
+        : isUr
+        ? 'مارکیٹنگ اپ ڈیٹس روک دی گئیں۔'
+        : 'Marketing updates paused.',
+      'success'
+    );
   };
 
   const navItems: Array<{ id: AccountSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'profile', label: 'My Profile', icon: UserIcon },
-    { id: 'orders', label: `My Orders (${orders.length})`, icon: Package },
-    { id: 'wishlist', label: `Wishlist (${wishlistedProducts.length})`, icon: Heart },
-    { id: 'addresses', label: 'Saved Addresses', icon: MapPin },
-    { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw },
-    { id: 'reviews', label: `My Reviews (${myReviews.length})`, icon: Star },
-    { id: 'notifications', label: `Alerts (${stockAlerts.length})`, icon: Bell },
-    { id: 'support', label: 'Support Tickets', icon: Headphones },
-    { id: 'settings', label: 'Preferences & Privacy', icon: Settings },
+    { id: 'profile', label: isUr ? 'میرا پروفائل' : 'My Profile', icon: UserIcon },
+    { id: 'orders', label: isUr ? `میرے آرڈرز (${orders.length})` : `My Orders (${orders.length})`, icon: Package },
+    { id: 'wishlist', label: isUr ? `وش لسٹ (${wishlistedProducts.length})` : `Wishlist (${wishlistedProducts.length})`, icon: Heart },
+    { id: 'addresses', label: isUr ? 'محفوظ پتے' : 'Saved Addresses', icon: MapPin },
+    { id: 'returns', label: isUr ? 'واپسی اور رقم کی واپسی' : 'Returns & Refunds', icon: RotateCcw },
+    { id: 'reviews', label: isUr ? `میرے تبصرے (${myReviews.length})` : `My Reviews (${myReviews.length})`, icon: Star },
+    { id: 'notifications', label: isUr ? `الرٹس (${stockAlerts.length})` : `Alerts (${stockAlerts.length})`, icon: Bell },
+    { id: 'support', label: isUr ? 'سپورٹ ٹکٹس' : 'Support Tickets', icon: Headphones },
+    { id: 'settings', label: isUr ? 'ترجیحات اور رازداری' : 'Preferences & Privacy', icon: Settings },
   ];
 
   const renderOrderActionForm = (orderId: string) => {
@@ -361,7 +391,13 @@ export const AccountPortalPage: React.FC<{
         className="mt-3 p-3.5 rounded-lg bg-[#F8F9FB] dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] space-y-2.5"
       >
         <p className="text-xs font-semibold">
-          {activeActionOrder.type === 'cancel' ? 'Reason for Cancellation Request' : 'Reason for Return / Refund Request'}
+          {activeActionOrder.type === 'cancel'
+            ? isUr
+              ? 'منسوخی کی درخواست کی وجہ'
+              : 'Reason for Cancellation Request'
+            : isUr
+            ? 'واپسی / رقم کی واپسی کی وجہ'
+            : 'Reason for Return / Refund Request'}
         </p>
         <textarea
           required
@@ -370,7 +406,11 @@ export const AccountPortalPage: React.FC<{
           onChange={(e) => setActionReason(e.target.value)}
           placeholder={
             activeActionOrder.type === 'cancel'
-              ? 'Please share why you want to cancel this order before dispatch...'
+              ? isUr
+                ? 'برائے مہربانی ڈسپیچ سے پہلے آرڈر منسوخ کرنے کی وجہ بیان کریں...'
+                : 'Please share why you want to cancel this order before dispatch...'
+              : isUr
+              ? 'پروڈکٹ کی حالت، مسئلہ یا واپسی کی وجہ بیان کریں...'
               : 'Describe product condition, issue, or reason for return...'
           }
           className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
@@ -381,7 +421,7 @@ export const AccountPortalPage: React.FC<{
             disabled={submittingAction}
             className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white disabled:opacity-50"
           >
-            {submittingAction ? 'Submitting...' : 'Submit Request'}
+            {submittingAction ? (isUr ? 'بھیجا جا رہا ہے...' : 'Submitting...') : isUr ? 'درخواست جمع کریں' : 'Submit Request'}
           </button>
           <button
             type="button"
@@ -391,7 +431,7 @@ export const AccountPortalPage: React.FC<{
             }}
             className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
           >
-            Cancel
+            {t('cancel')}
           </button>
         </div>
       </form>
@@ -404,7 +444,7 @@ export const AccountPortalPage: React.FC<{
         <aside className="lg:col-span-3 space-y-1.5 bg-white dark:bg-[#161D24] p-4 rounded-xl border border-[#E5E7EB] dark:border-[#26313E] h-fit">
           <div className="pb-3 mb-3 border-b border-[#E5E7EB] dark:border-[#26313E]">
             <p className="font-semibold text-base truncate">{userAccount?.displayName || user.displayName || user.email}</p>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">{user.email || user.phoneNumber}</p>
+            <p dir="ltr" className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">{user.email || user.phoneNumber}</p>
           </div>
 
           {navItems.map((item) => {
@@ -435,7 +475,7 @@ export const AccountPortalPage: React.FC<{
             className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/20"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            <span>Sign Out</span>
+            <span>{t('signOut')}</span>
           </button>
         </aside>
 
@@ -445,8 +485,14 @@ export const AccountPortalPage: React.FC<{
               <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-200">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold">Email Verification Needed for Checkout</p>
-                  <p>Check your inbox ({user.email}) and verify your account before placing an order.</p>
+                  <p className="font-semibold">
+                    {isUr ? 'چیک آؤٹ کے لیے ای میل کی تصدیق ضروری ہے' : 'Email Verification Needed for Checkout'}
+                  </p>
+                  <p>
+                    {isUr
+                      ? <>اپنا ان باکس (<span dir="ltr">{user.email}</span>) چیک کریں اور آرڈر دینے سے پہلے اپنے اکاؤنٹ کی تصدیق کریں۔</>
+                      : <>Check your inbox (<span dir="ltr">{user.email}</span>) and verify your account before placing an order.</>}
+                  </p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -457,30 +503,30 @@ export const AccountPortalPage: React.FC<{
                     setResendingVerification(true);
                     try {
                       await sendEmailVerification(user);
-                      showToast('Verification link sent.', 'success');
+                      showToast(isUr ? 'تصدیقی لنک بھیج دیا گیا۔' : 'Verification link sent.', 'success');
                     } catch {
-                      showToast('Wait a moment before resending.', 'error');
+                      showToast(isUr ? 'دوبارہ بھیجنے سے پہلے تھوڑا انتظار کریں۔' : 'Wait a moment before resending.', 'error');
                     } finally {
                       setResendingVerification(false);
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg bg-[#F06A28] text-white font-medium"
                 >
-                  {resendingVerification ? 'Sending...' : 'Resend Link'}
+                  {resendingVerification ? (isUr ? 'بھیجا جا رہا ہے...' : 'Sending...') : isUr ? 'لنک دوبارہ بھیجیں' : 'Resend Link'}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
                     await user.reload();
                     if (auth.currentUser?.emailVerified) {
-                      showToast('Email verified!', 'success');
+                      showToast(isUr ? 'ای میل کی تصدیق ہو گئی!' : 'Email verified!', 'success');
                     } else {
-                      showToast('Still unverified — check your email inbox.', 'info');
+                      showToast(isUr ? 'ابھی تصدیق نہیں ہوئی — اپنا ای میل ان باکس چیک کریں۔' : 'Still unverified — check your email inbox.', 'info');
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white dark:bg-[#161D24] inline-flex items-center gap-1"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                  <RefreshCw className="w-3.5 h-3.5" /> {isUr ? 'تازہ کریں' : 'Refresh'}
                 </button>
               </div>
             </div>
@@ -491,10 +537,14 @@ export const AccountPortalPage: React.FC<{
               onSubmit={handleSaveProfile}
               className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4"
             >
-              <h1 className="font-display text-2xl font-semibold">Profile Details</h1>
+              <h1 className="font-display text-2xl font-semibold">
+                {isUr ? 'پروفائل کی تفصیلات' : 'Profile Details'}
+              </h1>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-xs font-medium block mb-1">Full Name</label>
+                  <label className="text-xs font-medium block mb-1">
+                    {isUr ? 'مکمل نام' : 'Full Name'}
+                  </label>
                   <input
                     type="text"
                     value={displayName}
@@ -503,22 +553,28 @@ export const AccountPortalPage: React.FC<{
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium block mb-1">Email</label>
+                  <label className="text-xs font-medium block mb-1">
+                    {isUr ? 'ای میل' : 'Email'}
+                  </label>
                   <input
                     type="text"
+                    dir="ltr"
                     disabled
                     value={user.email || ''}
                     className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] dark:bg-[#1A222B] opacity-75"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium block mb-1">Phone Number</label>
+                  <label className="text-xs font-medium block mb-1">
+                    {isUr ? 'فون نمبر' : 'Phone Number'}
+                  </label>
                   <input
                     type="tel"
+                    dir="ltr"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="0300..."
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
                   />
                 </div>
               </div>
@@ -526,7 +582,7 @@ export const AccountPortalPage: React.FC<{
                 type="submit"
                 className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
               >
-                Save Changes
+                {isUr ? 'تبدیلیاں محفوظ کریں' : 'Save Changes'}
               </button>
             </form>
           )}
@@ -534,17 +590,19 @@ export const AccountPortalPage: React.FC<{
           {section === 'orders' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h1 className="font-display text-2xl font-semibold">My Orders</h1>
+                <h1 className="font-display text-2xl font-semibold">
+                  {isUr ? 'میرے آرڈرز' : 'My Orders'}
+                </h1>
                 {orders.length > 0 && (
-                  <span className="text-xs text-[#64748B] dark:text-[#94A3B8] font-mono-tabular">
-                    {orders.length} order{orders.length === 1 ? '' : 's'}
+                  <span dir="ltr" className="text-xs text-[#64748B] dark:text-[#94A3B8] font-mono-tabular">
+                    {isUr ? `${orders.length} آرڈرز` : `${orders.length} order${orders.length === 1 ? '' : 's'}`}
                   </span>
                 )}
               </div>
 
               {orders.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-sm text-[#64748B] dark:text-[#94A3B8]">
-                  You have not placed any orders yet.
+                  {isUr ? 'آپ نے ابھی تک کوئی آرڈر نہیں دیا۔' : 'You have not placed any orders yet.'}
                 </div>
               ) : (
                 orders.map((o) => (
@@ -554,24 +612,26 @@ export const AccountPortalPage: React.FC<{
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <p className="font-mono-tabular font-semibold">{o.orderNumber}</p>
+                        <p dir="ltr" className="font-mono-tabular font-semibold">{o.orderNumber}</p>
                         <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-                          {o.paymentMethod} · Payment: {o.paymentStatus} · Status: {o.orderStatus}
+                          {isUr
+                            ? `${o.paymentMethod} · ادائیگی: ${o.paymentStatus} · اسٹیٹس: ${o.orderStatus}`
+                            : `${o.paymentMethod} · Payment: ${o.paymentStatus} · Status: ${o.orderStatus}`}
                         </p>
                       </div>
-                      <span className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white">
-                        PKR {o.total.toLocaleString()}
+                      <span dir="ltr" className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white">
+                        {t('pkr')} {o.total.toLocaleString()}
                       </span>
                     </div>
 
                     {o.cancellationRequested && (
                       <p className="text-xs text-red-600 dark:text-red-400">
-                        Cancellation requested: {o.cancellationReason}
+                        {isUr ? 'منسوخی کی درخواست:' : 'Cancellation requested:'} {o.cancellationReason}
                       </p>
                     )}
                     {o.returnRequested && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
-                        Return requested: {o.returnReason}
+                        {isUr ? 'واپسی کی درخواست:' : 'Return requested:'} {o.returnReason}
                       </p>
                     )}
 
@@ -580,9 +640,9 @@ export const AccountPortalPage: React.FC<{
                         to={`/order-confirmation/${o.id}`}
                         className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
                       >
-                        View Invoice / Details
+                        {isUr ? 'رسید / تفصیلات دیکھیں' : 'View Invoice / Details'}
                       </Link>
-                      {!['Delivered', 'Cancelled', 'Returned', 'Refunded'].includes(o.orderStatus) &&
+                      {['Pending', 'Confirmed', 'Processing', 'Packed'].includes(o.orderStatus) &&
                         !o.cancellationRequested && (
                           <button
                             type="button"
@@ -592,20 +652,24 @@ export const AccountPortalPage: React.FC<{
                             }}
                             className="px-3 py-1.5 text-xs rounded-lg border border-red-200 text-red-600 dark:border-red-900 dark:text-red-400"
                           >
-                            Request Cancellation
+                            {isUr ? 'منسوخی کی درخواست (ڈسپیچ سے پہلے)' : 'Request Cancellation (Pre-Dispatch)'}
                           </button>
                         )}
+                      {['Dispatched', 'Shipped', 'Out for Delivery'].includes(o.orderStatus) && (
+                        <Link
+                          to="/cancellation-policy"
+                          className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] text-[#64748B]"
+                        >
+                          {isUr ? 'ڈسپیچ ہو چکا — منسوخی کی پالیسی دیکھیں' : 'Dispatched — View Cancellation Policy'}
+                        </Link>
+                      )}
                       {o.orderStatus === 'Delivered' && !o.returnRequested && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveActionOrder({ id: o.id, type: 'return' });
-                            setActionReason('');
-                          }}
+                        <Link
+                          to="/return-policy#return-request-form"
                           className="px-3 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 dark:text-amber-400"
                         >
-                          Request Return
-                        </button>
+                          {isUr ? 'واپسی / تصویر ثبوت جمع کریں (48 گھنٹے)' : 'Submit Return / Photo Evidence (48h)'}
+                        </Link>
                       )}
                     </div>
 
@@ -619,15 +683,17 @@ export const AccountPortalPage: React.FC<{
           {section === 'wishlist' && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <h1 className="font-display text-2xl font-semibold">Saved Wishlist ({wishlistedProducts.length})</h1>
+                <h1 className="font-display text-2xl font-semibold">
+                  {isUr ? `محفوظ وش لسٹ (${wishlistedProducts.length})` : `Saved Wishlist (${wishlistedProducts.length})`}
+                </h1>
                 <Link to="/cart" className="text-xs font-semibold text-[#F06A28] hover:underline">
-                  Open Cart
+                  {isUr ? 'کارٹ کھولیں' : 'Open Cart'}
                 </Link>
               </div>
 
               {wishlistedProducts.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-sm text-[#64748B] dark:text-[#94A3B8] space-y-3">
-                  <p>No items in your wishlist yet.</p>
+                  <p>{isUr ? 'آپ کی وش لسٹ ابھی خالی ہے۔' : 'No items in your wishlist yet.'}</p>
                   <Link
                     to="/shop"
                     className="inline-block px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
@@ -640,21 +706,23 @@ export const AccountPortalPage: React.FC<{
                   {wishlistedProducts.map((p) => {
                     const eff = getEffectivePrice(p);
                     const isOut = p.stockQuantity <= 0 && !p.isPreOrder;
+                    const displayTitle = getLocalizedProductTitle(p, language);
+                    const thumbSrc = getProductCardThumbUrl(p);
                     return (
                       <div
                         key={p.id}
                         className="rounded-xl overflow-hidden bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] flex flex-col"
                       >
                         <Link to={`/product/${p.id}`} className="aspect-[3/4] bg-[#F4F2EE] dark:bg-[#1A222B]">
-                          <SafeImage src={p.images?.[0]} alt={p.nameEn} className="w-full h-full object-cover" />
+                          <SafeImage src={thumbSrc} alt={displayTitle} className="w-full h-full object-cover" />
                         </Link>
                         <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
                           <div>
-                            <p className="text-[11px] font-mono-tabular text-[#64748B] dark:text-[#94A3B8]">{p.code}</p>
+                            <p dir="ltr" className="text-[11px] font-mono-tabular text-[#64748B] dark:text-[#94A3B8]">{p.code}</p>
                             <Link to={`/product/${p.id}`} className="text-sm font-semibold hover:underline">
-                              {language === 'ur' && p.nameUr ? p.nameUr : p.nameEn}
+                              {displayTitle}
                             </Link>
-                            <p className="font-mono-tabular text-xs font-bold text-[#1E242B] dark:text-white mt-1">
+                            <p dir="ltr" className="font-mono-tabular text-xs font-bold text-[#1E242B] dark:text-white mt-1">
                               {t('pkr')} {eff.price.toLocaleString()}
                             </p>
                           </div>
@@ -681,7 +749,7 @@ export const AccountPortalPage: React.FC<{
                             <button
                               type="button"
                               onClick={() => toggleWishlist(p.id)}
-                              aria-label="Remove from wishlist"
+                              aria-label={isUr ? 'وش لسٹ سے ہٹائیں' : 'Remove from wishlist'}
                               className="p-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:text-red-600"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -698,13 +766,15 @@ export const AccountPortalPage: React.FC<{
 
           {section === 'addresses' && (
             <div className="space-y-6">
-              <h1 className="font-display text-2xl font-semibold">Saved Addresses</h1>
+              <h1 className="font-display text-2xl font-semibold">
+                {isUr ? 'محفوظ پتے' : 'Saved Addresses'}
+              </h1>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {(privateProfile?.addresses || []).map((a) => (
                   <div key={a.id} className="p-4 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-xs space-y-1">
                     <p className="font-semibold">{a.label} — {a.fullName}</p>
                     <p className="text-[#64748B] dark:text-[#94A3B8]">{a.address}, {a.city} {a.postalCode}</p>
-                    <p className="font-mono-tabular text-[#64748B] dark:text-[#94A3B8]">{a.phone}</p>
+                    <p dir="ltr" className="font-mono-tabular text-[#64748B] dark:text-[#94A3B8]">{a.phone}</p>
                   </div>
                 ))}
               </div>
@@ -712,32 +782,35 @@ export const AccountPortalPage: React.FC<{
                 onSubmit={handleAddAddress}
                 className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-3"
               >
-                <h2 className="font-display text-xl font-semibold">Add New Address</h2>
+                <h2 className="font-display text-xl font-semibold">
+                  {isUr ? 'نیا پتہ شامل کریں' : 'Add New Address'}
+                </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <input
                     required
-                    placeholder="Label (Home / Office)"
+                    placeholder={isUr ? 'لیبل (گھر / دفتر)' : 'Label (Home / Office)'}
                     value={newAddress.label}
                     onChange={(e) => setNewAddress({ ...newAddress, label: e.target.value })}
                     className="px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
                   />
                   <input
                     required
-                    placeholder="Recipient Name"
+                    placeholder={isUr ? 'وصول کنندہ کا نام' : 'Recipient Name'}
                     value={newAddress.fullName}
                     onChange={(e) => setNewAddress({ ...newAddress, fullName: e.target.value })}
                     className="px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
                   />
                   <input
                     required
-                    placeholder="Phone"
+                    dir="ltr"
+                    placeholder={isUr ? 'فون نمبر' : 'Phone'}
                     value={newAddress.phone}
                     onChange={(e) => setNewAddress({ ...newAddress, phone: e.target.value })}
-                    className="px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
+                    className="px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
                   />
                   <input
                     required
-                    placeholder="City"
+                    placeholder={isUr ? 'شہر' : 'City'}
                     value={newAddress.city}
                     onChange={(e) => setNewAddress({ ...newAddress, city: e.target.value })}
                     className="px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
@@ -745,7 +818,7 @@ export const AccountPortalPage: React.FC<{
                 </div>
                 <input
                   required
-                  placeholder="Complete Street Address"
+                  placeholder={isUr ? 'مکمل گلی / مکان کا پتہ' : 'Complete Street Address'}
                   value={newAddress.address}
                   onChange={(e) => setNewAddress({ ...newAddress, address: e.target.value })}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
@@ -754,7 +827,7 @@ export const AccountPortalPage: React.FC<{
                   type="submit"
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
                 >
-                  Save Address
+                  {isUr ? 'پتہ محفوظ کریں' : 'Save Address'}
                 </button>
               </form>
             </div>
@@ -762,16 +835,34 @@ export const AccountPortalPage: React.FC<{
 
           {section === 'returns' && (
             <div className="space-y-5">
-              <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2">
-                <h1 className="font-display text-2xl font-semibold">Returns &amp; Refunds</h1>
+              <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-3">
+                <h1 className="font-display text-2xl font-semibold">
+                  {isUr ? 'واپسی اور رقم کی واپسی' : 'Returns & Refunds'}
+                </h1>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                  Unstitched fabrics and watches are eligible for return or exchange when unused, unworn, and in original packaging with tags/seals intact. Select a delivered order below to submit a return request.
+                  {isUr
+                    ? 'غیر سلے ہوئے کپڑے صرف خراب، ناقص یا غلط ہونے کی صورت میں واپسی کے اہل ہیں، بشرطیکہ ڈیلیوری کے 48 گھنٹوں کے اندر تصاویر/ویڈیو کے ساتھ اور غیر استعمال شدہ حالت میں رپورٹ کیا جائے۔ منظور شدہ کیش آن ڈیلیوری ریفنڈ تصدیق کے بعد 3 تا 5 کاروباری دنوں میں بینک ٹرانسفر کے ذریعے ادا کیے جاتے ہیں۔'
+                    : 'Unstitched fabrics are eligible for return only when damaged, defective, or incorrect, reported within 48 hours of delivery with photos/video and unused condition. Approved COD refunds are processed via bank transfer within 3–5 working days after verification.'}
                 </p>
+                <div className="flex flex-wrap gap-3">
+                  <Link
+                    to="/return-policy#return-request-form"
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
+                  >
+                    {isUr ? 'تصویر/ویڈیو اپ لوڈ کے ساتھ واپسی فارم کھولیں' : 'Open Return Form with Photo/Video Upload'}
+                  </Link>
+                  <Link
+                    to="/cancellation-policy"
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
+                  >
+                    {isUr ? 'ڈسپیچ سے پہلے منسوخی' : 'Pre-Dispatch Cancellation'}
+                  </Link>
+                </div>
               </div>
 
               {returnRelatedOrders.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B] dark:text-[#94A3B8]">
-                  No delivered orders or active return requests yet.
+                  {isUr ? 'ابھی کوئی مکمل آرڈر یا فعال واپسی کی درخواست موجود نہیں۔' : 'No delivered orders or active return requests yet.'}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -782,24 +873,26 @@ export const AccountPortalPage: React.FC<{
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <p className="font-mono-tabular text-sm font-semibold">{o.orderNumber}</p>
+                          <p dir="ltr" className="font-mono-tabular text-sm font-semibold">{o.orderNumber}</p>
                           <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                            Order Status: {o.orderStatus} · Payment: {o.paymentStatus}
+                            {isUr
+                              ? `آرڈر اسٹیٹس: ${o.orderStatus} · ادائیگی: ${o.paymentStatus}`
+                              : `Order Status: ${o.orderStatus} · Payment: ${o.paymentStatus}`}
                           </p>
                         </div>
-                        <span className="font-mono-tabular text-sm font-bold">
-                          PKR {o.total.toLocaleString()}
+                        <span dir="ltr" className="font-mono-tabular text-sm font-bold">
+                          {t('pkr')} {o.total.toLocaleString()}
                         </span>
                       </div>
 
                       {o.returnRequested && (
                         <p className="text-xs text-amber-600 dark:text-amber-400">
-                          Return Requested: {o.returnReason}
+                          {isUr ? 'واپسی کی درخواست:' : 'Return Requested:'} {o.returnReason}
                         </p>
                       )}
                       {o.cancellationRequested && (
                         <p className="text-xs text-red-600 dark:text-red-400">
-                          Cancellation Requested: {o.cancellationReason}
+                          {isUr ? 'منسوخی کی درخواست:' : 'Cancellation Requested:'} {o.cancellationReason}
                         </p>
                       )}
 
@@ -812,7 +905,7 @@ export const AccountPortalPage: React.FC<{
                           }}
                           className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-[#F06A28] text-[#F06A28]"
                         >
-                          Request Return / Refund
+                          {isUr ? 'واپسی / رقم واپسی کی درخواست کریں' : 'Request Return / Refund'}
                         </button>
                       )}
 
@@ -826,10 +919,14 @@ export const AccountPortalPage: React.FC<{
 
           {section === 'reviews' && (
             <div className="space-y-4">
-              <h1 className="font-display text-2xl font-semibold">My Verified Reviews</h1>
+              <h1 className="font-display text-2xl font-semibold">
+                {isUr ? 'میرے تصدیق شدہ تبصرے' : 'My Verified Reviews'}
+              </h1>
               {myReviews.length === 0 ? (
                 <div className="p-8 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B] dark:text-[#94A3B8]">
-                  You have not submitted any product reviews yet. Visit a purchased product page to leave a verified review.
+                  {isUr
+                    ? 'آپ نے ابھی تک کوئی پروڈکٹ ریویو جمع نہیں کروایا۔ تصدیق شدہ ریویو لکھنے کے لیے خریدی گئی پروڈکٹ کے صفحے پر جائیں۔'
+                    : 'You have not submitted any product reviews yet. Visit a purchased product page to leave a verified review.'}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -845,17 +942,17 @@ export const AccountPortalPage: React.FC<{
                             to={`/product/${r.productId}`}
                             className="font-semibold text-base hover:underline"
                           >
-                            {prod ? prod.nameEn : `Product ${r.productId}`}
+                            {prod ? getLocalizedProductTitle(prod, language) : `${isUr ? 'پروڈکٹ' : 'Product'} ${r.productId}`}
                           </Link>
                           <span
                             className={`text-[11px] font-semibold ${
                               r.approved ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
                             }`}
                           >
-                            {r.approved ? 'Published' : 'Pending Moderation'}
+                            {r.approved ? (isUr ? 'شائع شدہ' : 'Published') : isUr ? 'منظوری کا منتظر' : 'Pending Moderation'}
                           </span>
                         </div>
-                        <p className="text-xs font-mono-tabular text-amber-500">{'★'.repeat(r.rating)}</p>
+                        <p dir="ltr" className="text-xs font-mono-tabular text-amber-500">{'★'.repeat(r.rating)}</p>
                         <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">{r.comment}</p>
                       </div>
                     );
@@ -868,7 +965,9 @@ export const AccountPortalPage: React.FC<{
           {section === 'notifications' && (
             <div className="space-y-6">
               <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4">
-                <h1 className="font-display text-2xl font-semibold">Alerts &amp; Notification Settings</h1>
+                <h1 className="font-display text-2xl font-semibold">
+                  {isUr ? 'الرٹس اور اطلاعات کی ترتیبات' : 'Alerts & Notification Settings'}
+                </h1>
                 <div className="flex flex-wrap gap-3">
                   <button
                     type="button"
@@ -877,7 +976,14 @@ export const AccountPortalPage: React.FC<{
                   >
                     <Bell className="w-4 h-4" />
                     <span>
-                      Browser Push Alerts: {privateProfile?.notificationsEnabled ? 'Enabled' : 'Enable Now'}
+                      {isUr ? 'براؤزر پش الرٹس:' : 'Browser Push Alerts:'}{' '}
+                      {privateProfile?.notificationsEnabled
+                        ? isUr
+                          ? 'فعال'
+                          : 'Enabled'
+                        : isUr
+                        ? 'ابھی فعال کریں'
+                        : 'Enable Now'}
                     </span>
                   </button>
                   <button
@@ -885,18 +991,27 @@ export const AccountPortalPage: React.FC<{
                     onClick={handleMarketingConsentToggle}
                     className="px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
                   >
-                    Collection Updates: {privateProfile?.marketingConsent ? 'Subscribed' : 'Paused'}
+                    {isUr ? 'کلیکشن اپ ڈیٹس:' : 'Collection Updates:'}{' '}
+                    {privateProfile?.marketingConsent
+                      ? isUr
+                        ? 'سبسکرائب شدہ'
+                        : 'Subscribed'
+                      : isUr
+                      ? 'موقوف'
+                      : 'Paused'}
                   </button>
                 </div>
               </div>
 
               <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4">
                 <h2 className="font-display text-xl font-semibold">
-                  Back-in-Stock Alerts ({stockAlerts.length})
+                  {isUr ? `بیک اِن اسٹاک الرٹس (${stockAlerts.length})` : `Back-in-Stock Alerts (${stockAlerts.length})`}
                 </h2>
                 {stockAlerts.length === 0 ? (
                   <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                    You have no active Back-in-Stock alerts. Out-of-stock product pages let you request an alert when restocked.
+                    {isUr
+                      ? 'آپ کے پاس کوئی فعال بیک اِن اسٹاک الرٹ نہیں ہے۔ اسٹاک ختم ہونے والی پروڈکٹ کے صفحے پر آپ دوبارہ دستیابی کا الرٹ لگا سکتے ہیں۔'
+                      : 'You have no active Back-in-Stock alerts. Out-of-stock product pages let you request an alert when restocked.'}
                   </p>
                 ) : (
                   <div className="space-y-3">
@@ -909,13 +1024,19 @@ export const AccountPortalPage: React.FC<{
                         >
                           <div>
                             <Link to={`/product/${al.productId}`} className="font-semibold hover:underline">
-                              {prod ? `${prod.nameEn} (${prod.code})` : al.productId}
+                              {prod ? `${getLocalizedProductTitle(prod, language)} (${prod.code})` : al.productId}
                             </Link>
                             <p className="text-[#64748B] dark:text-[#94A3B8]">
                               {al.notified
-                                ? 'Restocked & Notified'
+                                ? isUr
+                                  ? 'اسٹاک بحال اور مطلع کر دیا گیا'
+                                  : 'Restocked & Notified'
                                 : prod && prod.stockQuantity > 0
-                                ? 'Now Back in Stock!'
+                                ? isUr
+                                  ? 'اب اسٹاک میں دستیاب ہے!'
+                                  : 'Now Back in Stock!'
+                                : isUr
+                                ? 'اسٹاک کی بحالی کا انتظار'
                                 : 'Waiting for restock'}
                             </p>
                           </div>
@@ -924,13 +1045,13 @@ export const AccountPortalPage: React.FC<{
                             onClick={async () => {
                               try {
                                 await deleteDoc(doc(db, 'backInStockAlerts', al.id));
-                                showToast('Alert removed.', 'info');
+                                showToast(isUr ? 'الرٹ ہٹا دیا گیا۔' : 'Alert removed.', 'info');
                               } catch (err) {
                                 handleFirestoreError(err, OperationType.DELETE, `backInStockAlerts/${al.id}`);
                               }
                             }}
                             className="p-1.5 text-[#64748B] hover:text-red-600"
-                            aria-label="Remove stock alert"
+                            aria-label={isUr ? 'اسٹاک الرٹ ہٹائیں' : 'Remove stock alert'}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -950,25 +1071,28 @@ export const AccountPortalPage: React.FC<{
                   onSubmit={handleCreateTicket}
                   className="p-5 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-3"
                 >
-                  <h2 className="font-display text-xl font-semibold">Open Support Ticket</h2>
+                  <h2 className="font-display text-xl font-semibold">
+                    {isUr ? 'سپورٹ ٹکٹ کھولیں' : 'Open Support Ticket'}
+                  </h2>
                   <input
                     required
                     value={ticketSubject}
                     onChange={(e) => setTicketSubject(e.target.value)}
-                    placeholder="Subject (Order, Sizing, Watch Warranty...)"
+                    placeholder={isUr ? 'موضوع (آرڈر، سائز، گھڑی وارنٹی...)' : 'Subject (Order, Sizing, Watch Warranty...)'}
                     className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
                   />
                   <input
+                    dir="ltr"
                     value={ticketOrderNum}
                     onChange={(e) => setTicketOrderNum(e.target.value)}
-                    placeholder="Order Number (optional)"
+                    placeholder={isUr ? 'آرڈر نمبر (اختیاری)' : 'Order Number (optional)'}
                     className="w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
                   />
                   <button
                     type="submit"
                     className="w-full py-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
                   >
-                    Create Ticket
+                    {isUr ? 'ٹکٹ بنائیں' : 'Create Ticket'}
                   </button>
                 </form>
 
@@ -993,7 +1117,7 @@ export const AccountPortalPage: React.FC<{
 
               <div className="md:col-span-7 p-5 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] flex flex-col h-[420px]">
                 <h2 className="font-display text-xl font-semibold pb-3 border-b border-[#E5E7EB] dark:border-[#26313E]">
-                  Live Support Conversation
+                  {isUr ? 'لائیو سپورٹ گفتگو' : 'Live Support Conversation'}
                 </h2>
                 <div className="flex-1 overflow-y-auto py-3 space-y-2">
                   {ticketMessages.map((m) => (
@@ -1014,10 +1138,10 @@ export const AccountPortalPage: React.FC<{
                     <input
                       value={ticketReply}
                       onChange={(e) => setTicketReply(e.target.value)}
-                      placeholder="Type message to NikZorah support..."
+                      placeholder={isUr ? 'نک زورا سپورٹ کو پیغام لکھیں...' : 'Type message to NikZorah support...'}
                       className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
                     />
-                    <button type="submit" className="p-2 rounded-lg bg-[#F06A28] text-white">
+                    <button type="submit" className="p-2 rounded-lg bg-[#F06A28] text-white" aria-label={isUr ? 'پیغام بھیجیں' : 'Send message'}>
                       <Send className="w-4 h-4" />
                     </button>
                   </form>
@@ -1028,21 +1152,30 @@ export const AccountPortalPage: React.FC<{
 
           {section === 'settings' && (
             <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-5">
-              <h1 className="font-display text-2xl font-semibold">Language, Theme &amp; Notifications</h1>
+              <h1 className="font-display text-2xl font-semibold">
+                {isUr ? 'زبان، تھیم اور اطلاعات' : 'Language, Theme & Notifications'}
+              </h1>
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
                   onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
                   className="px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
                 >
-                  Language: {language === 'en' ? 'English (LTR)' : 'اردو (RTL)'}
+                  {isUr ? 'زبان:' : 'Language:'} {language === 'en' ? 'English (LTR)' : 'اردو (RTL)'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
                   className="px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
                 >
-                  Theme: {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
+                  {isUr ? 'تھیم:' : 'Theme:'}{' '}
+                  {theme === 'dark'
+                    ? isUr
+                      ? 'ڈارک موڈ'
+                      : 'Dark Mode'
+                    : isUr
+                    ? 'لائٹ موڈ'
+                    : 'Light Mode'}
                 </button>
                 <button
                   type="button"
@@ -1050,7 +1183,7 @@ export const AccountPortalPage: React.FC<{
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
                 >
                   <Bell className="w-4 h-4" />
-                  <span>Enable Browser Push Notifications</span>
+                  <span>{isUr ? 'براؤزر پش اطلاعات فعال کریں' : 'Enable Browser Push Notifications'}</span>
                 </button>
               </div>
             </div>

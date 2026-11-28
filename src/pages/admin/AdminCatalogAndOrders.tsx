@@ -2,10 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   Plus,
   Trash2,
-  Upload,
   Truck,
   Layers,
-  Clock,
   Check,
   Banknote,
   CheckCircle2,
@@ -15,6 +13,8 @@ import {
   ArrowDown,
   RotateCcw,
   Wand2,
+  Sparkles,
+  Search,
 } from 'lucide-react';
 import { AiProductEditorPanel, type AiProductEditUpdates } from '../../components/admin/AiProductEditorPanel';
 import {
@@ -25,13 +25,11 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { useApp } from '../../contexts/AppContext';
 import {
   db,
   handleFirestoreError,
   OperationType,
-  storage,
 } from '../../lib/firebase';
 import {
   removeCatalogCategory,
@@ -41,9 +39,9 @@ import {
 } from '../../lib/firestore';
 import {
   DEFAULT_CATEGORIES,
-  DEFAULT_COLLECTIONS,
   FUTURE_CATEGORY_TEMPLATES,
 } from '../../i18n/translations';
+import { getLocalizedProductTitle, getProductCardThumbUrl } from '../../lib/i18nHelpers';
 import type {
   CategoryDoc,
   CategoryFilterProfile,
@@ -65,7 +63,8 @@ export const AdminCategoriesTab: React.FC<{
   allCategories: CategoryDoc[];
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ allCategories, onAudit }) => {
-  const { showToast, initializeCatalogSchema, publicSettings, isSuperAdmin } = useApp();
+  const { showToast, initializeCatalogSchema, publicSettings, isSuperAdmin, language } = useApp();
+  const isUr = language === 'ur';
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -118,7 +117,7 @@ export const AdminCategoriesTab: React.FC<{
     try {
       await initializeCatalogSchema(true);
       onAudit('SEED_CATEGORIES', 'categories', 'Initialized categories & subcategories schema in Firestore');
-      showToast('Categories & Subcategories initialized in Firestore.', 'success');
+      showToast(isUr ? 'فائر اسٹور میں کیٹیگریز اور ذیلی کیٹیگریز شروع کر دی گئیں۔' : 'Categories & Subcategories initialized in Firestore.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'categories');
     } finally {
@@ -143,7 +142,12 @@ export const AdminCategoriesTab: React.FC<{
         updatedAt: serverTimestamp(),
       });
       onAudit('CREATE_CATEGORY_DRAFT', `categories/${tpl.slug}`, `Created disabled draft for ${tpl.nameEn}`);
-      showToast(`${tpl.nameEn} added as a disabled draft (hidden from customers until activated).`, 'success');
+      showToast(
+        isUr
+          ? `${tpl.nameUr || tpl.nameEn} بطور غیر فعال ڈرافٹ شامل ہو گئی (فعال ہونے تک صارفین سے پوشیدہ رہے گی)۔`
+          : `${tpl.nameEn} added as a disabled draft (hidden from customers until activated).`,
+        'success'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `categories/${tpl.slug}`);
     }
@@ -158,7 +162,10 @@ export const AdminCategoriesTab: React.FC<{
       .replace(/^-+|-+$/g, '');
 
     if (cleanSlug.length < 2) {
-      showToast('Category slug must be at least 2 alphanumeric characters.', 'error');
+      showToast(
+        isUr ? 'کیٹیگری سلگ کم از کم 2 حروف یا اعداد پر مشتمل ہونا چاہیے۔' : 'Category slug must be at least 2 alphanumeric characters.',
+        'error'
+      );
       return;
     }
 
@@ -187,7 +194,10 @@ export const AdminCategoriesTab: React.FC<{
         `categories/${cleanSlug}`,
         `Saved category ${catForm.nameEn} (active=${catForm.active})`
       );
-      showToast(`Category "${catForm.nameEn}" & subcategories saved.`, 'success');
+      showToast(
+        isUr ? `کیٹیگری "${catForm.nameUr || catForm.nameEn}" اور ذیلی کیٹیگریز محفوظ ہو گئیں۔` : `Category "${catForm.nameEn}" & subcategories saved.`,
+        'success'
+      );
       resetForm();
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `categories/${cleanSlug}`);
@@ -224,7 +234,12 @@ export const AdminCategoriesTab: React.FC<{
         updatedAt: serverTimestamp(),
       });
       onAudit('TOGGLE_CATEGORY', `categories/${cat.slug}`, `${cat.nameEn} -> active=${!cat.active}`);
-      showToast(`${cat.nameEn} ${!cat.active ? 'activated on storefront' : 'hidden from storefront'}.`, 'info');
+      showToast(
+        isUr
+          ? `${cat.nameUr || cat.nameEn} ${!cat.active ? 'اسٹور فرنٹ پر فعال ہو گئی' : 'اسٹور فرنٹ سے پوشیدہ ہو گئی'}۔`
+          : `${cat.nameEn} ${!cat.active ? 'activated on storefront' : 'hidden from storefront'}.`,
+        'info'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `categories/${cat.slug}`);
     }
@@ -237,11 +252,11 @@ export const AdminCategoriesTab: React.FC<{
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '');
     if (!cleanSubSlug || !newSub.nameEn.trim()) {
-      showToast('Enter subcategory slug and English name.', 'error');
+      showToast(isUr ? 'ذیلی کیٹیگری سلگ اور انگریزی نام درج کریں۔' : 'Enter subcategory slug and English name.', 'error');
       return;
     }
     if (subcategories.some((s) => s.slug === cleanSubSlug)) {
-      showToast('Subcategory slug already exists.', 'error');
+      showToast(isUr ? 'ذیلی کیٹیگری سلگ پہلے سے موجود ہے۔' : 'Subcategory slug already exists.', 'error');
       return;
     }
     setSubcategories((prev) => [
@@ -310,7 +325,11 @@ export const AdminCategoriesTab: React.FC<{
       );
       showToast(
         opts?.resetToAuto
-          ? 'Featured Collections reset to default active order.'
+          ? isUr
+            ? 'فیچرڈ کلیکشنز ڈیفالٹ فعال ترتیب پر ری سیٹ کر دی گئیں۔'
+            : 'Featured Collections reset to default active order.'
+          : isUr
+          ? 'ہوم پیج فیچرڈ کلیکشنز اپ ڈیٹ کر دی گئیں۔'
           : 'Homepage Featured Collections updated.',
         'success'
       );
@@ -346,10 +365,12 @@ export const AdminCategoriesTab: React.FC<{
       <div className={`${cardCls} p-6 flex flex-wrap items-center justify-between gap-4`}>
         <div>
           <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-            Categories &amp; Subcategories
+            {isUr ? 'کیٹیگریز اور ذیلی کیٹیگریز' : 'Categories & Subcategories'}
           </h2>
           <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
-            Only <strong>active</strong> categories appear on the customer storefront, navigation, and filters. Pin specific categories below to curate the homepage Featured Collections section.
+            {isUr
+              ? 'صرف فعال کیٹیگریز اسٹور فرنٹ، نیویگیشن اور فلٹرز میں نظر آتی ہیں۔ ہوم پیج فیچرڈ کلیکشنز ترتیب دینے کے لیے نیچے کیٹیگریز پن کریں۔'
+              : 'Only active categories appear on the customer storefront, navigation, and filters. Pin specific categories below to curate the homepage Featured Collections section.'}
           </p>
         </div>
         {(!existingSlugs.has('fabrics') || !existingSlugs.has('watches')) && (
@@ -360,7 +381,15 @@ export const AdminCategoriesTab: React.FC<{
             className={primaryBtnCls}
           >
             <Layers className="w-4 h-4" />
-            <span>{seeding ? 'Initializing...' : 'Initialize Fabrics & Watches'}</span>
+            <span>
+              {seeding
+                ? isUr
+                  ? 'شروع ہو رہا ہے...'
+                  : 'Initializing...'
+                : isUr
+                ? 'فیبرکس اور گھڑیاں شروع کریں'
+                : 'Initialize Fabrics & Watches'}
+            </span>
           </button>
         )}
       </div>
@@ -371,10 +400,14 @@ export const AdminCategoriesTab: React.FC<{
           <div>
             <h3 className="text-base font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
               <Pin className="w-4 h-4 text-[#F06A28]" />
-              <span>Homepage Featured Collections (Pinned Categories)</span>
+              <span>
+                {isUr ? 'ہوم پیج فیچرڈ کلیکشنز (پن کی گئی کیٹیگریز)' : 'Homepage Featured Collections (Pinned Categories)'}
+              </span>
             </h3>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
-              Pin and order the exact product categories highlighted in the Featured Collections section on the homepage.
+              {isUr
+                ? 'ہوم پیج پر فیچرڈ کلیکشنز سیکشن میں نظر آنے والی کیٹیگریز کو پن اور ترتیب دیں۔'
+                : 'Pin and order the exact product categories highlighted in the Featured Collections section on the homepage.'}
             </p>
           </div>
           {hasCustomPins && (
@@ -385,7 +418,7 @@ export const AdminCategoriesTab: React.FC<{
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] text-[#1E242B] dark:text-white disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset to Default</span>
+              <span>{isUr ? 'ڈیفالٹ پر ری سیٹ' : 'Reset to Default'}</span>
             </button>
           )}
         </div>
@@ -394,11 +427,13 @@ export const AdminCategoriesTab: React.FC<{
           {/* Pinned Queue */}
           <div className="space-y-2.5">
             <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-              Pinned on Homepage ({pinnedCategoryList.length})
+              {isUr ? `ہوم پیج پر پن شدہ (${pinnedCategoryList.length})` : `Pinned on Homepage (${pinnedCategoryList.length})`}
             </p>
             {pinnedCategoryList.length === 0 ? (
               <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-dashed border-[#E5E7EB] dark:border-white/10 text-xs text-[#64748B]">
-                No categories pinned. Pin a category from the right column to display Featured Collections on the homepage.
+                {isUr
+                  ? 'کوئی کیٹیگری پن نہیں کی گئی۔ ہوم پیج پر فیچرڈ کلیکشنز دکھانے کے لیے دائیں کالم سے کیٹیگری پن کریں۔'
+                  : 'No categories pinned. Pin a category from the right column to display Featured Collections on the homepage.'}
               </div>
             ) : (
               <div className="space-y-2">
@@ -408,16 +443,20 @@ export const AdminCategoriesTab: React.FC<{
                     className="p-3 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="font-mono-tabular text-xs font-semibold text-[#64748B] w-6 shrink-0">
+                      <span dir="ltr" className="font-mono-tabular text-xs font-semibold text-[#64748B] w-6 shrink-0">
                         #{idx + 1}
                       </span>
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
-                          {cat.nameEn}
+                          {isUr && cat.nameUr ? cat.nameUr : cat.nameEn}
                         </p>
                         <p className="text-[11px] text-[#64748B] truncate">
-                          {cat.slug}
-                          {!cat.active ? ' · Disabled (activate to show publicly)' : ''}
+                          <span dir="ltr" className="font-mono-tabular">{cat.slug}</span>
+                          {!cat.active
+                            ? isUr
+                              ? ' · غیر فعال (عوام کے لیے دکھانے کے لیے فعال کریں)'
+                              : ' · Disabled (activate to show publicly)'
+                            : ''}
                         </p>
                       </div>
                     </div>
@@ -427,8 +466,8 @@ export const AdminCategoriesTab: React.FC<{
                         disabled={savingPins || idx === 0}
                         onClick={() => handleMovePinned(idx, -1)}
                         className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] disabled:opacity-35"
-                        aria-label={`Move ${cat.nameEn} up`}
-                        title="Move up"
+                        aria-label={isUr ? `${cat.nameUr || cat.nameEn} کو اوپر منتقل کریں` : `Move ${cat.nameEn} up`}
+                        title={isUr ? 'اوپر منتقل کریں' : 'Move up'}
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
                       </button>
@@ -437,8 +476,8 @@ export const AdminCategoriesTab: React.FC<{
                         disabled={savingPins || idx === pinnedCategoryList.length - 1}
                         onClick={() => handleMovePinned(idx, 1)}
                         className="p-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] disabled:opacity-35"
-                        aria-label={`Move ${cat.nameEn} down`}
-                        title="Move down"
+                        aria-label={isUr ? `${cat.nameUr || cat.nameEn} کو نیچے منتقل کریں` : `Move ${cat.nameEn} down`}
+                        title={isUr ? 'نیچے منتقل کریں' : 'Move down'}
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>
@@ -449,7 +488,7 @@ export const AdminCategoriesTab: React.FC<{
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-medium disabled:opacity-50"
                       >
                         <PinOff className="w-3 h-3" />
-                        <span>Unpin</span>
+                        <span>{isUr ? 'ان پن کریں' : 'Unpin'}</span>
                       </button>
                     </div>
                   </div>
@@ -461,11 +500,13 @@ export const AdminCategoriesTab: React.FC<{
           {/* Available to Pin */}
           <div className="space-y-2.5">
             <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-              Available Categories to Pin ({unpinnedCategoryList.length})
+              {isUr ? `پن کرنے کے لیے دستیاب کیٹیگریز (${unpinnedCategoryList.length})` : `Available Categories to Pin (${unpinnedCategoryList.length})`}
             </p>
             {unpinnedCategoryList.length === 0 ? (
               <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-dashed border-[#E5E7EB] dark:border-white/10 text-xs text-[#64748B]">
-                All configured categories are currently pinned to the homepage.
+                {isUr
+                  ? 'تمام ترتیب شدہ کیٹیگریز اس وقت ہوم پیج پر پن ہیں۔'
+                  : 'All configured categories are currently pinned to the homepage.'}
               </div>
             ) : (
               <div className="space-y-2">
@@ -476,10 +517,11 @@ export const AdminCategoriesTab: React.FC<{
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
-                        {cat.nameEn}
+                        {isUr && cat.nameUr ? cat.nameUr : cat.nameEn}
                       </p>
                       <p className="text-[11px] text-[#64748B] truncate">
-                        {cat.slug} · {cat.active ? 'Active' : 'Draft / Disabled'}
+                        <span dir="ltr" className="font-mono-tabular">{cat.slug}</span> ·{' '}
+                        {cat.active ? (isUr ? 'فعال' : 'Active') : isUr ? 'ڈرافٹ / غیر فعال' : 'Draft / Disabled'}
                       </p>
                     </div>
                     <button
@@ -489,7 +531,7 @@ export const AdminCategoriesTab: React.FC<{
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E242B] dark:bg-[#6366F1] text-white text-[11px] font-medium hover:opacity-90 disabled:opacity-50 shrink-0"
                     >
                       <Pin className="w-3 h-3" />
-                      <span>Pin to Home</span>
+                      <span>{isUr ? 'ہوم پر پن کریں' : 'Pin to Home'}</span>
                     </button>
                   </div>
                 ))}
@@ -503,7 +545,13 @@ export const AdminCategoriesTab: React.FC<{
       <form onSubmit={handleSaveCategory} className={`${cardCls} p-6 space-y-5`}>
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
-            {editingSlug ? `Edit Category (${editingSlug})` : 'Create / Configure Category'}
+            {editingSlug
+              ? isUr
+                ? `کیٹیگری میں ترمیم (${editingSlug})`
+                : `Edit Category (${editingSlug})`
+              : isUr
+              ? 'کیٹیگری بنائیں / ترتیب دیں'
+              : 'Create / Configure Category'}
           </h3>
           {editingSlug && (
             <button
@@ -511,7 +559,7 @@ export const AdminCategoriesTab: React.FC<{
               onClick={resetForm}
               className="text-xs font-medium text-[#6366F1] hover:underline"
             >
-              Cancel Edit
+              {isUr ? 'ترمیم منسوخ کریں' : 'Cancel Edit'}
             </button>
           )}
         </div>
@@ -519,23 +567,24 @@ export const AdminCategoriesTab: React.FC<{
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <input
             required
+            dir="ltr"
             disabled={Boolean(editingSlug)}
             value={catForm.slug}
             onChange={(e) => setCatForm({ ...catForm, slug: e.target.value })}
-            placeholder="Slug (e.g. fabrics, watches) *"
+            placeholder={isUr ? 'سلگ (مثلاً fabrics, watches) *' : 'Slug (e.g. fabrics, watches) *'}
             className={`${inputCls} font-mono-tabular disabled:opacity-60`}
           />
           <input
             required
             value={catForm.nameEn}
             onChange={(e) => setCatForm({ ...catForm, nameEn: e.target.value })}
-            placeholder="Category Name (English) *"
+            placeholder={isUr ? 'کیٹیگری کا نام (انگریزی) *' : 'Category Name (English) *'}
             className={inputCls}
           />
           <input
             value={catForm.nameUr}
             onChange={(e) => setCatForm({ ...catForm, nameUr: e.target.value })}
-            placeholder="Category Name (اردو)"
+            placeholder={isUr ? 'کیٹیگری کا نام (اردو)' : 'Category Name (اردو)'}
             dir="rtl"
             className={inputCls}
           />
@@ -546,40 +595,44 @@ export const AdminCategoriesTab: React.FC<{
             }
             className={inputCls}
           >
-            <option value="fabrics">Filter Profile: Fabrics</option>
-            <option value="watches">Filter Profile: Watches</option>
-            <option value="general">Filter Profile: General</option>
+            <option value="fabrics">{isUr ? 'فلٹر پروفائل: کپڑے' : 'Filter Profile: Fabrics'}</option>
+            <option value="watches">{isUr ? 'فلٹر پروفائل: گھڑیاں' : 'Filter Profile: Watches'}</option>
+            <option value="general">{isUr ? 'فلٹر پروفائل: عمومی' : 'Filter Profile: General'}</option>
           </select>
           <input
             type="number"
+            dir="ltr"
             min={1}
             value={catForm.sortOrder}
             onChange={(e) => setCatForm({ ...catForm, sortOrder: Number(e.target.value) })}
-            placeholder="Sort Order"
+            placeholder={isUr ? 'ترتیب نمبر' : 'Sort Order'}
             className={`${inputCls} font-mono-tabular`}
           />
           <input
+            dir="ltr"
             value={catForm.launchAt}
             onChange={(e) => setCatForm({ ...catForm, launchAt: e.target.value })}
-            placeholder="Scheduled Launch ISO (optional)"
+            placeholder={isUr ? 'شیڈول لانچ ISO (اختیاری)' : 'Scheduled Launch ISO (optional)'}
             className={`${inputCls} font-mono-tabular`}
           />
           <input
+            dir="ltr"
             value={catForm.imageUrl}
             onChange={(e) => setCatForm({ ...catForm, imageUrl: e.target.value })}
-            placeholder="Card Image URL"
+            placeholder={isUr ? 'کارڈ تصویر URL' : 'Card Image URL'}
             className={`${inputCls} font-mono-tabular`}
           />
           <input
+            dir="ltr"
             value={catForm.bannerUrl}
             onChange={(e) => setCatForm({ ...catForm, bannerUrl: e.target.value })}
-            placeholder="Category Banner URL"
+            placeholder={isUr ? 'کیٹیگری بینر URL' : 'Category Banner URL'}
             className={`${inputCls} font-mono-tabular`}
           />
           <input
             value={catForm.seoTitle}
             onChange={(e) => setCatForm({ ...catForm, seoTitle: e.target.value })}
-            placeholder="SEO Title (optional)"
+            placeholder={isUr ? 'SEO عنوان (اختیاری)' : 'SEO Title (optional)'}
             className={inputCls}
           />
         </div>
@@ -589,14 +642,14 @@ export const AdminCategoriesTab: React.FC<{
             rows={2}
             value={catForm.descriptionEn}
             onChange={(e) => setCatForm({ ...catForm, descriptionEn: e.target.value })}
-            placeholder="Description (English)"
+            placeholder={isUr ? 'تفصیل (انگریزی)' : 'Description (English)'}
             className={inputCls}
           />
           <textarea
             rows={2}
             value={catForm.descriptionUr}
             onChange={(e) => setCatForm({ ...catForm, descriptionUr: e.target.value })}
-            placeholder="Description (اردو)"
+            placeholder={isUr ? 'تفصیل (اردو)' : 'Description (اردو)'}
             dir="rtl"
             className={inputCls}
           />
@@ -605,7 +658,7 @@ export const AdminCategoriesTab: React.FC<{
         <input
           value={catForm.seoDescription}
           onChange={(e) => setCatForm({ ...catForm, seoDescription: e.target.value })}
-          placeholder="SEO Meta Description (optional)"
+          placeholder={isUr ? 'SEO میٹا تفصیل (اختیاری)' : 'SEO Meta Description (optional)'}
           className={`${inputCls} w-full`}
         />
 
@@ -617,7 +670,7 @@ export const AdminCategoriesTab: React.FC<{
               onChange={(e) => setCatForm({ ...catForm, active: e.target.checked })}
               className="accent-[#6366F1]"
             />
-            <span>Active on Public Storefront</span>
+            <span>{isUr ? 'عوامی اسٹور فرنٹ پر فعال' : 'Active on Public Storefront'}</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -626,7 +679,7 @@ export const AdminCategoriesTab: React.FC<{
               onChange={(e) => setCatForm({ ...catForm, visibleOnHome: e.target.checked })}
               className="accent-[#6366F1]"
             />
-            <span>Show on Home Page</span>
+            <span>{isUr ? 'ہوم پیج پر دکھائیں' : 'Show on Home Page'}</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -635,14 +688,14 @@ export const AdminCategoriesTab: React.FC<{
               onChange={(e) => setCatForm({ ...catForm, showWhenEmpty: e.target.checked })}
               className="accent-[#6366F1]"
             />
-            <span>Show Even Before Products Added</span>
+            <span>{isUr ? 'پروڈکٹس شامل کرنے سے پہلے بھی دکھائیں' : 'Show Even Before Products Added'}</span>
           </label>
         </div>
 
         {/* Subcategories Editor */}
         <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 space-y-3">
           <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-            Subcategories ({subcategories.length})
+            {isUr ? `ذیلی کیٹیگریز (${subcategories.length})` : `Subcategories (${subcategories.length})`}
           </p>
           {subcategories.length > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -659,15 +712,25 @@ export const AdminCategoriesTab: React.FC<{
                       )
                     }
                     className={`w-2 h-2 rounded-full ${sub.active ? 'bg-emerald-500' : 'bg-gray-400'}`}
-                    title={sub.active ? 'Active — click to disable' : 'Disabled — click to enable'}
+                    title={
+                      sub.active
+                        ? isUr
+                          ? 'فعال — غیر فعال کرنے کے لیے کلک کریں'
+                          : 'Active — click to disable'
+                        : isUr
+                        ? 'غیر فعال — فعال کرنے کے لیے کلک کریں'
+                        : 'Disabled — click to enable'
+                    }
                   />
-                  <span className="font-medium text-[#1E242B] dark:text-white">{sub.nameEn}</span>
-                  <span className="font-mono-tabular text-[#64748B]">({sub.slug})</span>
+                  <span className="font-medium text-[#1E242B] dark:text-white">
+                    {isUr && sub.nameUr ? sub.nameUr : sub.nameEn}
+                  </span>
+                  <span dir="ltr" className="font-mono-tabular text-[#64748B]">({sub.slug})</span>
                   <button
                     type="button"
                     onClick={() => setSubcategories((prev) => prev.filter((_, i) => i !== idx))}
                     className="text-red-500 hover:opacity-80"
-                    aria-label={`Remove ${sub.nameEn}`}
+                    aria-label={isUr ? `${sub.nameUr || sub.nameEn} ہٹائیں` : `Remove ${sub.nameEn}`}
                   >
                     ×
                   </button>
@@ -678,21 +741,22 @@ export const AdminCategoriesTab: React.FC<{
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
             <input
+              dir="ltr"
               value={newSub.slug}
               onChange={(e) => setNewSub({ ...newSub, slug: e.target.value })}
-              placeholder="Subcategory slug"
+              placeholder={isUr ? 'ذیلی کیٹیگری سلگ' : 'Subcategory slug'}
               className={`${inputCls} font-mono-tabular`}
             />
             <input
               value={newSub.nameEn}
               onChange={(e) => setNewSub({ ...newSub, nameEn: e.target.value })}
-              placeholder="Name (English)"
+              placeholder={isUr ? 'نام (انگریزی)' : 'Name (English)'}
               className={inputCls}
             />
             <input
               value={newSub.nameUr}
               onChange={(e) => setNewSub({ ...newSub, nameUr: e.target.value })}
-              placeholder="Name (اردو)"
+              placeholder={isUr ? 'نام (اردو)' : 'Name (اردو)'}
               dir="rtl"
               className={inputCls}
             />
@@ -701,29 +765,37 @@ export const AdminCategoriesTab: React.FC<{
               onClick={handleAddSubcategory}
               className="px-3 py-2 rounded-lg bg-[#1E242B] dark:bg-[#6366F1] text-white text-xs font-medium"
             >
-              + Add Subcategory
+              {isUr ? '+ ذیلی کیٹیگری شامل کریں' : '+ Add Subcategory'}
             </button>
           </div>
         </div>
 
         <button type="submit" className={primaryBtnCls}>
           <Plus className="w-4 h-4" />
-          <span>{editingSlug ? 'Update Category' : 'Save Category'}</span>
+          <span>
+            {editingSlug
+              ? isUr
+                ? 'کیٹیگری اپ ڈیٹ کریں'
+                : 'Update Category'
+              : isUr
+              ? 'کیٹیگری محفوظ کریں'
+              : 'Save Category'}
+          </span>
         </button>
       </form>
 
       {/* Live Categories Table */}
       <div className={`${cardCls} overflow-x-auto`}>
         <table className="w-full text-xs">
-          <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-left text-[#64748B] dark:text-[#9CA3AF] border-b border-[#E5E7EB] dark:border-white/10">
+          <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-start text-[#64748B] dark:text-[#9CA3AF] border-b border-[#E5E7EB] dark:border-white/10">
             <tr>
-              <th className="p-3.5 font-medium">Order</th>
-              <th className="p-3.5 font-medium">Category</th>
-              <th className="p-3.5 font-medium">Profile</th>
-              <th className="p-3.5 font-medium">Subcategories</th>
-              <th className="p-3.5 font-medium">Homepage Pin</th>
-              <th className="p-3.5 font-medium">Status</th>
-              <th className="p-3.5 font-medium">Actions</th>
+              <th className="p-3.5 font-medium">{isUr ? 'ترتیب' : 'Order'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'کیٹیگری' : 'Category'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'پروفائل' : 'Profile'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'ذیلی کیٹیگریز' : 'Subcategories'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'ہوم پیج پن' : 'Homepage Pin'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'اسٹیٹس' : 'Status'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'عمل' : 'Actions'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
@@ -732,13 +804,15 @@ export const AdminCategoriesTab: React.FC<{
               const isPinned = pinIndex >= 0;
               return (
                 <tr key={c.slug} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
-                  <td className="p-3.5 font-mono-tabular">{c.sortOrder}</td>
+                  <td dir="ltr" className="p-3.5 font-mono-tabular">{c.sortOrder}</td>
                   <td className="p-3.5">
-                    <p className="font-semibold text-[#1E242B] dark:text-white">{c.nameEn}</p>
-                    <p className="font-mono-tabular text-[11px] text-[#64748B]">{c.slug}</p>
+                    <p className="font-semibold text-[#1E242B] dark:text-white">
+                      {isUr && c.nameUr ? c.nameUr : c.nameEn}
+                    </p>
+                    <p dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">{c.slug}</p>
                   </td>
                   <td className="p-3.5 capitalize text-[#64748B]">{c.filterProfile || 'general'}</td>
-                  <td className="p-3.5 font-mono-tabular">{(c.subcategories || []).length}</td>
+                  <td dir="ltr" className="p-3.5 font-mono-tabular">{(c.subcategories || []).length}</td>
                   <td className="p-3.5">
                     <button
                       type="button"
@@ -751,7 +825,9 @@ export const AdminCategoriesTab: React.FC<{
                       }`}
                     >
                       <Pin className="w-3 h-3" />
-                      <span>{isPinned ? `Pinned #${pinIndex + 1}` : 'Pin'}</span>
+                      <span>
+                        {isPinned ? (isUr ? `پن #${pinIndex + 1}` : `Pinned #${pinIndex + 1}`) : isUr ? 'پن کریں' : 'Pin'}
+                      </span>
                     </button>
                   </td>
                   <td className="p-3.5">
@@ -764,7 +840,7 @@ export const AdminCategoriesTab: React.FC<{
                           : 'bg-gray-100 text-gray-600 border border-gray-200 dark:bg-white/10 dark:text-gray-300 dark:border-white/10'
                       }`}
                     >
-                      {c.active ? 'Active' : 'Disabled'}
+                      {c.active ? (isUr ? 'فعال' : 'Active') : isUr ? 'غیر فعال' : 'Disabled'}
                     </button>
                   </td>
                   <td className="p-3.5 flex items-center gap-3">
@@ -773,7 +849,7 @@ export const AdminCategoriesTab: React.FC<{
                       onClick={() => handleEditCategory(c)}
                       className="text-[#6366F1] font-medium hover:underline"
                     >
-                      Edit
+                      {isUr ? 'ترمیم' : 'Edit'}
                     </button>
                     {confirmDeleteSlug === c.slug ? (
                       <button
@@ -782,18 +858,18 @@ export const AdminCategoriesTab: React.FC<{
                           await removeCatalogCategory(c.id || c.slug);
                           setConfirmDeleteSlug(null);
                           onAudit('DELETE_CATEGORY', `categories/${c.slug}`, `Deleted category ${c.nameEn}`);
-                          showToast('Category deleted.', 'info');
+                          showToast(isUr ? 'کیٹیگری حذف کر دی گئی۔' : 'Category deleted.', 'info');
                         }}
                         className="text-red-600 font-semibold inline-flex items-center gap-1"
                       >
-                        <Check className="w-3.5 h-3.5" /> Confirm
+                        <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteSlug(c.slug)}
                         className="text-red-500 hover:text-red-600"
-                        aria-label={`Delete ${c.nameEn}`}
+                        aria-label={isUr ? `${c.nameUr || c.nameEn} حذف کریں` : `Delete ${c.nameEn}`}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -805,7 +881,9 @@ export const AdminCategoriesTab: React.FC<{
             {allCategories.length === 0 && (
               <tr>
                 <td colSpan={7} className="p-6 text-center text-[#64748B]">
-                  Firestore categories collection is empty (storefront uses default Fabrics &amp; Watches structure). Click &ldquo;Initialize Fabrics &amp; Watches&rdquo; above to manage them here.
+                  {isUr
+                    ? 'فائر اسٹور کیٹیگریز کلیکشن خالی ہے (اسٹور فرنٹ ڈیفالٹ فیبرکس اور گھڑیوں کی ساخت استعمال کر رہا ہے)۔ یہاں منظم کرنے کے لیے اوپر "فیبرکس اور گھڑیاں شروع کریں" پر کلک کریں۔'
+                    : 'Firestore categories collection is empty (storefront uses default Fabrics & Watches structure). Click “Initialize Fabrics & Watches” above to manage them here.'}
                 </td>
               </tr>
             )}
@@ -817,15 +895,18 @@ export const AdminCategoriesTab: React.FC<{
       <div className={`${cardCls} p-6 space-y-4`}>
         <div>
           <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
-            Future Category Expansion Templates (Disabled by Default)
+            {isUr ? 'مستقبل کی توسیع کے ٹیمپلیٹس (ابتدائی طور پر غیر فعال)' : 'Future Category Expansion Templates (Disabled by Default)'}
           </h3>
           <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
-            Prepare future NikZorah departments as hidden drafts. They stay hidden from shoppers until toggled Active.
+            {isUr
+              ? 'نک زورا کے آئندہ شعبوں کو پوشیدہ ڈرافٹس کے طور پر تیار کریں۔ فعال ہونے تک یہ خریداروں سے پوشیدہ رہیں گے۔'
+              : 'Prepare future NikZorah departments as hidden drafts. They stay hidden from shoppers until toggled Active.'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5">
           {FUTURE_CATEGORY_TEMPLATES.map((tpl) => {
             const exists = existingSlugs.has(tpl.slug);
+            const tplName = isUr && tpl.nameUr ? tpl.nameUr : tpl.nameEn;
             return (
               <button
                 key={tpl.slug}
@@ -834,7 +915,13 @@ export const AdminCategoriesTab: React.FC<{
                 onClick={() => handleCreateTemplateDraft(tpl)}
                 className="px-3.5 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] text-[#1E242B] dark:text-white disabled:opacity-45"
               >
-                {exists ? `${tpl.nameEn} (In Database)` : `+ Prepare ${tpl.nameEn} Draft`}
+                {exists
+                  ? isUr
+                    ? `${tplName} (ڈیٹابیس میں موجود)`
+                    : `${tpl.nameEn} (In Database)`
+                  : isUr
+                  ? `+ ${tplName} ڈرافٹ تیار کریں`
+                  : `+ Prepare ${tpl.nameEn} Draft`}
               </button>
             );
           })}
@@ -846,15 +933,30 @@ export const AdminCategoriesTab: React.FC<{
 
 export const AdminProductsTab: React.FC<{
   allProducts: ProductDoc[];
-  allCategories?: CategoryDoc[];
+  allCategories: CategoryDoc[];
   searchQuery?: string;
+  onAddNewProduct?: () => void;
+  onEditProduct?: (product: ProductDoc) => void;
   onAudit: (action: string, targetPath: string, summary: string) => void;
-}> = ({ allProducts, allCategories, searchQuery = '', onAudit }) => {
-  const { categories, collections, tierPricing, showToast } = useApp();
-  const [editingId, setEditingId] = useState<string | null>(null);
+}> = ({
+  allProducts,
+  allCategories,
+  searchQuery = '',
+  onAddNewProduct,
+  onEditProduct,
+  onAudit,
+}) => {
+  const { categories, showToast, language } = useApp();
+  const isUr = language === 'ur';
   const [aiEditingProduct, setAiEditingProduct] = useState<ProductDoc | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [localSearch, setLocalSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft' | 'low'>('all');
+  const [quickEdits, setQuickEdits] = useState<
+    Record<string, { retailPrice?: string; stockQuantity?: string }>
+  >({});
+  const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
   const catOptions =
     allCategories && allCategories.length > 0
@@ -862,259 +964,76 @@ export const AdminProductsTab: React.FC<{
       : categories.length > 0
       ? categories
       : DEFAULT_CATEGORIES;
-  const colOptions = collections.length > 0 ? collections : DEFAULT_COLLECTIONS;
-
-  const initialForm = {
-    code: '',
-    nameEn: '',
-    nameUr: '',
-    descriptionEn: '',
-    descriptionUr: '',
-    categorySlug: catOptions[0]?.slug || 'fabrics',
-    subcategorySlug: '',
-    collectionSlug: colOptions[0]?.slug || '',
-    // Fabric specs
-    fabric: 'Khaddar',
-    pieceType: '3 Piece',
-    season: 'All-Season',
-    printType: '',
-    embroidery: '',
-    printDetails: '',
-    shirtDetails: '',
-    trouserDetails: '',
-    dupattaDetails: '',
-    length: '',
-    components: '3 Piece Unstitched',
-    careInstructions: 'Dry clean recommended or gentle hand wash.',
-    // Watch specs
-    watchBrand: '',
-    watchModel: '',
-    watchGender: '',
-    watchType: '',
-    movementType: '',
-    displayType: '',
-    strapMaterial: '',
-    dialColor: '',
-    caseMaterial: '',
-    waterResistance: '',
-    warranty: '',
-    // Pure Retail Pricing & Inventory
-    retailPrice: 0,
-    originalPrice: 0,
-    salePrice: 0,
-    flashSaleStart: '',
-    flashSaleEnd: '',
-    costPrice: 0,
-    stockQuantity: 10,
-    lowStockThreshold: 5,
-    isPreOrder: false,
-    expectedAvailability: '',
-    imagesText: '',
-    videoUrl: '',
-    view360FramesText: '',
-    colorsText: '',
-    variantsText: 'Unstitched',
-    featured: false,
-    isNewArrival: true,
-    published: true,
-  };
-
-  const [form, setForm] = useState(initialForm);
-
-  const selectedCatObj = catOptions.find((c) => c.slug === form.categorySlug);
-  const subOptions = selectedCatObj?.subcategories || [];
-  const isWatchCategory =
-    form.categorySlug === 'watches' || selectedCatObj?.filterProfile === 'watches';
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return allProducts;
-    return allProducts.filter((p) =>
-      `${p.code} ${p.nameEn} ${p.categorySlug} ${p.fabric || ''} ${p.watchBrand || ''}`
+    const q = (localSearch || searchQuery).trim().toLowerCase();
+    return allProducts.filter((p) => {
+      if (categoryFilter !== 'all' && p.categorySlug !== categoryFilter) return false;
+      if (statusFilter === 'published' && !p.published) return false;
+      if (statusFilter === 'draft' && p.published) return false;
+      if (statusFilter === 'low' && p.stockQuantity > (p.lowStockThreshold || 5)) return false;
+      if (!q) return true;
+      return `${p.code} ${p.nameEn} ${p.nameUr || ''} ${p.brand || ''} ${p.categorySlug} ${p.fabric || ''}`
         .toLowerCase()
-        .includes(q)
-    );
-  }, [allProducts, searchQuery]);
-
-  const uploadFiles = async (files: File[]) => {
-    if (files.length === 0) return;
-    setUploading(true);
-    try {
-      const uploadedUrls: string[] = [];
-      for (const file of files) {
-        const storageRef = ref(storage, `products/${Date.now()}_${file.name}`);
-        await uploadBytes(storageRef, file);
-        const url = await getDownloadURL(storageRef);
-        uploadedUrls.push(url);
-      }
-      setForm((prev) => ({
-        ...prev,
-        imagesText: prev.imagesText
-          ? `${prev.imagesText}\n${uploadedUrls.join('\n')}`
-          : uploadedUrls.join('\n'),
-      }));
-      showToast(
-        `${uploadedUrls.length} product photo${uploadedUrls.length > 1 ? 's' : ''} uploaded to Firebase Storage.`,
-        'success'
-      );
-    } catch {
-      showToast('Upload failed. Ensure Firebase Storage is enabled or paste an image URL.', 'error');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    await uploadFiles(files);
-  };
-
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const images = form.imagesText
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const view360Frames = form.view360FramesText
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const colors = form.colorsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const variants = form.variantsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const payload: Record<string, unknown> = {
-      code: form.code.trim(),
-      nameEn: form.nameEn.trim(),
-      nameUr: form.nameUr.trim(),
-      descriptionEn: form.descriptionEn.trim(),
-      descriptionUr: form.descriptionUr.trim(),
-      categorySlug: form.categorySlug,
-      subcategorySlug: form.subcategorySlug.trim(),
-      collectionSlug: form.collectionSlug,
-      fabric: form.fabric.trim(),
-      pieceType: form.pieceType.trim(),
-      season: form.season.trim(),
-      printType: form.printType.trim(),
-      embroidery: form.embroidery.trim(),
-      printDetails: form.printDetails.trim(),
-      shirtDetails: form.shirtDetails.trim(),
-      trouserDetails: form.trouserDetails.trim(),
-      dupattaDetails: form.dupattaDetails.trim(),
-      length: form.length.trim(),
-      components: form.components.trim(),
-      careInstructions: form.careInstructions.trim(),
-      watchBrand: form.watchBrand.trim(),
-      watchModel: form.watchModel.trim(),
-      watchGender: form.watchGender.trim(),
-      watchType: form.watchType.trim(),
-      movementType: form.movementType.trim(),
-      displayType: form.displayType.trim(),
-      strapMaterial: form.strapMaterial.trim(),
-      dialColor: form.dialColor.trim(),
-      caseMaterial: form.caseMaterial.trim(),
-      waterResistance: form.waterResistance.trim(),
-      warranty: form.warranty.trim(),
-      retailPrice: Number(form.retailPrice),
-      originalPrice: Number(form.originalPrice) || 0,
-      salePrice: Number(form.salePrice) || 0,
-      flashSaleStart: form.flashSaleStart.trim(),
-      flashSaleEnd: form.flashSaleEnd.trim(),
-      stockQuantity: Number(form.stockQuantity),
-      lowStockThreshold: Number(form.lowStockThreshold) || 5,
-      isPreOrder: form.isPreOrder,
-      expectedAvailability: form.expectedAvailability.trim(),
-      images,
-      videoUrl: form.videoUrl.trim(),
-      view360Frames,
-      colors,
-      variants,
-      featured: form.featured,
-      isNewArrival: form.isNewArrival,
-      published: form.published,
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      const savedId = await saveInventoryProduct(
-        editingId,
-        payload,
-        Number(form.costPrice) > 0 ? Number(form.costPrice) : undefined
-      );
-      onAudit(
-        editingId ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT',
-        `products/${savedId}`,
-        `${editingId ? 'Updated' : 'Created'} product ${form.code}`
-      );
-
-      setEditingId(null);
-      setForm(initialForm);
-      showToast('Product saved to NikZorah catalog.', 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'products');
-    }
-  };
-
-  const handleEdit = (p: ProductDoc) => {
-    const tp = tierPricing[p.id];
-    setEditingId(p.id);
-    setForm({
-      code: p.code,
-      nameEn: p.nameEn,
-      nameUr: p.nameUr || '',
-      descriptionEn: p.descriptionEn || '',
-      descriptionUr: p.descriptionUr || '',
-      categorySlug: p.categorySlug,
-      subcategorySlug: p.subcategorySlug || '',
-      collectionSlug: p.collectionSlug || '',
-      fabric: p.fabric || '',
-      pieceType: p.pieceType || '',
-      season: p.season || '',
-      printType: p.printType || '',
-      embroidery: p.embroidery || '',
-      printDetails: p.printDetails || '',
-      shirtDetails: p.shirtDetails || '',
-      trouserDetails: p.trouserDetails || '',
-      dupattaDetails: p.dupattaDetails || '',
-      length: p.length || '',
-      components: p.components || '',
-      careInstructions: p.careInstructions || '',
-      watchBrand: p.watchBrand || '',
-      watchModel: p.watchModel || '',
-      watchGender: p.watchGender || '',
-      watchType: p.watchType || '',
-      movementType: p.movementType || '',
-      displayType: p.displayType || '',
-      strapMaterial: p.strapMaterial || '',
-      dialColor: p.dialColor || '',
-      caseMaterial: p.caseMaterial || '',
-      waterResistance: p.waterResistance || '',
-      warranty: p.warranty || '',
-      retailPrice: p.retailPrice,
-      originalPrice: p.originalPrice || 0,
-      salePrice: p.salePrice || 0,
-      flashSaleStart: p.flashSaleStart || '',
-      flashSaleEnd: p.flashSaleEnd || '',
-      costPrice: tp?.wholesale?.costPrice || 0,
-      stockQuantity: p.stockQuantity,
-      lowStockThreshold: p.lowStockThreshold || 5,
-      isPreOrder: Boolean(p.isPreOrder),
-      expectedAvailability: p.expectedAvailability || '',
-      imagesText: (p.images || []).join('\n'),
-      videoUrl: p.videoUrl || '',
-      view360FramesText: (p.view360Frames || []).join('\n'),
-      colorsText: (p.colors || []).join(', '),
-      variantsText: (p.variants || []).join(', '),
-      featured: Boolean(p.featured),
-      isNewArrival: Boolean(p.isNewArrival),
-      published: p.published,
+        .includes(q);
     });
+  }, [allProducts, localSearch, searchQuery, categoryFilter, statusFilter]);
+
+  const handleTogglePublish = async (p: ProductDoc) => {
+    const nextPublished = !p.published;
+    try {
+      await updateDoc(doc(db, 'products', p.id), {
+        published: nextPublished,
+        approvalStatus: nextPublished ? 'approved' : 'draft',
+        updatedAt: serverTimestamp(),
+      });
+      onAudit(
+        nextPublished ? 'PUBLISH_PRODUCT' : 'UNPUBLISH_PRODUCT',
+        `products/${p.id}`,
+        `${nextPublished ? 'Published' : 'Unpublished'} ${p.code}`
+      );
+      showToast(
+        nextPublished ? `"${p.nameEn}" is now live on storefront.` : `"${p.nameEn}" moved to Draft.`,
+        'info'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `products/${p.id}`);
+    }
+  };
+
+  const handleSaveQuickRow = async (p: ProductDoc) => {
+    const draft = quickEdits[p.id];
+    if (!draft) return;
+    const nextPrice =
+      draft.retailPrice !== undefined ? Math.max(0, Number(draft.retailPrice) || 0) : p.retailPrice;
+    const nextStock =
+      draft.stockQuantity !== undefined
+        ? Math.max(0, Number(draft.stockQuantity) || 0)
+        : p.stockQuantity;
+
+    setSavingRowId(p.id);
+    try {
+      await updateDoc(doc(db, 'products', p.id), {
+        retailPrice: nextPrice,
+        stockQuantity: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+      onAudit(
+        'QUICK_UPDATE_PRODUCT',
+        `products/${p.id}`,
+        `Updated ${p.code}: Price PKR ${nextPrice}, Stock ${nextStock}`
+      );
+      setQuickEdits((prev) => {
+        const copy = { ...prev };
+        delete copy[p.id];
+        return copy;
+      });
+      showToast(`Updated price & stock for ${p.code}.`, 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `products/${p.id}`);
+    } finally {
+      setSavingRowId(null);
+    }
   };
 
   const handleDelete = async (id: string, code: string) => {
@@ -1122,472 +1041,266 @@ export const AdminProductsTab: React.FC<{
       await removeInventoryProduct(id);
       setConfirmDeleteId(null);
       onAudit('DELETE_PRODUCT', `products/${id}`, `Deleted ${code}`);
-      showToast('Product deleted.', 'info');
+      showToast('Product deleted from catalog.', 'info');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
     }
   };
 
   return (
-    <div className="space-y-6">
-      <form onSubmit={handleSaveProduct} className={`${cardCls} p-6 space-y-5`}>
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-              {editingId ? `Edit Product (${form.code})` : 'Add New NikZorah Product'}
-            </h2>
-            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-              Add fabrics, watches, and active category items manually to the NikZorah storefront.
-            </p>
-          </div>
-          {editingId && (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingId(null);
-                setForm(initialForm);
-              }}
-              className="text-xs font-medium text-[#6366F1] hover:underline"
-            >
-              Cancel Edit
-            </button>
-          )}
+    <div className="space-y-5">
+      {/* Header & CTA to AI Product Manager */}
+      <div className={`${cardCls} p-5 flex flex-wrap items-center justify-between gap-4`}>
+        <div>
+          <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
+            {isUr ? 'پروڈکٹ کیٹلاگ اور انوینٹری' : 'Product Catalog & Inventory'} (
+            <span className="font-mono-tabular">{filteredProducts.length}</span>)
+          </h2>
+          <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-0.5">
+            {isUr
+              ? 'قیمت اور اسٹاک فوری اپ ڈیٹ کریں، اسٹیٹس تبدیل کریں، یا AI پروڈکٹ مینیجر میں ترمیم کے لیے کھولیں۔'
+              : 'Update prices & stock inline, toggle visibility, or open any product in AI Product Manager to replace media and edit specs.'}
+          </p>
         </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <input
-            required
-            value={form.code}
-            onChange={(e) => setForm({ ...form, code: e.target.value })}
-            placeholder="Product Code (e.g. NZ-KH-101) *"
-            className={`${inputCls} font-mono-tabular`}
-          />
-          <input
-            required
-            value={form.nameEn}
-            onChange={(e) => setForm({ ...form, nameEn: e.target.value })}
-            placeholder="Product Name (English) *"
-            className={inputCls}
-          />
-          <input
-            value={form.nameUr}
-            onChange={(e) => setForm({ ...form, nameUr: e.target.value })}
-            placeholder="Product Name (اردو)"
-            className={inputCls}
-            dir="rtl"
-          />
-          <select
-            value={form.categorySlug}
-            onChange={(e) => setForm({ ...form, categorySlug: e.target.value, subcategorySlug: '' })}
-            className={inputCls}
+        {onAddNewProduct && (
+          <button
+            type="button"
+            onClick={onAddNewProduct}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm transition-colors whitespace-nowrap shrink-0"
           >
-            {catOptions.map((c) => (
-              <option key={c.slug} value={c.slug}>
-                {c.nameEn} {!c.active ? '(Draft)' : ''}
-              </option>
-            ))}
-          </select>
-          <select
-            value={form.subcategorySlug}
-            onChange={(e) => setForm({ ...form, subcategorySlug: e.target.value })}
-            className={inputCls}
-          >
-            <option value="">Select Subcategory</option>
-            {subOptions.map((s) => (
-              <option key={s.slug} value={s.slug}>
-                {s.nameEn}
-              </option>
-            ))}
-          </select>
-          <select
-            value={form.collectionSlug}
-            onChange={(e) => setForm({ ...form, collectionSlug: e.target.value })}
-            className={inputCls}
-          >
-            <option value="">No Collection</option>
-            {colOptions.map((c) => (
-              <option key={c.slug} value={c.slug}>
-                {c.nameEn}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Retail Price (PKR) *
-            </label>
-            <input
-              type="number"
-              required
-              min={0}
-              value={form.retailPrice}
-              onChange={(e) => setForm({ ...form, retailPrice: Number(e.target.value) })}
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Compare / Original Price
-            </label>
-            <input
-              type="number"
-              min={0}
-              value={form.originalPrice}
-              onChange={(e) => setForm({ ...form, originalPrice: Number(e.target.value) })}
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Sale Price (0 if none)
-            </label>
-            <input
-              type="number"
-              min={0}
-              value={form.salePrice}
-              onChange={(e) => setForm({ ...form, salePrice: Number(e.target.value) })}
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Unit Cost Price (P&amp;L)
-            </label>
-            <input
-              type="number"
-              min={0}
-              value={form.costPrice}
-              onChange={(e) => setForm({ ...form, costPrice: Number(e.target.value) })}
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Stock Quantity *
-            </label>
-            <input
-              type="number"
-              min={0}
-              required
-              value={form.stockQuantity}
-              onChange={(e) => setForm({ ...form, stockQuantity: Number(e.target.value) })}
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Low Stock Threshold
-            </label>
-            <input
-              type="number"
-              min={1}
-              value={form.lowStockThreshold}
-              onChange={(e) => setForm({ ...form, lowStockThreshold: Number(e.target.value) })}
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Colors (comma separated)
-            </label>
-            <input
-              value={form.colorsText}
-              onChange={(e) => setForm({ ...form, colorsText: e.target.value })}
-              placeholder="Ivory, Slate Black, Terracotta"
-              className={`${inputCls} w-full`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-              Variants / Sizes (comma separated)
-            </label>
-            <input
-              value={form.variantsText}
-              onChange={(e) => setForm({ ...form, variantsText: e.target.value })}
-              placeholder={isWatchCategory ? '40mm, 42mm, Gift Box' : 'Unstitched, S, M, L'}
-              className={`${inputCls} w-full`}
-            />
-          </div>
-        </div>
-
-        {/* Flash Sale Window */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] flex items-center gap-1 mb-1">
-              <Clock className="w-3 h-3" /> Flash Sale Start (ISO optional)
-            </label>
-            <input
-              value={form.flashSaleStart}
-              onChange={(e) => setForm({ ...form, flashSaleStart: e.target.value })}
-              placeholder="2026-11-25T00:00:00Z"
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-          <div>
-            <label className="text-[11px] font-medium text-[#64748B] flex items-center gap-1 mb-1">
-              <Clock className="w-3 h-3" /> Flash Sale End (ISO optional)
-            </label>
-            <input
-              value={form.flashSaleEnd}
-              onChange={(e) => setForm({ ...form, flashSaleEnd: e.target.value })}
-              placeholder="2026-12-01T23:59:59Z"
-              className={`${inputCls} w-full font-mono-tabular`}
-            />
-          </div>
-        </div>
-
-        {/* Category-Contextual Specifications */}
-        {isWatchCategory ? (
-          <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 space-y-3">
-            <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-              Watch Specifications
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <input value={form.watchBrand} onChange={(e) => setForm({ ...form, watchBrand: e.target.value })} placeholder="Brand (e.g. NikZorah Studio)" className={inputCls} />
-              <input value={form.watchModel} onChange={(e) => setForm({ ...form, watchModel: e.target.value })} placeholder="Model Reference" className={inputCls} />
-              <select value={form.watchGender} onChange={(e) => setForm({ ...form, watchGender: e.target.value })} className={inputCls}>
-                <option value="">Gender</option>
-                <option value="Men">Men</option>
-                <option value="Women">Women</option>
-                <option value="Unisex">Unisex</option>
-              </select>
-              <input value={form.watchType} onChange={(e) => setForm({ ...form, watchType: e.target.value })} placeholder="Watch Type (Dress / Chronograph / Smartwatch)" className={inputCls} />
-              <input value={form.movementType} onChange={(e) => setForm({ ...form, movementType: e.target.value })} placeholder="Movement (Quartz / Automatic / Smart)" className={inputCls} />
-              <input value={form.displayType} onChange={(e) => setForm({ ...form, displayType: e.target.value })} placeholder="Display (Analog / Digital / AMOLED)" className={inputCls} />
-              <input value={form.strapMaterial} onChange={(e) => setForm({ ...form, strapMaterial: e.target.value })} placeholder="Strap Material (Leather / Stainless Steel)" className={inputCls} />
-              <input value={form.dialColor} onChange={(e) => setForm({ ...form, dialColor: e.target.value })} placeholder="Dial Color (Ivory / Charcoal / White)" className={inputCls} />
-              <input value={form.caseMaterial} onChange={(e) => setForm({ ...form, caseMaterial: e.target.value })} placeholder="Case Material (316L Steel / Alloy)" className={inputCls} />
-              <input value={form.waterResistance} onChange={(e) => setForm({ ...form, waterResistance: e.target.value })} placeholder="Water Resistance (e.g. 5 ATM / IP68)" className={inputCls} />
-              <input value={form.warranty} onChange={(e) => setForm({ ...form, warranty: e.target.value })} placeholder="Warranty (e.g. 1 Year Official Warranty)" className={`${inputCls} sm:col-span-2`} />
-            </div>
-          </div>
-        ) : (
-          <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 space-y-3">
-            <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
-              Fabric &amp; Suit Specifications
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <input value={form.fabric} onChange={(e) => setForm({ ...form, fabric: e.target.value })} placeholder="Fabric (Khaddar / Lawn / Velvet)" className={inputCls} />
-              <input value={form.pieceType} onChange={(e) => setForm({ ...form, pieceType: e.target.value })} placeholder="Piece Type (2 Piece / 3 Piece / Unstitched)" className={inputCls} />
-              <input value={form.season} onChange={(e) => setForm({ ...form, season: e.target.value })} placeholder="Season (Winter / Summer / Festive)" className={inputCls} />
-              <input value={form.printType} onChange={(e) => setForm({ ...form, printType: e.target.value })} placeholder="Print / Work Type (Embroidered / Digital)" className={inputCls} />
-              <input value={form.embroidery} onChange={(e) => setForm({ ...form, embroidery: e.target.value })} placeholder="Embroidery Details" className={inputCls} />
-              <input value={form.components} onChange={(e) => setForm({ ...form, components: e.target.value })} placeholder="Components (3 Piece Unstitched)" className={inputCls} />
-              <input value={form.shirtDetails} onChange={(e) => setForm({ ...form, shirtDetails: e.target.value })} placeholder="Shirt Details" className={inputCls} />
-              <input value={form.trouserDetails} onChange={(e) => setForm({ ...form, trouserDetails: e.target.value })} placeholder="Trouser Details" className={inputCls} />
-              <input value={form.dupattaDetails} onChange={(e) => setForm({ ...form, dupattaDetails: e.target.value })} placeholder="Dupatta / Shawl Details" className={inputCls} />
-            </div>
-          </div>
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{isUr ? 'AI کے ساتھ پروڈکٹ شامل کریں' : 'Add Product with AI'}</span>
+          </button>
         )}
+      </div>
 
-        <div className="space-y-2.5">
-          <label className="text-xs font-medium text-[#1E242B] dark:text-white block">
-            Bilingual Product Descriptions (EN &amp; اردو)
-          </label>
-          <textarea
-            rows={2}
-            value={form.descriptionEn}
-            onChange={(e) => setForm({ ...form, descriptionEn: e.target.value })}
-            placeholder="English Description"
-            className={`${inputCls} w-full`}
-          />
-          <textarea
-            rows={2}
-            value={form.descriptionUr}
-            onChange={(e) => setForm({ ...form, descriptionUr: e.target.value })}
-            placeholder="Urdu Description (اردو تفصیل)"
-            dir="rtl"
-            className={`${inputCls} w-full`}
+      {/* Filter & Search Bar */}
+      <div className={`${cardCls} p-4 flex flex-wrap items-center gap-3`}>
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={localSearch}
+            onChange={(e) => setLocalSearch(e.target.value)}
+            placeholder={isUr ? 'نام، SKU، برانڈ یا کپڑے سے تلاش کریں...' : 'Search by title, SKU, brand, fabric...'}
+            className={`${inputCls} w-full pl-8`}
           />
         </div>
-
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-[#1E242B] dark:text-white">
-              Original NikZorah Product Image URLs (one per line)
-            </label>
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] text-[#1E242B] dark:text-white cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-[#6366F1]" />
-              <span>{uploading ? 'Uploading...' : 'Upload Photo'}</span>
-              <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
-            </label>
-          </div>
-          <textarea
-            rows={2}
-            value={form.imagesText}
-            onChange={(e) => setForm({ ...form, imagesText: e.target.value })}
-            placeholder="https://..."
-            className={`${inputCls} w-full font-mono-tabular`}
-          />
-          <textarea
-            rows={2}
-            value={form.view360FramesText}
-            onChange={(e) => setForm({ ...form, view360FramesText: e.target.value })}
-            placeholder="Optional 360° image frame URLs (one per line)"
-            className={`${inputCls} w-full font-mono-tabular`}
-          />
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className={inputCls}
+        >
+          <option value="all">{isUr ? 'تمام کیٹیگریز' : 'All Categories'}</option>
+          {catOptions.map((c) => (
+            <option key={c.slug} value={c.slug}>
+              {isUr && c.nameUr ? c.nameUr : c.nameEn}
+            </option>
+          ))}
+        </select>
+        <div className="inline-flex rounded-lg border border-[#E5E7EB] dark:border-white/10 overflow-hidden text-xs">
+          {(
+            [
+              ['all', isUr ? 'تمام' : 'All'],
+              ['published', isUr ? 'شائع شدہ' : 'Published'],
+              ['draft', isUr ? 'ڈرافٹس' : 'Drafts'],
+              ['low', isUr ? 'کم اسٹاک' : 'Low Stock'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setStatusFilter(id)}
+              className={`px-3 py-1.5 font-medium whitespace-nowrap ${
+                statusFilter === id
+                  ? 'bg-[#1E242B] text-white dark:bg-white dark:text-[#0F1419]'
+                  : 'text-[#64748B] hover:text-[#1E242B] dark:hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-6 text-xs text-[#1E242B] dark:text-[#E2E8F0]">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.published}
-              onChange={(e) => setForm({ ...form, published: e.target.checked })}
-              className="accent-[#6366F1]"
-            />
-            <span>Published on Storefront</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.isNewArrival}
-              onChange={(e) => setForm({ ...form, isNewArrival: e.target.checked })}
-              className="accent-[#6366F1]"
-            />
-            <span>Show in New Arrivals</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.featured}
-              onChange={(e) => setForm({ ...form, featured: e.target.checked })}
-              className="accent-[#6366F1]"
-            />
-            <span>Featured Flagship Item</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.isPreOrder}
-              onChange={(e) => setForm({ ...form, isPreOrder: e.target.checked })}
-              className="accent-[#6366F1]"
-            />
-            <span>Pre-Order Item</span>
-          </label>
-          {form.isPreOrder && (
-            <input
-              value={form.expectedAvailability}
-              onChange={(e) => setForm({ ...form, expectedAvailability: e.target.value })}
-              placeholder="Expected Availability Date"
-              className={inputCls}
-            />
-          )}
-        </div>
-
-        <button type="submit" className={primaryBtnCls}>
-          <Plus className="w-4 h-4" />
-          <span>{editingId ? 'Save Product Updates' : 'Create Product'}</span>
-        </button>
-      </form>
-
+      {/* Catalog Table */}
       <div className={`${cardCls} overflow-x-auto`}>
         <table className="w-full text-xs">
-          <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-left text-[#64748B] dark:text-[#9CA3AF] border-b border-[#E5E7EB] dark:border-white/10">
+          <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-start text-[#64748B] dark:text-[#9CA3AF] border-b border-[#E5E7EB] dark:border-white/10">
             <tr>
-              <th className="p-3.5 font-medium">Product</th>
-              <th className="p-3.5 font-medium">Code</th>
-              <th className="p-3.5 font-medium">Category</th>
-              <th className="p-3.5 font-medium">Retail Price</th>
-              <th className="p-3.5 font-medium">Stock</th>
-              <th className="p-3.5 font-medium">Status</th>
-              <th className="p-3.5 font-medium">Actions</th>
+              <th className="p-3.5 font-medium">{isUr ? 'پروڈکٹ' : 'Product'}</th>
+              <th className="p-3.5 font-medium">SKU</th>
+              <th className="p-3.5 font-medium">{isUr ? 'کیٹیگری' : 'Category'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'قیمت (PKR)' : 'Retail Price (PKR)'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'اسٹاک' : 'Stock'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'اسٹیٹس' : 'Status'}</th>
+              <th className="p-3.5 font-medium">{isUr ? 'عمل' : 'Actions'}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
-            {filteredProducts.map((p) => (
-              <tr key={p.id} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
-                <td className="p-3.5">
-                  <div className="flex items-center gap-2.5">
-                    {p.images?.[0] ? (
-                      <img
-                        src={p.images[0]}
-                        alt={p.nameEn}
-                        className="w-9 h-9 rounded-lg object-cover bg-[#F4F2EE] border border-[#E5E7EB] dark:border-white/10 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-9 h-9 rounded-lg bg-[#F4F2EE] dark:bg-white/5 shrink-0" />
-                    )}
-                    <span className="font-medium text-[#1E242B] dark:text-white line-clamp-1">
-                      {p.nameEn}
-                    </span>
-                  </div>
-                </td>
-                <td className="p-3.5 font-mono-tabular text-[#64748B]">{p.code}</td>
-                <td className="p-3.5 capitalize text-[#64748B]">{p.categorySlug}</td>
-                <td className="p-3.5 font-mono-tabular font-medium text-[#1E242B] dark:text-white">
-                  PKR {p.retailPrice.toLocaleString()}
-                </td>
-                <td className="p-3.5 font-mono-tabular">
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                      p.stockQuantity <= 0
-                        ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
-                        : p.stockQuantity <= (p.lowStockThreshold || 5)
-                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    }`}
-                  >
-                    {p.stockQuantity}
-                  </span>
-                </td>
-                <td className="p-3.5">
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                      p.published
-                        ? 'bg-[#EEF2FF] text-[#4F46E5] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]'
-                        : 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300'
-                    }`}
-                  >
-                    {p.published ? 'Published' : 'Draft'}
-                  </span>
-                </td>
-                <td className="p-3.5 flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleEdit(p)}
-                    className="text-[#6366F1] font-medium hover:underline"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiEditingProduct(p)}
-                    className="inline-flex items-center gap-1 text-[#F06A28] font-medium hover:underline"
-                    title="Open AI Product Editor"
-                  >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    <span>AI Edit</span>
-                  </button>
-                  {confirmDeleteId === p.id ? (
+            {filteredProducts.map((p) => {
+              const rowDraft = quickEdits[p.id];
+              const priceVal = rowDraft?.retailPrice ?? String(p.retailPrice);
+              const stockVal = rowDraft?.stockQuantity ?? String(p.stockQuantity);
+              const dirty = Boolean(
+                rowDraft &&
+                  (Number(priceVal) !== p.retailPrice || Number(stockVal) !== p.stockQuantity)
+              );
+              const displayTitle = getLocalizedProductTitle(p, language);
+              const thumbUrl = getProductCardThumbUrl(p);
+
+              return (
+                <tr key={p.id} className="hover:bg-[#F8F9FB]/60 dark:hover:bg-white/[0.02]">
+                  <td className="p-3.5">
+                    <div className="flex items-center gap-2.5">
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={displayTitle}
+                          loading="lazy"
+                          className="w-10 h-10 rounded-lg object-cover bg-[#F4F2EE] border border-[#E5E7EB] dark:border-white/10 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-[#F4F2EE] dark:bg-white/5 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-medium text-[#1E242B] dark:text-white truncate max-w-[220px]">
+                          {displayTitle}
+                        </p>
+                        {p.brand && (
+                          <p className="text-[11px] text-[#64748B] truncate">{p.brand}</p>
+                        )}
+                      </div>
+                    </div>
+                  </td>
+                  <td className="p-3.5 font-mono-tabular text-[#64748B] whitespace-nowrap">
+                    {p.code}
+                  </td>
+                  <td className="p-3.5 capitalize text-[#64748B] whitespace-nowrap">
+                    {p.categorySlug}
+                  </td>
+                  <td className="p-3.5">
+                    <input
+                      type="number"
+                      min={0}
+                      value={priceVal}
+                      onChange={(e) =>
+                        setQuickEdits((prev) => ({
+                          ...prev,
+                          [p.id]: { ...prev[p.id], retailPrice: e.target.value },
+                        }))
+                      }
+                      aria-label={`Retail price for ${p.code}`}
+                      className="w-24 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
+                    />
+                  </td>
+                  <td className="p-3.5">
+                    <input
+                      type="number"
+                      min={0}
+                      value={stockVal}
+                      onChange={(e) =>
+                        setQuickEdits((prev) => ({
+                          ...prev,
+                          [p.id]: { ...prev[p.id], stockQuantity: e.target.value },
+                        }))
+                      }
+                      aria-label={`Stock quantity for ${p.code}`}
+                      className="w-20 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
+                    />
+                  </td>
+                  <td className="p-3.5">
                     <button
                       type="button"
-                      onClick={() => handleDelete(p.id, p.code)}
-                      className="text-red-600 font-semibold inline-flex items-center gap-1"
+                      onClick={() => handleTogglePublish(p)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        p.published
+                          ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-300'
+                      }`}
                     >
-                      <Check className="w-3.5 h-3.5" /> Confirm
+                      {p.published ? (isUr ? 'شائع شدہ' : 'Published') : isUr ? 'ڈرافٹ' : 'Draft'}
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(p.id)}
-                      className="text-red-500 hover:text-red-600"
-                      aria-label={`Delete ${p.code}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="p-3.5">
+                    <div className="flex items-center gap-3 whitespace-nowrap">
+                      {dirty && (
+                        <button
+                          type="button"
+                          disabled={savingRowId === p.id}
+                          onClick={() => handleSaveQuickRow(p)}
+                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px]"
+                        >
+                          {savingRowId === p.id ? (isUr ? 'محفوظ ہو رہا ہے...' : 'Saving...') : isUr ? 'محفوظ' : 'Save'}
+                        </button>
+                      )}
+                      {onEditProduct && (
+                        <button
+                          type="button"
+                          onClick={() => onEditProduct(p)}
+                          className="text-[#6366F1] font-medium hover:underline"
+                        >
+                          {isUr ? 'ترمیم' : 'Edit'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAiEditingProduct(p)}
+                        className="inline-flex items-center gap-1 text-[#F06A28] font-medium hover:underline"
+                        title={isUr ? 'AI پروڈکٹ ایڈیٹر کھولیں' : 'Open AI Product Editor'}
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>{isUr ? 'AI ترمیم' : 'AI Edit'}</span>
+                      </button>
+                      {confirmDeleteId === p.id ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(p.id, p.code)}
+                          className="text-red-600 font-semibold inline-flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(p.id)}
+                          className="text-red-500 hover:text-red-600"
+                          aria-label={`Delete ${p.code}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
             {filteredProducts.length === 0 && (
               <tr>
-                <td colSpan={7} className="p-6 text-center text-[#64748B]">
-                  {allProducts.length === 0
-                    ? 'No products created yet. Use the form above to add your first NikZorah suit or watch.'
-                    : 'No matching products for your search filter.'}
+                <td colSpan={7} className="p-8 text-center text-[#64748B]">
+                  {allProducts.length === 0 ? (
+                    <div className="space-y-3">
+                      <p>
+                        {isUr
+                          ? 'ابھی کوئی پروڈکٹ شامل نہیں کی گئی۔ AI پروڈکٹ مینیجر سے پہلی لسٹنگ تیار کریں۔'
+                          : 'No products created yet. Let AI Product Manager prepare your first listing.'}
+                      </p>
+                      {onAddNewProduct && (
+                        <button
+                          type="button"
+                          onClick={onAddNewProduct}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#F06A28] text-white text-xs font-semibold"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{isUr ? 'AI پروڈکٹ مینیجر کھولیں' : 'Open AI Product Manager'}</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : isUr ? (
+                    'فعال فلٹرز کے مطابق کوئی پروڈکٹ نہیں ملی۔'
+                  ) : (
+                    'No matching products for your active filters.'
+                  )}
                 </td>
               </tr>
             )}
@@ -1657,7 +1370,8 @@ export const AdminOrdersTab: React.FC<{
   searchQuery?: string;
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ orders, searchQuery = '', onAudit }) => {
-  const { showToast, publicSettings } = useApp();
+  const { showToast, publicSettings, language } = useApp();
+  const isUr = language === 'ur';
   const [trackingInputs, setTrackingInputs] = useState<Record<string, string>>({});
   const [courierInputs, setCourierInputs] = useState<Record<string, string>>({});
   const [shippingInputs, setShippingInputs] = useState<Record<string, string>>({});
@@ -1703,7 +1417,7 @@ export const AdminOrdersTab: React.FC<{
         updatedAt: serverTimestamp(),
       });
       onAudit('UPDATE_ORDER', `orders/${order.id}`, `${order.orderNumber}: ${auditSummary}`);
-      showToast(`Order ${order.orderNumber} updated.`, 'success');
+      showToast(isUr ? `آرڈر ${order.orderNumber} اپ ڈیٹ ہو گیا۔` : `Order ${order.orderNumber} updated.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
     }
@@ -1714,17 +1428,24 @@ export const AdminOrdersTab: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-            Orders, Manual Confirmation &amp; Courier Dispatch ({filteredOrders.length})
+            {isUr ? 'آرڈرز، دستی تصدیق اور کوریئر ڈسپیچ' : 'Orders, Manual Confirmation & Courier Dispatch'} (
+            <span className="font-mono-tabular">{filteredOrders.length}</span>)
           </h2>
           <p className="text-xs text-[#64748B]">
-            Confirm Cash on Delivery (COD) orders, verify payment status, and manage courier &amp; shipping charges manually.
+            {isUr
+              ? 'کیش آن ڈیلیوری آرڈرز کی تصدیق کریں، ادائیگی کی جانچ کریں، اور کوریئر و شپنگ چارجز خود منظم کریں۔'
+              : 'Confirm Cash on Delivery (COD) orders, verify payment status, and manage courier & shipping charges manually.'}
           </p>
         </div>
       </div>
       {filteredOrders.length === 0 ? (
         <div className={`${cardCls} p-8 text-xs text-[#64748B]`}>
           {orders.length === 0
-            ? 'No customer orders recorded yet.'
+            ? isUr
+              ? 'ابھی تک کوئی کسٹمر آرڈر ریکارڈ نہیں ہوا۔'
+              : 'No customer orders recorded yet.'
+            : isUr
+            ? 'آپ کی تلاش کے مطابق کوئی آرڈر نہیں ملا۔'
             : 'No matching orders for your search filter.'}
         </div>
       ) : (
@@ -1738,7 +1459,7 @@ export const AdminOrdersTab: React.FC<{
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white">
+                    <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white">
                       {o.orderNumber}
                     </p>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#F4F2EE] dark:bg-white/10 text-[#1E242B] dark:text-white">
@@ -1751,23 +1472,27 @@ export const AdminOrdersTab: React.FC<{
                           : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
                       }`}
                     >
-                      Payment: {o.paymentStatus}
+                      {isUr ? `ادائیگی: ${o.paymentStatus}` : `Payment: ${o.paymentStatus}`}
                     </span>
                   </div>
                   <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-                    {o.customerName} · {o.phone} · {o.city} · Shipping PKR {(o.deliveryCharges ?? 0).toLocaleString()}
+                    {o.customerName} · <span dir="ltr" className="font-mono-tabular">{o.phone}</span> · {o.city} ·{' '}
+                    {isUr ? 'شپنگ' : 'Shipping'}{' '}
+                    <span dir="ltr" className="font-mono-tabular">PKR {(o.deliveryCharges ?? 0).toLocaleString()}</span>
                   </p>
                   {o.paymentReference && (
-                    <p className="text-xs font-mono-tabular text-[#64748B]">Payment Ref: {o.paymentReference}</p>
+                    <p className="text-xs font-mono-tabular text-[#64748B]">
+                      {isUr ? 'ادائیگی حوالہ:' : 'Payment Ref:'} <span dir="ltr">{o.paymentReference}</span>
+                    </p>
                   )}
                   {o.cancellationRequested && (
                     <p className="text-xs text-red-600 dark:text-red-400 mt-1">
-                      Customer requested cancellation: {o.cancellationReason}
+                      {isUr ? 'کسٹمر نے منسوخی کی درخواست کی:' : 'Customer requested cancellation:'} {o.cancellationReason}
                     </p>
                   )}
                   {o.returnRequested && (
                     <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
-                      Customer requested return: {o.returnReason}
+                      {isUr ? 'کسٹمر نے واپسی کی درخواست کی:' : 'Customer requested return:'} {o.returnReason}
                     </p>
                   )}
                 </div>
@@ -1795,7 +1520,7 @@ export const AdminOrdersTab: React.FC<{
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Confirm COD Order</span>
+                      <span>{isUr ? 'COD آرڈر کنفرم کریں' : 'Confirm COD Order'}</span>
                     </button>
                   )}
                   {o.paymentStatus !== 'Paid' && o.orderStatus !== 'Cancelled' && (
@@ -1811,10 +1536,10 @@ export const AdminOrdersTab: React.FC<{
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-xs font-semibold transition-colors"
                     >
                       <Banknote className="w-3.5 h-3.5" />
-                      <span>Mark Paid</span>
+                      <span>{isUr ? 'ادا شدہ نشان زد کریں' : 'Mark Paid'}</span>
                     </button>
                   )}
-                  <span className="font-mono-tabular font-semibold text-sm px-3 py-1 rounded-full bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
+                  <span dir="ltr" className="font-mono-tabular font-semibold text-sm px-3 py-1 rounded-full bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
                     PKR {o.total.toLocaleString()}
                   </span>
                 </div>
@@ -1823,7 +1548,7 @@ export const AdminOrdersTab: React.FC<{
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Order Status
+                    {isUr ? 'آرڈر اسٹیٹس' : 'Order Status'}
                   </label>
                   <select
                     value={o.orderStatus}
@@ -1856,7 +1581,7 @@ export const AdminOrdersTab: React.FC<{
 
                 <div>
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Payment Status &amp; Reference
+                    {isUr ? 'ادائیگی اسٹیٹس اور حوالہ' : 'Payment Status & Reference'}
                   </label>
                   <div className="flex gap-1.5">
                     <select
@@ -1880,9 +1605,10 @@ export const AdminOrdersTab: React.FC<{
                       ))}
                     </select>
                     <input
+                      dir="ltr"
                       value={currentPayRef}
                       onChange={(e) => setPaymentRefInputs({ ...paymentRefInputs, [o.id]: e.target.value })}
-                      placeholder="Receipt / Cash Note"
+                      placeholder={isUr ? 'رسید / کیش نوٹ' : 'Receipt / Cash Note'}
                       className={`${inputCls} flex-1 font-mono-tabular`}
                     />
                     <button
@@ -1896,20 +1622,21 @@ export const AdminOrdersTab: React.FC<{
                       }
                       className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 font-semibold hover:border-[#6366F1]"
                     >
-                      Save
+                      {isUr ? 'محفوظ' : 'Save'}
                     </button>
                   </div>
                 </div>
 
                 <div>
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Courier Tracking / Consignment #
+                    {isUr ? 'کوریئر ٹریکنگ / کنسائنمنٹ نمبر' : 'Courier Tracking / Consignment #'}
                   </label>
                   <div className="flex gap-1.5">
                     <input
+                      dir="ltr"
                       value={trackingInputs[o.id] ?? o.tcsConsignmentNumber ?? ''}
                       onChange={(e) => setTrackingInputs({ ...trackingInputs, [o.id]: e.target.value })}
-                      placeholder="Enter Tracking / CN#"
+                      placeholder={isUr ? 'ٹریکنگ / CN# درج کریں' : 'Enter Tracking / CN#'}
                       className={`${inputCls} flex-1 font-mono-tabular`}
                     />
                     <button
@@ -1925,7 +1652,7 @@ export const AdminOrdersTab: React.FC<{
                       className={primaryBtnCls}
                     >
                       <Truck className="w-3.5 h-3.5" />
-                      <span>Save</span>
+                      <span>{isUr ? 'محفوظ' : 'Save'}</span>
                     </button>
                   </div>
                 </div>
@@ -1935,13 +1662,13 @@ export const AdminOrdersTab: React.FC<{
               <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs">
                 <div className="sm:col-span-4">
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Manual Courier Service
+                    {isUr ? 'دستی کوریئر سروس' : 'Manual Courier Service'}
                   </label>
                   <input
                     list={`courier-presets-${o.id}`}
                     value={currentCourier}
                     onChange={(e) => setCourierInputs({ ...courierInputs, [o.id]: e.target.value })}
-                    placeholder="e.g. Standard Delivery, TCS Manual, Leopards"
+                    placeholder={isUr ? 'مثلاً معیاری ڈیلیوری، TCS دستی، لیپرڈز' : 'e.g. Standard Delivery, TCS Manual, Leopards'}
                     maxLength={60}
                     className={`${inputCls} w-full`}
                   />
@@ -1954,10 +1681,11 @@ export const AdminOrdersTab: React.FC<{
 
                 <div className="sm:col-span-2">
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Shipping Fee (PKR)
+                    {isUr ? 'شپنگ فیس (PKR)' : 'Shipping Fee (PKR)'}
                   </label>
                   <input
                     type="number"
+                    dir="ltr"
                     min={0}
                     value={currentDeliveryStr}
                     onChange={(e) => setShippingInputs({ ...shippingInputs, [o.id]: e.target.value })}
@@ -1967,12 +1695,12 @@ export const AdminOrdersTab: React.FC<{
 
                 <div className="sm:col-span-4">
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    Dispatch / Tracking Note (optional)
+                    {isUr ? 'ڈسپیچ / ٹریکنگ نوٹ (اختیاری)' : 'Dispatch / Tracking Note (optional)'}
                   </label>
                   <input
                     value={checkpointNotes[o.id] ?? ''}
                     onChange={(e) => setCheckpointNotes({ ...checkpointNotes, [o.id]: e.target.value })}
-                    placeholder="e.g. Dispatched via rider / Leopards Lahore"
+                    placeholder={isUr ? 'مثلاً رائیڈر / لیپرڈز لاہور کے ذریعے روانہ' : 'e.g. Dispatched via rider / Leopards Lahore'}
                     className={`${inputCls} w-full`}
                   />
                 </div>
@@ -2013,7 +1741,7 @@ export const AdminOrdersTab: React.FC<{
                     }}
                     className="w-full px-3 py-2 rounded-lg bg-[#1E242B] dark:bg-white text-white dark:text-[#1E242B] font-semibold hover:bg-[#F06A28] dark:hover:bg-[#F06A28] dark:hover:text-white transition-colors"
                   >
-                    Save Courier &amp; Fee
+                    {isUr ? 'کوریئر اور فیس محفوظ کریں' : 'Save Courier & Fee'}
                   </button>
                 </div>
               </div>

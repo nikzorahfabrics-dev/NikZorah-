@@ -1,0 +1,1437 @@
+Create a 'Sales Overview' dashboard in the Admin Panel using Recharts to visualize daily order volume and top-selling product categories based on Firestore data.implement a 'CustomerAssistant' bot using the Gemini API that provides automated responses for common inquiries about products, shipping, and order status, integrated into the existing AI widget on the homepage.
+
+# NIKZORAH FABRIC
+## OFFICIAL WEBSITE POLICIES
+**Premium Pakistani Fashion | Retail & Wholesale**
+
+---
+
+# 1. SHIPPING & DELIVERY POLICY
+
+## English Version
+
+### 1.1 Delivery Coverage
+NikZorah Fabric currently delivers products throughout Pakistan, including major cities, towns and serviceable remote areas.
+
+### 1.2 Courier Service
+Orders are delivered through TCS Courier. Delivery is subject to courier availability and service coverage.
+
+### 1.3 Delivery Time
+- Estimated delivery time: 3–5 working days after dispatch.
+- Delivery may take longer in remote areas, during public holidays, adverse weather or unforeseen circumstances.
+- Customers will receive order and dispatch updates through available communication channels.
+
+### 1.4 Shipping Charges
+- Standard fixed shipping charges apply to orders below Rs. 10,000.
+- Free shipping is available on orders above Rs. 10,000.
+- The applicable shipping charges will be displayed during checkout.
+- Any applicable promotional shipping offer will be communicated separately.
+
+**Note:** The exact fixed shipping charge must be configured by the administrator.
+
+### 1.5 Payment Method
+Cash on Delivery (COD) is the currently available payment method.
+
+Customers pay the order amount to the courier upon delivery.
+
+### 1.6 Order Verification
+NikZorah Fabric may contact customers to verify order details before dispatch.
+
+Orders containing incorrect contact information or incomplete delivery addresses may be delayed or cancelled after verification.
+
+### 1.7 Delivery Issues
+If an order is delayed, lost, or delivered incorrectly, customers should contact our support team.
+
+### 1.8 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+## اردو ورژن
+
+### 1.1 ڈیلیوری کی سہولت
+NikZorah Fabric پورے پاکستان میں مصنوعات ڈیلیور کرتا ہے، جس میں بڑے شہر، چھوٹے شہر اور کورئیر سروس کے قابل علاقے شامل ہیں۔
+
+### 1.2 کورئیر سروس
+تمام آرڈرز TCS Courier کے ذریعے بھیجے جائیں گے۔ ڈیلیوری کا انحصار کورئیر سروس کی دستیابی پر ہوگا۔
+
+### 1.3 ڈیلیوری کا وقت
+- متوقع ڈیلیوری کا وقت: آرڈر ڈسپیچ ہونے کے بعد 3 سے 5 کاروباری دن۔
+- دور دراز علاقوں، سرکاری تعطیلات یا غیر معمولی حالات میں تاخیر ہو سکتی ہے۔
+- صارفین کو آرڈر اور ڈسپیچ کی اپ ڈیٹس فراہم کی جائیں گی۔
+
+### 1.4 شپنگ چارجز
+- 10,000 روپے سے کم آرڈر پر مقررہ شپنگ چارجز لاگو ہوں گے۔
+- 10,000 روپے سے زیادہ کے آرڈر پر مفت ڈیلیوری ہوگی۔
+- شپنگ چارجز چیک آؤٹ کے وقت دکھائے جائیں گے۔
+
+### 1.5 ادائیگی
+فی الحال صرف Cash on Delivery (COD) کی سہولت دستیاب ہے۔
+
+صارف آرڈر کی رقم پارسل وصول کرتے وقت کورئیر کو ادا کرے گا۔
+
+### 1.6 آرڈر کی تصدیق
+NikZorah Fabric ڈسپیچ سے پہلے آرڈر کی تصدیق کے لیے صارف سے رابطہ کر سکتا ہے۔
+
+### 1.7 ڈیلیوری کے مسائل
+اگر پارسل تاخیر سے پہنچے، گم ہو جائے یا غلط ڈیلیور ہو تو ہماری سپورٹ ٹیم سے رابطہ کریں۔
+
+---
+
+# 2. TERMS & CONDITIONS
+
+## English Version
+
+### 2.1 Introduction
+Welcome to NikZorah Fabric. By accessing our website or purchasing our products, you agree to these Terms & Conditions.
+
+### 2.2 Website Usage
+- Customers must provide accurate information when placing orders.
+- Users must not misuse the website or attempt unauthorized access.
+- Website content, product images, descriptions, branding and designs may not be copied or used commercially without permission.
+
+### 2.3 Product Information
+We make reasonable efforts to display accurate product descriptions, images, fabric details and prices.
+
+However:
+- Actual product colors may vary slightly due to lighting and screen settings.
+- Product availability is subject to stock.
+- Product specifications will be based on the information provided in the product listing.
+- Customers should review product details before ordering.
+
+### 2.4 Pricing and Orders
+- All prices are displayed in Pakistani Rupees (PKR).
+- Product prices may change without prior notice.
+- An order is subject to confirmation and product availability.
+- NikZorah Fabric reserves the right to investigate suspicious or fraudulent orders.
+
+### 2.5 Payment
+Cash on Delivery is the currently available payment method.
+
+Customers must pay the complete payable amount when receiving their parcel.
+
+### 2.6 Retail and Wholesale
+NikZorah Fabric serves both retail customers and wholesale buyers.
+
+- Retail and wholesale prices may differ.
+- Wholesale pricing and eligibility may be subject to separate approval or business requirements.
+- Any minimum order quantity (MOQ), bulk pricing or special wholesale conditions must be communicated separately before purchase.
+
+### 2.7 Intellectual Property
+All original website content, logos, branding, graphics, photographs and designs belonging to NikZorah Fabric are protected against unauthorized use.
+
+### 2.8 Limitation and Responsibilities
+Customers are responsible for providing accurate delivery information and reviewing product specifications before placing an order.
+
+NikZorah Fabric will make reasonable efforts to process orders and resolve delivery or product issues under its published policies.
+
+Nothing in these terms removes any consumer rights that cannot legally be excluded.
+
+### 2.9 Policy Updates
+We may update these Terms & Conditions when necessary. Updated versions will be published on our website with their effective date.
+
+### 2.10 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+## اردو ورژن
+
+### 2.1 تعارف
+NikZorah Fabric کی ویب سائٹ پر خوش آمدید۔ ہماری ویب سائٹ استعمال کرنے یا مصنوعات خریدنے کا مطلب ہے کہ آپ ہماری شرائط و ضوابط سے اتفاق کرتے ہیں۔
+
+### 2.2 ویب سائٹ کا استعمال
+- صارفین آرڈر دیتے وقت درست معلومات فراہم کریں۔
+- ویب سائٹ کا غیر قانونی یا غیر مجاز استعمال منع ہے۔
+- ویب سائٹ کا لوگو، تصاویر، ڈیزائن اور دیگر مواد اجازت کے بغیر تجارتی مقاصد کے لیے استعمال نہیں کیا جا سکتا۔
+
+### 2.3 مصنوعات کی معلومات
+ہم مصنوعات کی تصاویر، تفصیلات، کپڑے اور قیمتیں درست دکھانے کی کوشش کرتے ہیں۔
+
+تاہم:
+- روشنی اور اسکرین کی وجہ سے اصل رنگ میں معمولی فرق ہو سکتا ہے۔
+- مصنوعات کی دستیابی اسٹاک پر منحصر ہے۔
+- صارف آرڈر دینے سے پہلے تمام تفصیلات ضرور چیک کرے۔
+
+### 2.4 قیمتیں اور آرڈرز
+- تمام قیمتیں پاکستانی روپے میں ہوں گی۔
+- قیمتوں میں تبدیلی ہو سکتی ہے۔
+- آرڈر کی تکمیل اسٹاک اور تصدیق سے مشروط ہے۔
+- مشکوک یا جعلی آرڈرز کی جانچ کی جا سکتی ہے۔
+
+### 2.5 ادائیگی
+فی الحال صرف Cash on Delivery دستیاب ہے۔ صارف پارسل وصول کرتے وقت مکمل رقم ادا کرے گا۔
+
+### 2.6 ریٹیل اور ہول سیل
+NikZorah Fabric ریٹیل اور ہول سیل دونوں صارفین کو خدمات فراہم کرتا ہے۔
+
+ہول سیل قیمتیں، کم از کم آرڈر کی مقدار اور دیگر شرائط الگ ہو سکتی ہیں۔
+
+### 2.7 دانشورانہ ملکیت
+NikZorah Fabric کا لوگو، برانڈنگ، تصاویر، گرافکس اور اصل ڈیزائن بغیر اجازت استعمال نہیں کیے جا سکتے۔
+
+### 2.8 ذمہ داریاں
+صارف درست معلومات فراہم کرنے اور آرڈر سے پہلے مصنوعات کی تفصیلات چیک کرنے کا ذمہ دار ہوگا۔
+
+### 2.9 شرائط میں تبدیلی
+NikZorah Fabric ضرورت کے مطابق ان شرائط میں تبدیلی کر سکتا ہے۔ نئی شرائط ویب سائٹ پر شائع کی جائیں گی۔
+
+---
+
+# 3. RETURN & REFUND POLICY
+
+## English Version
+
+### 3.1 Return Eligibility
+NikZorah Fabric accepts returns only in the following situations:
+
+1. The customer receives a damaged product.
+2. The customer receives a defective product.
+3. The customer receives a product different from the one ordered.
+
+Returns due to a change of mind, personal preference, or incorrect product selection are not accepted.
+
+### 3.2 Reporting Period
+Customers must report damaged, defective or incorrect products within 48 hours of receiving the parcel.
+
+Reports submitted after this period may not qualify for a return unless required by applicable law.
+
+### 3.3 Evidence Requirements
+Customers should provide:
+- Clear photographs of the product.
+- Photographs of the packaging, where relevant.
+- A video or other evidence showing the issue, where available.
+- Order number and contact information.
+
+### 3.4 Product Condition
+Returned products must remain unused and unwashed.
+
+Where reasonably possible, products should be returned with their original packaging, labels and accessories.
+
+Do not wash, alter, stitch or use a disputed product before the return request is reviewed.
+
+### 3.5 Sale Items
+Sale and discounted items are not eligible for change-of-mind returns.
+
+However, damaged, defective or incorrectly supplied products should still be reported and will be reviewed under the applicable consumer protection requirements.
+
+### 3.6 Exchange Policy
+Exchange is available only for damaged, defective or incorrectly delivered products, subject to verification and stock availability.
+
+### 3.7 Refund Process
+Once a return is approved:
+
+- Refunds will be issued through the original payment method where applicable.
+- For COD orders, an approved refund may be issued through bank transfer.
+- Customers may be asked to provide the necessary bank details securely.
+- Refunds will generally be processed within 3–5 working days after approval.
+
+### 3.8 Return Shipping
+Return shipping arrangements and responsibility for courier charges will be communicated by customer support after the complaint is reviewed.
+
+### 3.9 Non-Eligible Returns
+The following are not eligible for returns solely due to customer preference:
+- Change of mind.
+- Incorrect selection by the customer.
+- Minor differences in color caused by screen or lighting settings.
+- Products that have been used, washed or altered.
+
+This does not exclude valid claims for defective or incorrectly supplied products.
+
+### 3.10 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+## اردو ورژن
+
+### 3.1 ریٹرن کی شرائط
+NikZorah Fabric صرف درج ذیل صورتوں میں ریٹرن قبول کرتا ہے:
+
+1. صارف کو خراب پروڈکٹ موصول ہو۔
+2. پروڈکٹ میں کوئی نقص ہو۔
+3. آرڈر کے مطابق پروڈکٹ کے بجائے کوئی دوسری پروڈکٹ موصول ہو۔
+
+ذاتی پسند تبدیل ہونے یا غلط انتخاب کی وجہ سے ریٹرن قبول نہیں ہوگا۔
+
+### 3.2 شکایت کی مدت
+پارسل موصول ہونے کے 48 گھنٹوں کے اندر شکایت درج کروانا ضروری ہے۔
+
+### 3.3 ضروری ثبوت
+صارف کو درج ذیل چیزیں فراہم کرنی ہوں گی:
+- پروڈکٹ کی واضح تصاویر۔
+- پیکنگ کی تصاویر، جہاں ضروری ہوں۔
+- مسئلے کی ویڈیو یا دیگر دستیاب ثبوت۔
+- آرڈر نمبر اور رابطے کی معلومات۔
+
+### 3.4 پروڈکٹ کی حالت
+واپس کی جانے والی پروڈکٹ استعمال شدہ یا دھلی ہوئی نہیں ہونی چاہیے۔
+
+پروڈکٹ کو سلائی، تبدیل یا استعمال کرنے سے پہلے شکایت کا جائزہ مکمل ہونے دیں۔
+
+### 3.5 سیل کی مصنوعات
+سیل اور ڈسکاؤنٹ والی مصنوعات ذاتی پسند کی تبدیلی کی بنیاد پر واپس نہیں ہوں گی۔
+
+تاہم خراب، ناقص یا غلط بھیجی گئی مصنوعات کی شکایت کی جا سکتی ہے۔
+
+### 3.6 ایکسچینج
+صرف خراب، ناقص یا غلط ڈیلیور کی گئی مصنوعات کا ایکسچینج ممکن ہوگا، بشرطیکہ تصدیق اور اسٹاک دستیاب ہو۔
+
+### 3.7 رقم کی واپسی
+ریٹرن منظور ہونے کے بعد:
+- جہاں ممکن ہو اصل ادائیگی کے طریقے سے رقم واپس کی جائے گی۔
+- COD آرڈر کی صورت میں بینک ٹرانسفر کے ذریعے رقم واپس کی جا سکتی ہے۔
+- منظور شدہ ریفنڈ عام طور پر 3 سے 5 کاروباری دن میں پروسیس ہوگا۔
+
+### 3.8 رابطہ
+ریٹرن اور ریفنڈ کے لیے:
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+# 4. PRIVACY POLICY
+
+## English Version
+
+### 4.1 Introduction
+NikZorah Fabric respects the privacy of its customers and is committed to protecting personal information collected through its website.
+
+### 4.2 Information We Collect
+We may collect the following information:
+
+**Personal Information**
+- Customer name.
+- Phone number.
+- Email address.
+- Delivery address.
+
+**Order Information**
+- Products purchased.
+- Order history.
+- Order status.
+- Payment and transaction status.
+
+**Website Usage Information**
+- Pages visited.
+- Website interactions.
+- Device and browser information.
+- Technical usage data.
+
+### 4.3 How We Use Information
+Customer information may be used to:
+
+- Process and deliver orders.
+- Verify customer information.
+- Provide order updates.
+- Respond to customer inquiries.
+- Manage retail and wholesale accounts.
+- Improve website functionality.
+- Send promotional messages according to customer preferences and applicable consent requirements.
+
+### 4.4 Information Sharing
+We may share necessary information with service providers involved in order fulfillment, including:
+
+- TCS Courier for delivery.
+- Website hosting and technical service providers.
+- Authorized support and operational personnel.
+
+We do not sell customers' personal information.
+
+### 4.5 Cookies and Website Technologies
+Our website may use cookies or similar technologies to maintain sessions, improve functionality and understand website usage.
+
+Customers can manage cookies through their browser settings. Disabling certain cookies may affect website functionality.
+
+### 4.6 Data Security
+We use reasonable technical and organizational measures to protect customer information from unauthorized access, misuse, alteration or disclosure.
+
+No online system can guarantee absolute security.
+
+### 4.7 Data Retention
+Customer information may be retained for as long as necessary for order processing, customer support, business records, security and applicable legal requirements.
+
+### 4.8 Customer Rights
+Subject to applicable law, customers may request:
+- Access to their personal information.
+- Correction of inaccurate information.
+- Deletion of information where legally permissible.
+- Withdrawal of consent for promotional communications.
+
+### 4.9 Marketing Communications
+Customers may receive order-related updates and promotional communications.
+
+Customers can request to stop promotional messages through our support channels.
+
+Essential order and service notifications may still be sent when necessary.
+
+### 4.10 Children's Privacy
+Our website is intended for customers who can legally make purchases. Parents or guardians should contact us if they believe a child's personal information has been submitted without appropriate authorization.
+
+### 4.11 Policy Changes
+We may update this Privacy Policy from time to time. The latest version will be published on our website.
+
+### 4.12 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+## اردو ورژن
+
+### 4.1 تعارف
+NikZorah Fabric اپنے صارفین کی ذاتی معلومات کی حفاظت اور پرائیویسی کو اہمیت دیتا ہے۔
+
+### 4.2 ہم کون سی معلومات جمع کرتے ہیں؟
+ہم درج ذیل معلومات جمع کر سکتے ہیں:
+
+**ذاتی معلومات**
+- صارف کا نام۔
+- فون نمبر۔
+- ای میل ایڈریس۔
+- ڈیلیوری کا پتہ۔
+
+**آرڈر کی معلومات**
+- خریدی گئی مصنوعات۔
+- آرڈر کی ہسٹری۔
+- آرڈر کا اسٹیٹس۔
+- ادائیگی کی معلومات اور اسٹیٹس۔
+
+**ویب سائٹ کے استعمال کی معلومات**
+- وزٹ کیے گئے صفحات۔
+- ویب سائٹ پر سرگرمیاں۔
+- ڈیوائس اور براؤزر کی معلومات۔
+- تکنیکی استعمال کا ڈیٹا۔
+
+### 4.3 معلومات کا استعمال
+ہم معلومات کو درج ذیل مقاصد کے لیے استعمال کر سکتے ہیں:
+- آرڈر پروسیس کرنے کے لیے۔
+- پارسل ڈیلیور کرنے کے لیے۔
+- آرڈر کی اپ ڈیٹس دینے کے لیے۔
+- صارفین کی شکایات حل کرنے کے لیے۔
+- ریٹیل اور ہول سیل اکاؤنٹس چلانے کے لیے۔
+- ویب سائٹ بہتر بنانے کے لیے۔
+- اجازت اور متعلقہ قوانین کے مطابق پروموشنل پیغامات بھیجنے کے لیے۔
+
+### 4.4 معلومات شیئر کرنا
+آرڈر کی تکمیل کے لیے ضروری معلومات TCS Courier اور متعلقہ تکنیکی سروس فراہم کرنے والوں کے ساتھ شیئر کی جا سکتی ہیں۔
+
+ہم صارفین کی ذاتی معلومات فروخت نہیں کرتے۔
+
+### 4.5 کوکیز
+ویب سائٹ بہتر بنانے اور صارف کے سیشن کو برقرار رکھنے کے لیے کوکیز استعمال کی جا سکتی ہیں۔
+
+### 4.6 معلومات کی حفاظت
+ہم صارفین کی معلومات کو غیر مجاز رسائی اور غلط استعمال سے محفوظ رکھنے کے لیے مناسب اقدامات کرتے ہیں۔
+
+### 4.7 معلومات محفوظ رکھنے کی مدت
+معلومات کو آرڈرز، کسٹمر سپورٹ، کاروباری ریکارڈ اور قانونی تقاضوں کے لیے ضرورت کے مطابق محفوظ رکھا جا سکتا ہے۔
+
+### 4.8 صارف کے حقوق
+متعلقہ قوانین کے تحت صارف اپنی معلومات دیکھنے، درست کروانے یا قانونی طور پر ممکن ہونے کی صورت میں حذف کروانے کی درخواست کر سکتا ہے۔
+
+### 4.9 مارکیٹنگ پیغامات
+صارفین آرڈر اپ ڈیٹس اور پروموشنل پیغامات حاصل کر سکتے ہیں۔ وہ پروموشنل پیغامات بند کروانے کے لیے ہم سے رابطہ کر سکتے ہیں۔
+
+### 4.10 رابطہ
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+# 5. CANCELLATION POLICY
+
+## English Version
+
+### 5.1 Order Cancellation
+Customers may request cancellation of an order before it is dispatched.
+
+### 5.2 After Dispatch
+Once an order has been dispatched, cancellation through the website is no longer available.
+
+Customers should contact support for assistance with any delivery issue.
+
+### 5.3 Cancellation Request
+To request cancellation, customers should provide:
+- Order number.
+- Customer name.
+- Registered phone number.
+- Cancellation request.
+
+### 5.4 Cancellation Approval
+All cancellation requests are subject to order status and verification.
+
+### 5.5 Fraudulent or Invalid Orders
+NikZorah Fabric reserves the right to review and cancel orders containing inaccurate or suspicious information, subject to applicable law.
+
+### 5.6 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+## اردو ورژن
+
+### 5.1 آرڈر کینسلیشن
+صارف آرڈر ڈسپیچ ہونے سے پہلے اسے کینسل کرنے کی درخواست دے سکتا ہے۔
+
+### 5.2 ڈسپیچ کے بعد
+ایک مرتبہ پارسل ڈسپیچ ہو جانے کے بعد ویب سائٹ کے ذریعے آرڈر کینسل نہیں کیا جا سکے گا۔
+
+### 5.3 کینسلیشن کے لیے معلومات
+صارف کو درج ذیل معلومات فراہم کرنا ہوں گی:
+- آرڈر نمبر۔
+- صارف کا نام۔
+- رجسٹرڈ فون نمبر۔
+- کینسلیشن کی درخواست۔
+
+### 5.4 تصدیق
+کینسلیشن آرڈر کے موجودہ اسٹیٹس اور تصدیق سے مشروط ہوگی۔
+
+### 5.5 رابطہ
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+# 6. FREQUENTLY ASKED QUESTIONS (FAQ)
+
+## English + Urdu
+
+### Q1. Where does NikZorah Fabric deliver?
+**Answer:** We deliver throughout Pakistan.
+
+**سوال:** کیا NikZorah پورے پاکستان میں ڈیلیوری کرتا ہے؟
+
+**جواب:** جی ہاں، ہم پورے پاکستان میں ڈیلیوری کی سہولت فراہم کرتے ہیں۔
+
+### Q2. Which courier service do you use?
+**Answer:** We currently use TCS Courier.
+
+**سوال:** آپ کون سی کورئیر سروس استعمال کرتے ہیں؟
+
+**جواب:** فی الحال ہم TCS Courier استعمال کرتے ہیں۔
+
+### Q3. How long does delivery take?
+**Answer:** Normally 3–5 working days after dispatch.
+
+**سوال:** ڈیلیوری میں کتنا وقت لگتا ہے؟
+
+**جواب:** عام طور پر ڈسپیچ کے بعد 3 سے 5 کاروباری دن لگتے ہیں۔
+
+### Q4. Do you offer free delivery?
+**Answer:** Yes, orders above Rs. 10,000 qualify for free shipping.
+
+**سوال:** کیا مفت ڈیلیوری دستیاب ہے؟
+
+**جواب:** جی ہاں، 10,000 روپے سے زیادہ کے آرڈر پر مفت ڈیلیوری دستیاب ہے۔
+
+### Q5. What payment methods are available?
+**Answer:** Currently, Cash on Delivery is available.
+
+**سوال:** ادائیگی کے کون سے طریقے دستیاب ہیں؟
+
+**جواب:** فی الحال صرف Cash on Delivery دستیاب ہے۔
+
+### Q6. Can I order without creating an account?
+**Answer:** Yes, guest checkout is available.
+
+**سوال:** کیا اکاؤنٹ بنائے بغیر آرڈر دے سکتے ہیں؟
+
+**جواب:** جی ہاں، آپ بغیر اکاؤنٹ بنائے بھی آرڈر دے سکتے ہیں۔
+
+### Q7. Do you offer wholesale products?
+**Answer:** Yes, NikZorah Fabric serves retail and wholesale customers. Contact us for wholesale details.
+
+**سوال:** کیا ہول سیل کی سہولت دستیاب ہے؟
+
+**جواب:** جی ہاں، ہم ریٹیل اور ہول سیل دونوں صارفین کو خدمات فراہم کرتے ہیں۔
+
+### Q8. Can I return a product?
+**Answer:** Returns are accepted only for damaged, defective or incorrectly delivered products.
+
+**سوال:** کیا پروڈکٹ واپس کی جا سکتی ہے؟
+
+**جواب:** صرف خراب، ناقص یا غلط ڈیلیور کی گئی پروڈکٹ واپس کی جا سکتی ہے۔
+
+### Q9. How long do I have to report a problem?
+**Answer:** Within 48 hours of receiving the parcel.
+
+**سوال:** شکایت کتنے وقت میں درج کروانی ہوگی؟
+
+**جواب:** پارسل وصول ہونے کے 48 گھنٹوں کے اندر۔
+
+### Q10. Do I need proof for a return?
+**Answer:** Yes, clear photographs and relevant video evidence should be provided.
+
+**سوال:** کیا ریٹرن کے لیے ثبوت ضروری ہے؟
+
+**جواب:** جی ہاں، واضح تصاویر اور متعلقہ ویڈیو فراہم کرنا ضروری ہے۔
+
+### Q11. Can I exchange a product?
+**Answer:** Exchange is available only for damaged, defective or incorrectly delivered products, subject to verification and stock availability.
+
+**سوال:** کیا پروڈکٹ ایکسچینج ہو سکتی ہے؟
+
+**جواب:** صرف خراب، ناقص یا غلط ڈیلیور کی گئی پروڈکٹ کا ایکسچینج ممکن ہے۔
+
+### Q12. How long does a refund take?
+**Answer:** Generally 3–5 working days after approval.
+
+**سوال:** ریفنڈ کتنے دن میں ملے گا؟
+
+**جواب:** منظوری کے بعد عام طور پر 3 سے 5 کاروباری دن لگیں گے۔
+
+### Q13. Can I cancel my order?
+**Answer:** Yes, before dispatch.
+
+**سوال:** کیا آرڈر کینسل کیا جا سکتا ہے؟
+
+**جواب:** جی ہاں، آرڈر ڈسپیچ ہونے سے پہلے۔
+
+### Q14. Are sale products returnable?
+**Answer:** Sale items are not eligible for change-of-mind returns. Damaged, defective or wrong items can still be reported.
+
+**سوال:** کیا سیل والی پروڈکٹ واپس ہو سکتی ہے؟
+
+**جواب:** ذاتی پسند کی تبدیلی پر نہیں، البتہ خراب یا غلط پروڈکٹ کی شکایت کی جا سکتی ہے۔
+
+### Q15. How can I contact customer support?
+**Answer:** Contact us through WhatsApp or email.
+
+**سوال:** کسٹمر سپورٹ سے کیسے رابطہ کریں؟
+
+**جواب:** آپ WhatsApp یا ای میل کے ذریعے رابطہ کر سکتے ہیں۔
+
+### Q16. Do you send order updates?
+**Answer:** Yes, order-related updates may be sent through available communication channels.
+
+**سوال:** کیا آرڈر کی اپ ڈیٹس ملیں گی؟
+
+**جواب:** جی ہاں، آرڈر کی اپ ڈیٹس فراہم کی جا سکتی ہیں۔
+
+### Q17. How do you protect customer information?
+**Answer:** We use reasonable security measures to protect customer information and use it for legitimate business purposes.
+
+**سوال:** کیا میری ذاتی معلومات محفوظ رہیں گی؟
+
+**جواب:** جی ہاں، ہم صارفین کی معلومات کی حفاظت کے لیے مناسب اقدامات کرتے ہیں۔
+
+### Q18. How can I stop promotional messages?
+**Answer:** Contact our support team to request that promotional communications be stopped.
+
+**سوال:** پروموشنل پیغامات کیسے بند کروائیں؟
+
+**جواب:** ہماری سپورٹ ٹیم سے رابطہ کرکے پروموشنل پیغامات بند کروانے کی درخواست کریں۔
+
+### Q19. What if my parcel is delayed?
+**Answer:** Contact our support team with your order number.
+
+**سوال:** اگر پارسل لیٹ ہو جائے تو کیا کریں؟
+
+**جواب:** اپنے آرڈر نمبر کے ساتھ ہماری سپورٹ ٹیم سے رابطہ کریں۔
+
+### Q20. Can I change my delivery address?
+**Answer:** Contact support as soon as possible. Address changes are subject to order dispatch status.
+
+**سوال:** کیا ڈیلیوری کا پتہ تبدیل کیا جا سکتا ہے؟
+
+**جواب:** جلد از جلد سپورٹ سے رابطہ کریں۔ پتہ تبدیل کرنے کی سہولت آرڈر کے اسٹیٹس پر منحصر ہوگی۔
+
+---
+
+# OFFICIAL BUSINESS CONTACT
+
+**Brand:** NikZorah Fabric
+
+**WhatsApp:** +92 306 5257564
+
+**Email:** nikzorahfabrics@gmail.com
+
+**Delivery Country:** Pakistan
+
+**Courier:** TCS
+
+**Customer Support:** Online Support, 24/7
+
+**Customer Types:** Retail & Wholesale
+
+**Payment Method:** Cash on Delivery
+
+---
+
+# POLICY IMPLEMENTATION NOTES
+
+The following items must be configured or confirmed before publishing:
+
+1. Exact fixed shipping charge in PKR.
+2. Confirm whether free shipping applies to orders of exactly Rs. 10,000 or only orders above Rs. 10,000.
+3. Official business/return address.
+4. Wholesale minimum order quantity and wholesale account approval requirements.
+5. Return courier charges and return collection procedure.
+6. Official bank transfer refund procedure for COD orders.
+7. Actual website hosting, analytics, cookie and third-party service providers.
+8. Data retention periods and customer data deletion procedure.
+9. Effective date and last updated date for all policies.
+
+These policies should be reviewed against applicable Pakistani consumer protection, e-commerce and privacy requirements before publication.
+
+# NIKZORAH FABRIC
+## OFFICIAL WEBSITE POLICIES
+**Retail | Wholesale | Pakistani Fashion**
+
+**Policy language:** English and Urdu  
+**Delivery country:** Pakistan  
+**Standard shipping:** Rs. 250  
+**Free shipping:** Orders of Rs. 10,000 and above  
+**Courier:** TCS  
+**Payment:** Cash on Delivery only
+
+---
+
+# 1. SHIPPING & DELIVERY POLICY
+
+## English
+
+### 1.1 Delivery Coverage
+NikZorah Fabric currently delivers across Pakistan, subject to TCS service availability at the customer's location.
+
+### 1.2 Courier Service
+All orders are shipped through TCS Courier.
+
+### 1.3 Delivery Time
+- Estimated delivery: 3–5 working days after dispatch.
+- Remote locations and unforeseen circumstances may require additional time.
+- Working days exclude applicable public holidays.
+- Delivery estimates are not guaranteed.
+
+### 1.4 Shipping Charges
+- Standard shipping fee: Rs. 250 per order.
+- Free shipping on orders of Rs. 10,000 and above.
+- Orders below Rs. 10,000 are charged Rs. 250.
+- The final shipping fee will be displayed at checkout.
+
+### 1.5 Payment
+Cash on Delivery (COD) is the only currently available payment method. Customers must pay the displayed total to the courier upon delivery.
+
+### 1.6 Order Processing
+Orders may be verified before dispatch. Incorrect or incomplete delivery information may cause delays.
+
+### 1.7 Tracking
+Customers may contact support to request shipment and tracking information.
+
+### 1.8 Delivery Problems
+For delayed, missing or incorrectly delivered parcels, contact our support team with your order number.
+
+## اردو
+
+### 1.1 ڈیلیوری کا دائرہ
+NikZorah Fabric پورے پاکستان میں ڈیلیوری فراہم کرتا ہے، بشرطیکہ متعلقہ مقام پر TCS کی سروس دستیاب ہو۔
+
+### 1.2 کورئیر سروس
+تمام آرڈرز TCS Courier کے ذریعے بھیجے جائیں گے۔
+
+### 1.3 ڈیلیوری کا وقت
+- متوقع ڈیلیوری: ڈسپیچ کے بعد 3 سے 5 کاروباری دن۔
+- دور دراز علاقوں یا غیر معمولی حالات میں مزید وقت لگ سکتا ہے۔
+- سرکاری تعطیلات کاروباری دنوں میں شامل نہیں ہوں گی۔
+- ڈیلیوری کا وقت متوقع ہے، ضمانت شدہ نہیں۔
+
+### 1.4 شپنگ چارجز
+- عام شپنگ چارجز: 250 روپے فی آرڈر۔
+- 10,000 روپے یا اس سے زیادہ کے آرڈر پر مفت ڈیلیوری۔
+- 10,000 روپے سے کم آرڈر پر 250 روپے شپنگ چارجز۔
+- حتمی چارجز چیک آؤٹ پر دکھائے جائیں گے۔
+
+### 1.5 ادائیگی
+فی الحال صرف Cash on Delivery دستیاب ہے۔ صارف پارسل وصول کرتے وقت کورئیر کو مکمل رقم ادا کرے گا۔
+
+### 1.6 آرڈر کی تصدیق
+ڈسپیچ سے پہلے آرڈر کی تصدیق کی جا سکتی ہے۔ غلط یا نامکمل معلومات کی وجہ سے ڈیلیوری میں تاخیر ہو سکتی ہے۔
+
+### 1.7 ٹریکنگ
+پارسل کی ٹریکنگ کے لیے آرڈر نمبر کے ساتھ ہماری سپورٹ ٹیم سے رابطہ کریں۔
+
+### 1.8 ڈیلیوری کے مسائل
+تاخیر، گمشدہ پارسل یا غلط ڈیلیوری کی صورت میں ہماری سپورٹ ٹیم سے رابطہ کریں۔
+
+---
+
+# 2. TERMS & CONDITIONS
+
+## English
+
+### 2.1 Acceptance
+By accessing the NikZorah Fabric website or placing an order, customers agree to these Terms & Conditions.
+
+### 2.2 Customer Information
+Customers must provide accurate names, phone numbers, email addresses and delivery addresses.
+
+### 2.3 Products and Descriptions
+We make reasonable efforts to display accurate product descriptions, photographs, fabric specifications and prices.
+
+Actual colors may vary slightly due to lighting, photography and screen settings.
+
+All product specifications are based on the information displayed in the relevant product listing.
+
+### 2.4 Pricing
+- All prices are displayed in Pakistani Rupees (PKR).
+- Shipping charges are Rs. 250 for orders below Rs. 10,000.
+- Orders of Rs. 10,000 and above qualify for free shipping.
+- Prices and promotions may change.
+- The checkout total is the amount payable for the order.
+
+### 2.5 Orders and Availability
+All orders are subject to product availability and verification.
+
+NikZorah Fabric may contact customers to confirm orders before dispatch.
+
+If an item becomes unavailable after an order is placed, customers will be informed and offered an appropriate resolution.
+
+### 2.6 Payment
+Cash on Delivery is the only currently available payment method.
+
+Customers must pay the complete confirmed order amount at delivery.
+
+### 2.7 Retail and Wholesale
+NikZorah Fabric serves retail and wholesale customers.
+
+- No minimum wholesale order quantity is currently required.
+- Wholesale pricing may differ from retail pricing.
+- Wholesale pricing eligibility and account approval may be managed by the administrator.
+- Applicable prices will be displayed to authorized customers.
+
+### 2.8 Intellectual Property
+Website branding, logos, original photographs, graphics and content belonging to NikZorah Fabric may not be reproduced or commercially used without permission.
+
+### 2.9 Website Availability
+We aim to maintain website availability but cannot guarantee uninterrupted access at all times.
+
+### 2.10 Policy Changes
+These Terms & Conditions may be updated when necessary. Updated versions will be published on the website.
+
+### 2.11 Consumer Rights
+Nothing in these Terms & Conditions is intended to exclude rights or remedies that customers are entitled to under applicable law.
+
+## اردو
+
+### 2.1 شرائط سے اتفاق
+NikZorah Fabric کی ویب سائٹ استعمال کرنے یا آرڈر دینے سے صارف ان شرائط و ضوابط سے اتفاق کرتا ہے۔
+
+### 2.2 صارف کی معلومات
+صارف کو اپنا درست نام، فون نمبر، ای میل اور ڈیلیوری کا پتہ فراہم کرنا ہوگا۔
+
+### 2.3 مصنوعات کی تفصیلات
+ہم مصنوعات کی تصاویر، کپڑے، تفصیلات اور قیمتیں درست دکھانے کی کوشش کرتے ہیں۔
+
+روشنی، فوٹوگرافی اور اسکرین کی وجہ سے اصل رنگ میں معمولی فرق ہو سکتا ہے۔
+
+### 2.4 قیمتیں
+- تمام قیمتیں پاکستانی روپے میں ہوں گی۔
+- 10,000 روپے سے کم آرڈر پر 250 روپے شپنگ چارجز ہوں گے۔
+- 10,000 روپے یا اس سے زیادہ کے آرڈر پر مفت ڈیلیوری ہوگی۔
+- قیمتوں اور پروموشنز میں تبدیلی ممکن ہے۔
+- چیک آؤٹ پر دکھائی گئی کل رقم قابلِ ادائیگی ہوگی۔
+
+### 2.5 آرڈرز اور دستیابی
+تمام آرڈرز اسٹاک اور تصدیق سے مشروط ہوں گے۔
+
+اگر آرڈر کے بعد کوئی پروڈکٹ دستیاب نہ رہے تو صارف کو مطلع کیا جائے گا۔
+
+### 2.6 ادائیگی
+فی الحال صرف Cash on Delivery دستیاب ہے۔
+
+### 2.7 ریٹیل اور ہول سیل
+NikZorah Fabric ریٹیل اور ہول سیل دونوں صارفین کو سہولت فراہم کرتا ہے۔
+
+- ہول سیل کے لیے فی الحال کوئی کم از کم آرڈر کی شرط نہیں۔
+- ہول سیل قیمتیں ریٹیل سے مختلف ہو سکتی ہیں۔
+- ہول سیل اکاؤنٹ کی منظوری ایڈمن کے اختیار میں ہوگی۔
+
+### 2.8 دانشورانہ ملکیت
+برانڈ کا لوگو، تصاویر، گرافکس اور اصل مواد اجازت کے بغیر نقل یا تجارتی طور پر استعمال نہیں کیا جا سکتا۔
+
+### 2.9 ویب سائٹ کی دستیابی
+ہم ویب سائٹ کی دستیابی برقرار رکھنے کی کوشش کرتے ہیں، تاہم مسلسل دستیابی کی ضمانت نہیں دیتے۔
+
+### 2.10 صارفین کے قانونی حقوق
+یہ شرائط صارفین کے ان قانونی حقوق کو ختم نہیں کرتیں جو قابلِ اطلاق قوانین کے تحت حاصل ہیں۔
+
+---
+
+# 3. RETURN & REFUND POLICY
+
+## English
+
+### 3.1 Eligible Returns
+Returns are accepted only if:
+- The product arrives damaged.
+- The product is defective.
+- The wrong product is delivered.
+
+Change-of-mind returns and returns based solely on personal preference are not accepted.
+
+### 3.2 Reporting Deadline
+Customers must report the issue within 48 hours of receiving the parcel.
+
+### 3.3 Required Evidence
+Customers should provide:
+- Order number.
+- Clear photographs of the product.
+- Photographs of packaging, where relevant.
+- Video evidence where available.
+- A description of the problem.
+
+### 3.4 Product Condition
+The product must remain unused and unwashed.
+
+Customers should not stitch, alter, wash or otherwise use a disputed product before the complaint is reviewed.
+
+Original packaging and tags should be retained where possible.
+
+### 3.5 Sale Items
+Sale and discounted items are not eligible for change-of-mind returns.
+
+However, defective, damaged or incorrectly delivered sale products can still be reported and reviewed under applicable consumer rights.
+
+### 3.6 Exchange
+Exchange is available only for damaged, defective or incorrectly delivered products, subject to verification and availability.
+
+### 3.7 Return Shipping Charges
+Return courier charges will be decided after investigation of the complaint.
+
+Where a product is verified as damaged, defective or incorrectly supplied, the return shipping arrangement will be communicated by customer support.
+
+### 3.8 Refund Method
+After a return is approved:
+- Refunds will be made through the original payment method where applicable.
+- For COD orders, refunds may be issued by bank transfer.
+- Customers will be asked to provide bank details securely after refund approval.
+- Customers should never share PINs, passwords, OTPs or card security codes.
+
+### 3.9 Refund Processing Time
+Approved refunds are generally processed within 3–5 working days after approval.
+
+Bank processing times may vary.
+
+### 3.10 Non-Eligible Reasons
+Returns are not accepted solely because of:
+- Change of mind.
+- Personal preference.
+- Incorrect selection by the customer.
+- Minor color differences caused by lighting or screen settings.
+- Products that have been washed, used or altered.
+
+These exclusions do not remove rights relating to defective or incorrectly supplied goods under applicable law.
+
+### 3.11 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+## اردو
+
+### 3.1 ریٹرن کی اجازت
+صرف درج ذیل صورتوں میں ریٹرن کی درخواست قبول کی جائے گی:
+- پروڈکٹ خراب حالت میں موصول ہو۔
+- پروڈکٹ میں کوئی نقص ہو۔
+- غلط پروڈکٹ ڈیلیور کی گئی ہو۔
+
+ذاتی پسند تبدیل ہونے کی بنیاد پر ریٹرن قبول نہیں ہوگا۔
+
+### 3.2 شکایت کی مدت
+پارسل وصول ہونے کے 48 گھنٹوں کے اندر شکایت درج کروانا ضروری ہے۔
+
+### 3.3 ضروری ثبوت
+صارف درج ذیل معلومات فراہم کرے:
+- آرڈر نمبر۔
+- پروڈکٹ کی واضح تصاویر۔
+- ضرورت کے مطابق پیکنگ کی تصاویر۔
+- دستیاب ہونے کی صورت میں ویڈیو۔
+- مسئلے کی تفصیل۔
+
+### 3.4 پروڈکٹ کی حالت
+پروڈکٹ استعمال شدہ یا دھلی ہوئی نہیں ہونی چاہیے۔
+
+شکایت کے جائزے سے پہلے پروڈکٹ کی سلائی، تبدیلی یا استعمال نہ کریں۔
+
+### 3.5 سیل کی مصنوعات
+سیل اور ڈسکاؤنٹ والی مصنوعات ذاتی پسند کی تبدیلی پر واپس نہیں ہوں گی۔
+
+تاہم خراب، ناقص یا غلط ڈیلیور کی گئی سیل مصنوعات کی شکایت کی جا سکتی ہے۔
+
+### 3.6 ایکسچینج
+صرف خراب، ناقص یا غلط ڈیلیور کی گئی پروڈکٹ کا ایکسچینج ممکن ہوگا، بشرطیکہ تصدیق اور اسٹاک دستیاب ہو۔
+
+### 3.7 ریٹرن کورئیر چارجز
+ریٹرن کورئیر کے اخراجات شکایت کی مکمل جانچ کے بعد طے کیے جائیں گے۔
+
+### 3.8 ریفنڈ کا طریقہ
+ریٹرن منظور ہونے کے بعد:
+- جہاں ممکن ہو اصل ادائیگی کے طریقے سے رقم واپس ہوگی۔
+- COD آرڈر کی صورت میں بینک ٹرانسفر کے ذریعے ریفنڈ دیا جا سکتا ہے۔
+- منظوری کے بعد صارف سے بینک کی ضروری معلومات محفوظ طریقے سے لی جائیں گی۔
+- صارف اپنا PIN، پاس ورڈ، OTP یا کارڈ سیکیورٹی کوڈ کسی کو فراہم نہ کرے۔
+
+### 3.9 ریفنڈ کا وقت
+منظوری کے بعد عام طور پر 3 سے 5 کاروباری دن میں ریفنڈ پروسیس کیا جائے گا۔
+
+### 3.10 رابطہ
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+# 4. PRIVACY POLICY
+
+## English
+
+### 4.1 Introduction
+NikZorah Fabric respects customer privacy and takes reasonable steps to protect personal information.
+
+### 4.2 Information We Collect
+Depending on website usage, we may collect:
+
+**Personal Information**
+- Name.
+- Phone number.
+- Email address.
+- Delivery and billing address.
+
+**Order Information**
+- Purchased products.
+- Order history.
+- Order status.
+- COD payment and delivery status.
+
+**Technical Information**
+- Browser and device information.
+- IP address where collected.
+- Pages visited.
+- Website interaction and usage information.
+- Cookie and analytics information, subject to consent where applicable.
+
+### 4.3 How We Use Information
+Information may be used to:
+- Process and deliver orders.
+- Verify orders.
+- Provide customer support.
+- Manage customer accounts.
+- Manage retail and wholesale orders.
+- Send order updates.
+- Send promotional messages.
+- Improve website performance and security.
+
+### 4.4 Sharing Information
+Necessary information may be shared with:
+- TCS Courier for order delivery.
+- Website hosting providers.
+- Authorized technical and analytics providers.
+- Authorized staff responsible for order processing and support.
+
+We do not sell customers' personal information.
+
+### 4.5 Cookies
+We may use essential cookies to operate the website and maintain customer sessions.
+
+Optional analytics cookies will be activated only after the required consent has been obtained.
+
+Customers can manage cookies through available website controls and browser settings.
+
+### 4.6 Data Security
+We use reasonable technical and organizational safeguards to protect customer information.
+
+However, no internet-based system can guarantee absolute security.
+
+### 4.7 Data Retention
+Customer information will be retained for as long as reasonably necessary for business operations, order records, customer support, security and applicable legal requirements.
+
+### 4.8 Customer Requests
+Customers may contact us to request access to, correction of, or deletion of their personal information, subject to applicable legal and record-retention requirements.
+
+### 4.9 Marketing Communications
+We may send order updates and promotional communications.
+
+Customers can request to stop promotional messages through our official support channels.
+
+### 4.10 Third-Party Services
+Third-party service providers may process limited information to provide their services. Their own privacy policies may also apply.
+
+### 4.11 Contact
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+## اردو
+
+### 4.1 تعارف
+NikZorah Fabric صارفین کی پرائیویسی کا احترام کرتا ہے اور ذاتی معلومات کی حفاظت کے لیے مناسب اقدامات کرتا ہے۔
+
+### 4.2 جمع کی جانے والی معلومات
+ہم درج ذیل معلومات جمع کر سکتے ہیں:
+
+**ذاتی معلومات**
+- نام۔
+- فون نمبر۔
+- ای میل۔
+- ڈیلیوری اور بلنگ کا پتہ۔
+
+**آرڈر کی معلومات**
+- خریدی گئی مصنوعات۔
+- آرڈر کی ہسٹری۔
+- آرڈر کا اسٹیٹس۔
+- COD ادائیگی اور ڈیلیوری کی معلومات۔
+
+**تکنیکی معلومات**
+- براؤزر اور ڈیوائس کی معلومات۔
+- جہاں جمع کیا جائے وہاں IP ایڈریس۔
+- وزٹ کیے گئے صفحات۔
+- ویب سائٹ کے استعمال کی معلومات۔
+- کوکیز اور اینالیٹکس کی معلومات۔
+
+### 4.3 معلومات کا استعمال
+معلومات کو آرڈر مکمل کرنے، ڈیلیوری، تصدیق، کسٹمر سپورٹ، اکاؤنٹس، مارکیٹنگ اور ویب سائٹ بہتر بنانے کے لیے استعمال کیا جا سکتا ہے۔
+
+### 4.4 معلومات شیئر کرنا
+ضرورت کے مطابق معلومات TCS، ویب ہوسٹنگ، اینالیٹکس سروسز اور مجاز عملے کے ساتھ شیئر کی جا سکتی ہیں۔
+
+ہم صارفین کی ذاتی معلومات فروخت نہیں کرتے۔
+
+### 4.5 کوکیز
+ویب سائٹ چلانے کے لیے ضروری کوکیز استعمال کی جا سکتی ہیں۔
+
+اختیاری اینالیٹکس کوکیز مطلوبہ اجازت حاصل کرنے کے بعد فعال ہوں گی۔
+
+### 4.6 معلومات کی حفاظت
+ہم معلومات کو محفوظ رکھنے کے لیے مناسب تکنیکی اور انتظامی اقدامات کرتے ہیں، تاہم انٹرنیٹ پر مکمل حفاظت کی ضمانت ممکن نہیں۔
+
+### 4.7 معلومات محفوظ رکھنے کی مدت
+معلومات کاروباری ضروریات، آرڈر ریکارڈ، کسٹمر سپورٹ، سیکیورٹی اور قانونی تقاضوں کے مطابق محفوظ رکھی جائیں گی۔
+
+### 4.8 صارف کے حقوق
+صارف اپنی معلومات دیکھنے، درست کروانے یا قانونی طور پر ممکن ہونے کی صورت میں حذف کروانے کی درخواست دے سکتا ہے۔
+
+### 4.9 مارکیٹنگ
+صارفین کو آرڈر اپ ڈیٹس اور پروموشنل پیغامات بھیجے جا سکتے ہیں۔ پروموشنل پیغامات بند کروانے کے لیے سپورٹ سے رابطہ کیا جا سکتا ہے۔
+
+### 4.10 رابطہ
+WhatsApp: +92 306 5257564  
+Email: nikzorahfabrics@gmail.com
+
+---
+
+# 5. CANCELLATION POLICY
+
+## English
+
+### 5.1 Cancellation Before Dispatch
+Customers may request cancellation before their order is dispatched.
+
+### 5.2 After Dispatch
+Orders cannot normally be cancelled through the website after dispatch.
+
+Customers should contact support if they have an issue with an already dispatched order.
+
+This does not affect applicable consumer rights.
+
+### 5.3 How to Request Cancellation
+Provide:
+- Order number.
+- Customer name.
+- Registered phone number.
+- Cancellation request.
+
+### 5.4 Confirmation
+Cancellation requests are subject to verification of the current order status.
+
+### 5.5 Seller-Initiated Cancellation
+An order may be cancelled if the product is unavailable or if order details cannot be verified. Customers will be informed of the cancellation.
+
+## اردو
+
+### 5.1 ڈسپیچ سے پہلے کینسلیشن
+صارف آرڈر ڈسپیچ ہونے سے پہلے اسے کینسل کرنے کی درخواست دے سکتا ہے۔
+
+### 5.2 ڈسپیچ کے بعد
+ڈسپیچ ہونے کے بعد عام طور پر ویب سائٹ سے آرڈر کینسل نہیں کیا جا سکے گا۔
+
+کسی مسئلے کی صورت میں سپورٹ سے رابطہ کریں۔
+
+### 5.3 کینسلیشن کی درخواست
+درج ذیل معلومات فراہم کریں:
+- آرڈر نمبر۔
+- صارف کا نام۔
+- رجسٹرڈ فون نمبر۔
+- کینسلیشن کی درخواست۔
+
+### 5.4 تصدیق
+کینسلیشن آرڈر کے موجودہ اسٹیٹس کی تصدیق سے مشروط ہوگی۔
+
+### 5.5 کاروبار کی جانب سے کینسلیشن
+اسٹاک دستیاب نہ ہونے یا معلومات کی تصدیق نہ ہونے کی صورت میں آرڈر کینسل کیا جا سکتا ہے اور صارف کو مطلع کیا جائے گا۔
+
+---
+
+# 6. FREQUENTLY ASKED QUESTIONS (FAQ)
+
+## Orders and Shopping
+
+**Q1. Where do you deliver?**
+
+We deliver across Pakistan, subject to courier coverage.
+
+**سوال: کیا آپ پورے پاکستان میں ڈیلیوری کرتے ہیں؟**
+
+جی ہاں، کورئیر سروس کی دستیابی کے مطابق پورے پاکستان میں ڈیلیوری کرتے ہیں۔
+
+**Q2. Can I order without an account?**
+
+Yes, guest checkout is available.
+
+**سوال: کیا اکاؤنٹ کے بغیر آرڈر دے سکتا ہوں؟**
+
+جی ہاں، آپ بغیر اکاؤنٹ بنائے بھی آرڈر دے سکتے ہیں۔
+
+**Q3. Can I track my order?**
+
+Contact support with your order number to request tracking information.
+
+**سوال: کیا آرڈر ٹریک کر سکتا ہوں؟**
+
+جی ہاں، آرڈر نمبر کے ساتھ سپورٹ سے رابطہ کریں۔
+
+## Shipping
+
+**Q4. Which courier do you use?**
+
+TCS Courier.
+
+**سوال: کون سی کورئیر سروس استعمال ہوتی ہے؟**
+
+TCS Courier۔
+
+**Q5. How long does delivery take?**
+
+Usually 3–5 working days after dispatch.
+
+**سوال: ڈیلیوری میں کتنا وقت لگتا ہے؟**
+
+عام طور پر ڈسپیچ کے بعد 3 سے 5 کاروباری دن۔
+
+**Q6. What are the shipping charges?**
+
+Rs. 250 for orders below Rs. 10,000.
+
+**سوال: شپنگ چارجز کتنے ہیں؟**
+
+10,000 روپے سے کم آرڈر پر 250 روپے۔
+
+**Q7. Is free shipping available?**
+
+Yes, on orders of Rs. 10,000 and above.
+
+**سوال: مفت ڈیلیوری کب ملے گی؟**
+
+10,000 روپے یا اس سے زیادہ کے آرڈر پر۔
+
+## Payments
+
+**Q8. Which payment method is available?**
+
+Cash on Delivery only.
+
+**سوال: ادائیگی کا کون سا طریقہ دستیاب ہے؟**
+
+فی الحال صرف Cash on Delivery۔
+
+## Retail and Wholesale
+
+**Q9. Do you offer wholesale?**
+
+Yes, we serve retail and wholesale customers.
+
+**سوال: کیا ہول سیل دستیاب ہے؟**
+
+جی ہاں، ریٹیل اور ہول سیل دونوں دستیاب ہیں۔
+
+**Q10. Is there a minimum wholesale order?**
+
+No minimum order quantity is currently required.
+
+**سوال: کیا ہول سیل کے لیے کم از کم آرڈر ضروری ہے؟**
+
+نہیں، فی الحال کوئی کم از کم آرڈر کی شرط نہیں۔
+
+## Returns and Refunds
+
+**Q11. Can I return an item?**
+
+Only damaged, defective or incorrectly delivered products are eligible.
+
+**سوال: کیا پروڈکٹ واپس ہو سکتی ہے؟**
+
+صرف خراب، ناقص یا غلط ڈیلیور شدہ پروڈکٹ۔
+
+**Q12. How soon should I report an issue?**
+
+Within 48 hours of receiving the parcel.
+
+**سوال: شکایت کب تک کرنی ہوگی؟**
+
+پارسل وصول ہونے کے 48 گھنٹوں کے اندر۔
+
+**Q13. What proof is required?**
+
+Clear product photographs and video evidence where available.
+
+**سوال: ریٹرن کے لیے کیا ثبوت چاہیے؟**
+
+واضح تصاویر اور دستیاب ہونے کی صورت میں ویڈیو۔
+
+**Q14. Can I exchange a product?**
+
+Only damaged, defective or incorrectly supplied products may qualify for exchange.
+
+**سوال: کیا ایکسچینج ہو سکتا ہے؟**
+
+صرف خراب، ناقص یا غلط بھیجی گئی پروڈکٹ کا۔
+
+**Q15. How long does a refund take?**
+
+Usually 3–5 working days after approval.
+
+**سوال: ریفنڈ کتنے دن میں ملتا ہے؟**
+
+منظوری کے بعد عام طور پر 3 سے 5 کاروباری دن۔
+
+**Q16. Are sale items returnable?**
+
+Not for change of mind. Defective or incorrectly supplied sale items may still be reported.
+
+**سوال: کیا سیل کی مصنوعات واپس ہو سکتی ہیں؟**
+
+ذاتی پسند کی تبدیلی پر نہیں، لیکن خراب یا غلط پروڈکٹ کی شکایت کی جا سکتی ہے۔
+
+## Cancellation
+
+**Q17. Can I cancel my order?**
+
+Yes, before dispatch.
+
+**سوال: کیا آرڈر کینسل ہو سکتا ہے؟**
+
+جی ہاں، ڈسپیچ سے پہلے۔
+
+**Q18. Can I change my address?**
+
+Contact support as soon as possible. Changes depend on dispatch status.
+
+**سوال: کیا ڈیلیوری کا پتہ تبدیل ہو سکتا ہے؟**
+
+جلد از جلد سپورٹ سے رابطہ کریں۔ یہ آرڈر کے اسٹیٹس پر منحصر ہے۔
+
+## Privacy and Support
+
+**Q19. Is my personal information protected?**
+
+We use reasonable security measures to protect customer information.
+
+**سوال: کیا میری معلومات محفوظ ہیں؟**
+
+جی ہاں، ہم معلومات کی حفاظت کے لیے مناسب اقدامات کرتے ہیں۔
+
+**Q20. Do you use cookies?**
+
+Essential cookies and optional analytics cookies with consent may be used.
+
+**سوال: کیا ویب سائٹ کوکیز استعمال کرتی ہے؟**
+
+جی ہاں، ضروری کوکیز اور اجازت کے بعد اختیاری اینالیٹکس کوکیز استعمال ہو سکتی ہیں۔
+
+**Q21. How do I stop promotional messages?**
+
+Contact our support team to request an opt-out.
+
+**سوال: پروموشنل پیغامات کیسے بند کروائیں؟**
+
+سپورٹ ٹیم سے رابطہ کرکے درخواست دیں۔
+
+**Q22. How can I contact NikZorah Fabric?**
+
+WhatsApp: +92 306 5257564
+
+Email: nikzorahfabrics@gmail.com
+
+**سوال: NikZorah Fabric سے کیسے رابطہ کریں؟**
+
+واٹس ایپ: +92 306 5257564
+
+ای میل: nikzorahfabrics@gmail.com
+
+---
+
+# OFFICIAL BUSINESS CONTACT
+
+**Business / Brand:** NikZorah Fabric
+
+**WhatsApp:** +92 306 5257564
+
+**Email:** nikzorahfabrics@gmail.com
+
+**Country:** Pakistan
+
+**Delivery Courier:** TCS
+
+**Customer Support:** 24/7 Online Support
+
+**Business Model:** Retail and Wholesale
+
+**Payment:** Cash on Delivery
+
+---
+
+# PUBLICATION INFORMATION
+
+**Effective Date:** To be confirmed before publication.
+
+**Last Updated:** To be confirmed before publication.
+
+**Business Legal Name:** To be confirmed.
+
+**Registered Business Address:** To be provided.
+
+**Return Address:** To be provided privately to eligible customers when required.
+
+**Applicable Law and Jurisdiction:** Pakistan and the relevant provincial consumer protection laws, subject to legal review.
+
+**Important:** These policies are business drafts and should be reviewed by a qualified Pakistani legal professional before publication. They do not override mandatory statutory consumer rights.
+
+
+Integrate all six finalized NikZorah Fabric policy documents into the existing website.
+
+Requirements:
+
+1. Create six separate policy pages with professional layouts.
+2. Add all six links to the website footer.
+3. Add an English/Urdu language switch.
+4. Use Jameel Noori Nastaleeq, size 14, for Urdu policy content.
+5. Add a Terms & Conditions acceptance checkbox during checkout.
+6. Add a Privacy Policy link beside the checkout checkbox.
+7. Display shipping charges automatically:
+   - Orders below Rs. 10,000: Rs. 250.
+   - Orders of Rs. 10,000 or above: Free shipping.
+8. Display COD as the only active payment option.
+9. Add a return and refund request form with order number, photos, video and complaint details.
+10. Add a cancellation request option for orders not yet dispatched.
+11. Add a cookie consent banner:
+    - Essential cookies always active.
+    - Analytics cookies only after consent.
+12. Add an optional marketing consent checkbox.
+13. Add a customer complaint submission and acknowledgement system.
+14. Make all policy content editable through the Admin Panel.
+15. Keep the design consistent with NikZorah's premium Pakistani fashion identity.
+
+Do not invent the missing business address, legal business name or return address. Keep these fields configurable in the Admin Panel until verified information is provided.
+
+Test all policy pages on desktop and mobile.

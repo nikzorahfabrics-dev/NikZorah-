@@ -47,11 +47,27 @@ export const CartDrawer: React.FC = () => {
           <div className="px-6 py-2.5 bg-[#F8F9FB] dark:bg-[#161D24] border-b border-[#E5E7EB] dark:border-[#26313E] text-xs">
             {remainingForFree === 0 ? (
               <p className="text-emerald-700 dark:text-emerald-400 font-medium">
-                You qualify for complimentary nationwide Cash on Delivery shipping.
+                {t('freeShippingUnlocked')}
               </p>
             ) : (
               <p className="text-[#64748B] dark:text-[#94A3B8]">
-                Add <strong className="font-mono-tabular text-[#1E242B] dark:text-white">PKR {remainingForFree.toLocaleString()}</strong> more for free shipping.
+                {language === 'ur' ? (
+                  <>
+                    مفت شپنگ کے لیے مزید{' '}
+                    <strong className="font-mono-tabular text-[#1E242B] dark:text-white">
+                      PKR {remainingForFree.toLocaleString()}
+                    </strong>{' '}
+                    کی خریداری کریں۔
+                  </>
+                ) : (
+                  <>
+                    Add{' '}
+                    <strong className="font-mono-tabular text-[#1E242B] dark:text-white">
+                      PKR {remainingForFree.toLocaleString()}
+                    </strong>{' '}
+                    more for free shipping.
+                  </>
+                )}
               </p>
             )}
           </div>
@@ -61,7 +77,7 @@ export const CartDrawer: React.FC = () => {
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center space-y-3 py-12">
               <ShoppingBag className="w-10 h-10 text-[#64748B]/40" />
-              <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">Your shopping cart is empty.</p>
+              <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">{t('emptyCart')}</p>
               <Link
                 to="/shop"
                 onClick={() => setCartDrawerOpen(false)}
@@ -159,7 +175,7 @@ export const CartDrawer: React.FC = () => {
                 onClick={() => setCartDrawerOpen(false)}
                 className="py-2.5 text-center text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] hover:border-[#1E242B] transition-colors"
               >
-                View Cart
+                {t('viewCart')}
               </Link>
               <Link
                 to="/checkout"

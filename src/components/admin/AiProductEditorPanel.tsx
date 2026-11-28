@@ -46,10 +46,13 @@ export const AiProductEditorPanel: React.FC<{
   originalSupplierDetails = '',
   onApplyUpdates,
   onClose,
-  title = 'AI Product Editor',
-  applyButtonLabel = 'Apply AI Changes',
+  title,
+  applyButtonLabel,
 }) => {
-  const { user, showToast } = useApp();
+  const { user, language, showToast } = useApp();
+  const isUr = language === 'ur';
+  const resolvedTitle = title || (isUr ? 'AI پروڈکٹ ایڈیٹر' : 'AI Product Editor');
+  const resolvedApplyLabel = applyButtonLabel || (isUr ? 'AI تبدیلیاں لاگو کریں' : 'Apply AI Changes');
   const [command, setCommand] = useState(PRESET_AI_EDITOR_COMMANDS[0]);
   const [customCommand, setCustomCommand] = useState('');
   const [running, setRunning] = useState(false);
@@ -115,9 +118,11 @@ export const AiProductEditorPanel: React.FC<{
             <Wand2 className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white">{title}</h3>
+            <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white">{resolvedTitle}</h3>
             <p className="text-[11px] text-[#64748B]">
-              Refine descriptions, translate EN/UR, extract fabric specs, or suggest tags while preserving original facts.
+              {isUr
+                ? 'اصل تفصیلات محفوظ رکھتے ہوئے تفصیل بہتر بنائیں، انگریزی/اردو ترجمہ کریں، کپڑے کی تفصیل نکالیں یا ٹیگز تجویز کریں۔'
+                : 'Refine descriptions, translate EN/UR, extract fabric specs, or suggest tags while preserving original facts.'}
             </p>
           </div>
         </div>
@@ -161,7 +166,11 @@ export const AiProductEditorPanel: React.FC<{
           type="text"
           value={customCommand}
           onChange={(e) => setCustomCommand(e.target.value)}
-          placeholder="Or type a custom AI instruction (e.g. Highlight embroidered neckline in Roman Urdu/English)..."
+          placeholder={
+            isUr
+              ? 'یا اپنی ہدایت لکھیں (مثلاً گلے کی کڑھائی کو نمایاں کریں)...'
+              : 'Or type a custom AI instruction (e.g. Highlight embroidered neckline in Roman Urdu/English)...'
+          }
           className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]"
         />
         <button
@@ -171,7 +180,7 @@ export const AiProductEditorPanel: React.FC<{
           className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#6366F1] hover:bg-[#4F46E5] text-white disabled:opacity-50 whitespace-nowrap"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-          <span>{running ? 'Running AI...' : 'Run AI Command'}</span>
+          <span>{running ? (isUr ? 'AI کام کر رہا ہے...' : 'Running AI...') : isUr ? 'AI چلائیں' : 'Run AI Command'}</span>
         </button>
       </div>
 
@@ -185,7 +194,8 @@ export const AiProductEditorPanel: React.FC<{
         <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#6366F1]/30 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-semibold text-[#1E242B] dark:text-white">
-              AI Suggestion: {pendingUpdates.summaryNote || 'Ready to apply'}
+              {isUr ? 'AI تجویز: ' : 'AI Suggestion: '}
+              {pendingUpdates.summaryNote || (isUr ? 'لاگو کرنے کے لیے تیار' : 'Ready to apply')}
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -193,7 +203,7 @@ export const AiProductEditorPanel: React.FC<{
                 onClick={() => setPendingUpdates(null)}
                 className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/10 text-[#64748B]"
               >
-                Discard
+                {isUr ? 'منسوخ کریں' : 'Discard'}
               </button>
               <button
                 type="button"
@@ -202,7 +212,7 @@ export const AiProductEditorPanel: React.FC<{
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{applying ? 'Applying...' : applyButtonLabel}</span>
+                <span>{applying ? (isUr ? 'لاگو ہو رہا ہے...' : 'Applying...') : resolvedApplyLabel}</span>
               </button>
             </div>
           </div>

@@ -146,6 +146,7 @@ export type ProductImageRole =
 
 export interface OrganizedProductImage {
   url: string;
+  thumbUrl?: string;
   role: ProductImageRole;
   caption?: string;
 }
@@ -163,6 +164,8 @@ export interface AiVisualAnalysisResult {
   trouserAppearance?: string;
   presentationStyle?: string;
   unconfirmedQuestions?: string[];
+  conflicts?: string[];
+  missingEssentialInfo?: string[];
 }
 
 export interface AiGeneratedDescriptions {
@@ -174,21 +177,111 @@ export interface AiGeneratedDescriptions {
   marketingUr?: string;
 }
 
+export interface LocalizedTextMap {
+  en?: string;
+  ur?: string;
+}
+
+export interface ProductSeoMeta {
+  titleEn?: string;
+  titleUr?: string;
+  descriptionEn?: string;
+  descriptionUr?: string;
+  keywordsEn?: string[];
+  keywordsUr?: string[];
+}
+
+export interface ProductMediaMetadataItem {
+  id: string;
+  kind: 'image' | 'video';
+  originalUrl: string;
+  thumbUrl?: string;
+  hash?: string;
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
+  thumbSizeBytes?: number;
+  uploadMs?: number;
+  mimeType?: string;
+  role?: ProductImageRole;
+  keyframes?: string[];
+}
+
+export type AiProductJobStatus =
+  | 'Queued'
+  | 'Uploading'
+  | 'Processing'
+  | 'Analyzing'
+  | 'Generating'
+  | 'Completed'
+  | 'Failed'
+  | 'Cancelled';
+
+export interface AiProductJobMediaInput {
+  id: string;
+  kind: 'image' | 'video';
+  originalUrl: string;
+  thumbUrl?: string;
+  hash?: string;
+  role?: ProductImageRole;
+  sizeBytes?: number;
+  keyframes?: string[];
+}
+
+export interface AiProductJobDoc {
+  id: string;
+  jobId: string;
+  inputHash: string;
+  createdBy: string;
+  status: AiProductJobStatus;
+  stageIndex: number;
+  stageLabel: string;
+  supplierDetails?: string;
+  mediaItems?: AiProductJobMediaInput[];
+  visionResult?: Record<string, unknown>;
+  parsedResult?: Record<string, unknown>;
+  generatedCopy?: Record<string, unknown>;
+  errorMessage?: string;
+  cacheHit?: boolean;
+  durationMs?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PerformanceMetricDoc {
+  id: string;
+  metricType: 'image_upload' | 'video_upload' | 'ai_analysis' | 'ai_job' | 'ai_translation';
+  fileType?: string;
+  bytesOriginal?: number;
+  bytesOptimized?: number;
+  durationMs: number;
+  cacheHit?: boolean;
+  success: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  actorUid?: string;
+  createdAt?: unknown;
+}
+
 export interface ProductDoc {
   id: string;
   code: string;
   nameEn: string;
   nameUr?: string;
+  title?: LocalizedTextMap;
   brand?: string;
   collectionName?: string;
   productType?: string;
   tags?: string[];
   shortDescriptionEn?: string;
   shortDescriptionUr?: string;
+  short_description?: LocalizedTextMap;
   descriptionEn?: string;
   descriptionUr?: string;
+  full_description?: LocalizedTextMap;
   marketingDescriptionEn?: string;
   marketingDescriptionUr?: string;
+  marketing_description?: LocalizedTextMap;
   categorySlug: string;
   subcategorySlug?: string;
   collectionSlug?: string;
@@ -242,6 +335,7 @@ export interface ProductDoc {
   expectedAvailability?: string;
   images?: string[];
   organizedImages?: OrganizedProductImage[];
+  mediaMetadata?: ProductMediaMetadataItem[];
   videoUrl?: string;
   productVideos?: string[];
   view360Frames?: string[];
@@ -261,6 +355,7 @@ export interface ProductDoc {
   published: boolean;
   seoTitle?: string;
   seoDescription?: string;
+  seo?: ProductSeoMeta;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -456,3 +551,82 @@ export interface PublicSettingsDoc {
   featuredCollectionsTitleEn?: string;
   featuredCollectionsTitleUr?: string;
 }
+
+export type PolicySlug = 'shipping' | 'terms' | 'return' | 'privacy' | 'cancellation' | 'faq';
+
+export interface PolicyDocumentDoc {
+  id?: string;
+  policyId: PolicySlug;
+  titleEn: string;
+  titleUr: string;
+  bodyEn: string;
+  bodyUr: string;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface PublicationInfoDoc {
+  policyId: 'publication';
+  effectiveDate: string;
+  lastUpdatedDate: string;
+  legalBusinessName: string;
+  registeredBusinessAddress: string;
+  returnAddress: string;
+  applicableLawEn?: string;
+  applicableLawUr?: string;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface ReturnRequestDoc {
+  id: string;
+  referenceNumber: string;
+  orderNumber: string;
+  userId: string;
+  customerName: string;
+  phone: string;
+  email?: string;
+  issueType: 'damaged' | 'defective' | 'wrong_item';
+  complaintDetails: string;
+  unusedConfirmed: boolean;
+  within48HoursConfirmed: boolean;
+  photoUrls?: string[];
+  videoUrls?: string[];
+  status: 'submitted' | 'acknowledged' | 'in_review' | 'approved' | 'rejected' | 'refunded';
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ComplaintDoc {
+  id: string;
+  referenceNumber: string;
+  userId: string;
+  customerName: string;
+  phone: string;
+  email?: string;
+  orderNumber?: string;
+  category: 'delivery' | 'product_quality' | 'wrong_item' | 'refund' | 'privacy' | 'general';
+  subject: string;
+  details: string;
+  status: 'submitted' | 'acknowledged' | 'in_review' | 'resolved';
+  acknowledgementNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CancellationRequestDoc {
+  id: string;
+  referenceNumber: string;
+  orderNumber: string;
+  orderId?: string;
+  userId: string;
+  customerName: string;
+  phone: string;
+  reason: string;
+  status: 'submitted' | 'verified_cancelled' | 'rejected_dispatched' | 'acknowledged';
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
