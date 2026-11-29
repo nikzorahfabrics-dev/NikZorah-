@@ -24,11 +24,41 @@ const ALLOWED_MIME_TYPES = new Set([
   'video/webm',
 ]);
 
-export const UPLOAD_ROOT = path.resolve(__dirname, '..', 'uploads');
+export const IS_VERCEL = Boolean(process.env.VERCEL);
+export const UPLOAD_ROOT = IS_VERCEL
+  ? path.join('/tmp', 'nikzorah-uploads')
+  : path.resolve(__dirname, '..', 'uploads');
 export const ORIGINALS_DIR = path.join(UPLOAD_ROOT, 'originals');
 export const THUMBS_DIR = path.join(UPLOAD_ROOT, 'thumbs');
 export const TMP_DIR = path.join(UPLOAD_ROOT, 'tmp');
 const INDEX_PATH = path.join(UPLOAD_ROOT, '.media-index.json');
+
+export type ActiveStorageProvider = 'vercel_blob' | 'cloudinary' | 'local' | 'unconfigured';
+
+export function resolveActiveStorageProvider(): ActiveStorageProvider {
+  if (process.env.BLOB_READ_WRITE_TOKEN && process.env.BLOB_READ_WRITE_TOKEN.trim()) {
+    return 'vercel_blob';
+  }
+  if (
+    process.env.CLOUDINARY_CLOUD_NAME &&
+    process.env.CLOUDINARY_API_KEY &&
+    process.env.CLOUDINARY_API_SECRET
+  ) {
+    return 'cloudinary';
+  }
+  if (IS_VERCEL || Boolean(process.env.VERCEL)) {
+    return 'unconfigured';
+  }
+  return 'local';
+}
+
+class StorageNotConfiguredError extends Error {
+  readonly code = 'STORAGE_NOT_CONFIGURED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageNotConfiguredError';
+  }
+}
 
 export interface MediaIndexRecord {
   hash: string;
@@ -244,7 +274,16 @@ function runFfmpeg(args: string[]): Promise<void> {
 }
 
 function triggerAsyncThumbnail(record: MediaIndexRecord): void {
+  if (record.originalUrl.startsWith('http://') || record.originalUrl.startsWith('https://')) {
+    return;
+  }
   if (inFlightThumbJobs.has(record.thumbFilename)) return;
+
+  if (!fs.existsSync('/usr/bin/ffmpeg')) {
+    record.thumbnailStatus = 'failed';
+    mediaIndex.set(record.hash, record);
+    return;
+  }
 
   const originalPath = resolveConfinedPath(ORIGINALS_DIR, record.originalFilename);
   const thumbPath = resolveConfinedPath(THUMBS_DIR, record.thumbFilename);
@@ -357,21 +396,23 @@ function sendJsonError(
   httpStatus: number,
   code: string,
   details: string,
-  message = 'Upload failed'
+  message?: string
 ): void {
   // Note: Reverse proxies (e.g. nginx proxy_intercept_errors on) replace 403 bodies with HTML!
   // Keeping client-facing upload API auth/permission errors on HTTP 401 ensures JSON reaches the client intact.
   const safeStatus = httpStatus === 403 ? 401 : httpStatus;
+  const humanMessage = details || message || 'Upload failed';
   logDiag('API response generated', { httpStatus: safeStatus, success: false, code });
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.status(safeStatus).json({
     success: false,
     ok: false,
-    message,
+    message: humanMessage,
+    errorCode: code,
     code,
     error: {
       code,
-      details,
+      details: humanMessage,
     },
   });
 }
@@ -405,13 +446,17 @@ function sendJsonSuccess(
     deduplicated: options.deduplicated,
   });
 
+  const message = options.deduplicated
+    ? 'Duplicate file matched existing media'
+    : record.kind === 'video'
+    ? 'Video uploaded successfully'
+    : 'Image uploaded successfully';
+
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.status(httpStatus).json({
     success: true,
     ok: true,
-    message: options.deduplicated
-      ? 'Duplicate file matched existing media'
-      : 'File uploaded successfully',
+    message,
     status: 'completed',
     deduplicated: options.deduplicated,
     reused: options.deduplicated,
@@ -443,12 +488,23 @@ function isAllowedOrigin(req: Request): string | null {
       .split(':')[0]
       .toLowerCase();
     const reqHost = (req.get('host') || '').split(':')[0].toLowerCase();
+    let configuredAppHost = '';
+    if (process.env.APP_URL) {
+      try {
+        configuredAppHost = new URL(process.env.APP_URL).hostname.toLowerCase();
+      } catch {
+        configuredAppHost = '';
+      }
+    }
 
     if (
       (rawForwarded && originHost === rawForwarded) ||
       (reqHost && originHost === reqHost) ||
+      (configuredAppHost && originHost === configuredAppHost) ||
       originHost === 'localhost' ||
       originHost === '127.0.0.1' ||
+      originHost.endsWith('.vercel.app') ||
+      originHost.endsWith('.vercel.sh') ||
       originHost.endsWith('.run.app') ||
       originHost.endsWith('.usercontent.goog') ||
       originHost.endsWith('.googleusercontent.com') ||
@@ -489,6 +545,76 @@ export function mediaCorsMiddleware(req: Request, res: Response, next: NextFunct
   next();
 }
 
+async function uploadBufferToVercelBlob(params: {
+  storageKey: string;
+  mimeType: string;
+  buffer: Buffer;
+}): Promise<{ url: string }> {
+  const token = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+  const pathname = `nikzorah/products/${params.storageKey}`;
+  const resp = await fetch(`https://blob.vercel-storage.com/${pathname}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-api-version': '7',
+      'x-content-type': params.mimeType,
+      'x-add-random-suffix': '0',
+      'content-type': params.mimeType,
+    },
+    body: new Uint8Array(params.buffer),
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Vercel Blob upload failed (HTTP ${resp.status}): ${text.slice(0, 200)}`);
+  }
+  const parsed = JSON.parse(text) as { url?: string; downloadUrl?: string };
+  if (!parsed.url) {
+    throw new Error('Vercel Blob response did not return a public URL.');
+  }
+  return { url: parsed.url };
+}
+
+async function uploadBufferToCloudinary(params: {
+  storageKey: string;
+  kind: 'image' | 'video';
+  mimeType: string;
+  buffer: Buffer;
+}): Promise<{ url: string; thumbUrl: string }> {
+  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+  const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
+  const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+  const timestamp = Math.floor(Date.now() / 1000);
+  const publicId = params.storageKey.replace(/\.[^.]+$/, '');
+  const folder = 'nikzorah/products';
+
+  const signPayload = `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+  const signature = crypto.createHash('sha1').update(signPayload).digest('hex');
+
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(params.buffer)], { type: params.mimeType }), params.storageKey);
+  form.append('api_key', apiKey);
+  form.append('timestamp', String(timestamp));
+  form.append('folder', folder);
+  form.append('public_id', publicId);
+  form.append('signature', signature);
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${params.kind}/upload`;
+  const resp = await fetch(endpoint, { method: 'POST', body: form });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Cloudinary upload failed (HTTP ${resp.status}): ${text.slice(0, 200)}`);
+  }
+  const parsed = JSON.parse(text) as { secure_url?: string };
+  if (!parsed.secure_url) {
+    throw new Error('Cloudinary response missing secure_url.');
+  }
+  const thumbUrl =
+    params.kind === 'image'
+      ? parsed.secure_url.replace('/upload/', '/upload/w_480,c_limit,f_webp,q_auto/')
+      : parsed.secure_url.replace('/upload/', '/upload/w_640,c_limit,f_webp,so_0.5/').replace(/\.[^.]+$/, '.webp');
+  return { url: parsed.secure_url, thumbUrl };
+}
+
 async function finalizeTempUploadToStorage(params: {
   tempPath: string;
   sha256: string;
@@ -498,20 +624,34 @@ async function finalizeTempUploadToStorage(params: {
   sizeBytes: number;
   uid: string;
 }): Promise<{ record: MediaIndexRecord; deduplicated: boolean }> {
+  const provider = resolveActiveStorageProvider();
+
+  if (provider === 'unconfigured') {
+    await fs.promises.unlink(params.tempPath).catch(() => {});
+    throw new StorageNotConfiguredError(
+      'Persistent cloud storage is not configured on Vercel. Add BLOB_READ_WRITE_TOKEN (Vercel Blob) or CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Vercel Environment Variables.'
+    );
+  }
+
   const existing = mediaIndex.get(params.sha256);
   if (existing) {
-    const existingOrigPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
-    if (fs.existsSync(existingOrigPath)) {
-      await fs.promises.unlink(params.tempPath).catch(() => {});
-      if (existing.thumbnailStatus !== 'ready') {
-        triggerAsyncThumbnail(existing);
+    if (provider === 'local') {
+      const existingOrigPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
+      if (fs.existsSync(existingOrigPath)) {
+        await fs.promises.unlink(params.tempPath).catch(() => {});
+        if (existing.thumbnailStatus !== 'ready') {
+          triggerAsyncThumbnail(existing);
+        }
+        logDiag('Storage upload completed', {
+          storageKey: existing.originalFilename,
+          hashPrefix: existing.hash.slice(0, 12),
+          sizeBytes: existing.sizeBytes,
+          deduplicated: true,
+        });
+        return { record: existing, deduplicated: true };
       }
-      logDiag('Storage upload completed', {
-        storageKey: existing.originalFilename,
-        hashPrefix: existing.hash.slice(0, 12),
-        sizeBytes: existing.sizeBytes,
-        deduplicated: true,
-      });
+    } else if (existing.originalUrl.startsWith('https://')) {
+      await fs.promises.unlink(params.tempPath).catch(() => {});
       return { record: existing, deduplicated: true };
     }
   }
@@ -519,10 +659,66 @@ async function finalizeTempUploadToStorage(params: {
   const shortHash = params.sha256.slice(0, 16);
   const originalFilename = `${shortHash}_${params.safeStem}${params.magic.canonicalExt}`;
   const thumbFilename = `${shortHash}.webp`;
+
+  logDiag('Storage upload started', {
+    provider,
+    storageKey: originalFilename,
+    sizeBytes: params.sizeBytes,
+  });
+
+  if (provider === 'vercel_blob' || provider === 'cloudinary') {
+    const buffer = await fs.promises.readFile(params.tempPath);
+    await fs.promises.unlink(params.tempPath).catch(() => {});
+
+    let originalUrl = '';
+    let thumbUrl = '';
+    if (provider === 'vercel_blob') {
+      const blobRes = await uploadBufferToVercelBlob({
+        storageKey: originalFilename,
+        mimeType: params.magic.mimeType,
+        buffer,
+      });
+      originalUrl = blobRes.url;
+      thumbUrl = blobRes.url;
+    } else {
+      const cldRes = await uploadBufferToCloudinary({
+        storageKey: originalFilename,
+        kind: params.magic.kind,
+        mimeType: params.magic.mimeType,
+        buffer,
+      });
+      originalUrl = cldRes.url;
+      thumbUrl = cldRes.thumbUrl;
+    }
+
+    const record: MediaIndexRecord = {
+      hash: params.sha256,
+      kind: params.magic.kind,
+      mimeType: params.magic.mimeType,
+      originalFilename,
+      thumbFilename,
+      displayName: params.displayName,
+      originalUrl,
+      thumbUrl,
+      sizeBytes: buffer.length,
+      thumbnailStatus: 'ready',
+      uploadedByUid: params.uid,
+      createdAt: new Date().toISOString(),
+    };
+
+    mediaIndex.set(params.sha256, record);
+    void persistIndexStrict().catch(() => {});
+    logDiag('Storage upload completed', {
+      provider,
+      storageKey: originalFilename,
+      hashPrefix: shortHash,
+      sizeBytes: buffer.length,
+      deduplicated: false,
+    });
+    return { record, deduplicated: false };
+  }
+
   const destOriginalPath = resolveConfinedPath(ORIGINALS_DIR, originalFilename);
-
-  logDiag('Storage upload started', { storageKey: originalFilename, sizeBytes: params.sizeBytes });
-
   await moveFileSafe(params.tempPath, destOriginalPath);
 
   // Confirm stored file exists and has non-zero size before persisting index record
@@ -533,6 +729,7 @@ async function finalizeTempUploadToStorage(params: {
   }
 
   logDiag('Storage upload completed', {
+    provider: 'local',
     storageKey: originalFilename,
     hashPrefix: shortHash,
     sizeBytes: storedStat.size,
@@ -908,13 +1105,22 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       } catch (err) {
         if (!responded && !aborted) {
           const msg = err instanceof Error ? err.message : 'Server storage failed while saving upload.';
-          abortWithError(500, 'STORAGE_WRITE_FAILED', msg);
+          if (err instanceof StorageNotConfiguredError) {
+            abortWithError(503, err.code, msg);
+          } else {
+            abortWithError(500, 'STORAGE_WRITE_FAILED', msg);
+          }
         }
       }
     }
   });
 
-  req.pipe(bb);
+  const preBuffered = (req as Request & { rawBody?: Buffer }).rawBody;
+  if (req.readableEnded && Buffer.isBuffer(preBuffered)) {
+    bb.end(preBuffered);
+  } else {
+    req.pipe(bb);
+  }
 }
 
 // Chunked multipart upload endpoint for large files (> 16MB, up to 80MB) so proxy body limits never trigger 413 HTML
@@ -1118,16 +1324,25 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
         displayName: session.displayName,
       });
     } catch (err) {
-      sendJsonError(
-        res,
-        500,
-        'CHUNK_FINALIZE_FAILED',
-        err instanceof Error ? err.message : 'Failed to finalize chunked upload.'
-      );
+      if (err instanceof StorageNotConfiguredError) {
+        sendJsonError(res, 503, err.code, err.message);
+      } else {
+        sendJsonError(
+          res,
+          500,
+          'CHUNK_FINALIZE_FAILED',
+          err instanceof Error ? err.message : 'Failed to finalize chunked upload.'
+        );
+      }
     }
   });
 
-  req.pipe(bb);
+  const preBuffered = (req as Request & { rawBody?: Buffer }).rawBody;
+  if (req.readableEnded && Buffer.isBuffer(preBuffered)) {
+    bb.end(preBuffered);
+  } else {
+    req.pipe(bb);
+  }
 }
 
 export async function handleCancelChunkUpload(req: Request, res: Response): Promise<void> {
@@ -1321,4 +1536,70 @@ export function createMediaServingRouter(): Router {
   });
 
   return router;
+}
+
+export async function handleMediaCleanup(req: Request, res: Response): Promise<void> {
+  const caller = await verifyUploadAdmin(req, res);
+  if (!caller) return;
+
+  const urls = Array.isArray((req.body as { urls?: unknown })?.urls)
+    ? ((req.body as { urls: unknown[] }).urls.filter((u): u is string => typeof u === 'string').slice(0, 20))
+    : [];
+
+  let cleanedCount = 0;
+  const provider = resolveActiveStorageProvider();
+
+  if (provider === 'vercel_blob') {
+    const token = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+    const blobUrls = urls.filter((u) => u.includes('.blob.vercel-storage.com/'));
+    if (blobUrls.length > 0 && token) {
+      try {
+        const resp = await fetch('https://blob.vercel-storage.com/delete', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-api-version': '7',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ urls: blobUrls }),
+        });
+        if (resp.ok) cleanedCount += blobUrls.length;
+      } catch {
+        // Non-fatal cleanup
+      }
+    }
+  } else if (provider === 'local') {
+    syncIndexFromDisk();
+    for (const rawUrl of urls) {
+      if (!rawUrl.startsWith('/media/originals/')) continue;
+      const filename = decodeURIComponent(path.basename(rawUrl));
+      try {
+        const confinedOrig = resolveConfinedPath(ORIGINALS_DIR, filename);
+        if (fs.existsSync(confinedOrig)) {
+          await fs.promises.unlink(confinedOrig).catch(() => {});
+          cleanedCount += 1;
+        }
+        for (const [hash, rec] of mediaIndex.entries()) {
+          if (rec.originalFilename === filename) {
+            const confinedThumb = resolveConfinedPath(THUMBS_DIR, rec.thumbFilename);
+            await fs.promises.unlink(confinedThumb).catch(() => {});
+            mediaIndex.delete(hash);
+          }
+        }
+      } catch {
+        // Skip invalid paths cleanly
+      }
+    }
+    if (cleanedCount > 0) {
+      await persistIndexStrict().catch(() => {});
+    }
+  }
+
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(200).json({
+    success: true,
+    ok: true,
+    cleanedCount,
+    message: `Safely processed cleanup for ${cleanedCount} unreferenced media file(s).`,
+  });
 }

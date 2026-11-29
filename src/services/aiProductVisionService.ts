@@ -9,6 +9,7 @@ import type {
   ProductSeoMeta,
 } from '../types/nikzorah';
 import type { AiProductEditUpdates } from '../components/admin/AiProductEditorPanel';
+import { logUploadDiagnostic, parseFetchResponseHeaders } from './uploadDiagnostics';
 
 export interface VisionImageAssignment {
   index: number;
@@ -132,20 +133,58 @@ async function fetchAuthenticatedAi<T>(
   payload?: Record<string, unknown>
 ): Promise<T> {
   const token = await user.getIdToken();
+  const startedAt = performance.now();
+  const requestHeaders: Record<string, string> = {
+    ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+
   const resp = await fetch(endpoint, {
     method,
-    headers: {
-      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-      Authorization: `Bearer ${token}`,
-    },
+    headers: requestHeaders,
     ...(method === 'POST' && payload ? { body: JSON.stringify(payload) } : {}),
   });
 
-  const data = (await resp.json().catch(() => ({}))) as { error?: string };
-  if (!resp.ok) {
-    throw new Error(data.error || `AI request failed (${resp.status}).`);
+  const rawText = await resp.text();
+  const { map, raw } = parseFetchResponseHeaders(resp.headers);
+  const contentType = resp.headers.get('content-type') || '';
+
+  const entry = logUploadDiagnostic({
+    transport: 'fetch',
+    method,
+    url: endpoint,
+    attempt: 1,
+    requestHeaders,
+    payloadSummary: { kind: 'ai-json' },
+    durationMs: performance.now() - startedAt,
+    httpStatus: resp.status,
+    statusText: resp.statusText,
+    responseHeaders: map,
+    rawResponseHeaders: raw,
+    contentType,
+    rawResponseSnippet: rawText,
+  });
+
+  let parsed: { error?: string | { details?: string }; message?: string } = {};
+  try {
+    parsed = rawText ? (JSON.parse(rawText) as typeof parsed) : {};
+  } catch {
+    if (!resp.ok) {
+      throw new Error(entry.diagnosis || `AI endpoint returned invalid JSON (HTTP ${resp.status}).`);
+    }
+    throw new Error('AI server returned an invalid JSON response.');
   }
-  return data as T;
+
+  if (!resp.ok) {
+    const errMsg =
+      (typeof parsed.error === 'string' && parsed.error) ||
+      (typeof parsed.error === 'object' && parsed.error?.details) ||
+      parsed.message ||
+      `AI request failed (${resp.status}).`;
+    throw new Error(errMsg);
+  }
+  return parsed as T;
 }
 
 export async function analyzeUploadedProductImages(params: {

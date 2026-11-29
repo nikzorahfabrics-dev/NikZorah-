@@ -42,6 +42,7 @@ import {
   FUTURE_CATEGORY_TEMPLATES,
 } from '../../i18n/translations';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../../lib/i18nHelpers';
+import { cleanupOrphanedProductMedia } from '../../services/mediaUploadOptimizer';
 import type {
   CategoryDoc,
   CategoryFilterProfile,
@@ -946,7 +947,7 @@ export const AdminProductsTab: React.FC<{
   onEditProduct,
   onAudit,
 }) => {
-  const { categories, showToast, language } = useApp();
+  const { categories, user, showToast, language } = useApp();
   const isUr = language === 'ur';
   const [aiEditingProduct, setAiEditingProduct] = useState<ProductDoc | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -1038,10 +1039,33 @@ export const AdminProductsTab: React.FC<{
 
   const handleDelete = async (id: string, code: string) => {
     try {
+      const target = allProducts.find((p) => p.id === id);
+      const otherUrls = new Set<string>();
+      for (const p of allProducts) {
+        if (p.id === id) continue;
+        (p.images || []).forEach((u) => u && otherUrls.add(u));
+        if (p.videoUrl) otherUrls.add(p.videoUrl);
+        (p.productVideos || []).forEach((u) => u && otherUrls.add(u));
+      }
+      const orphanUrls: string[] = [];
+      if (target) {
+        const candidateUrls = [
+          ...(target.images || []),
+          ...(target.videoUrl ? [target.videoUrl] : []),
+          ...(target.productVideos || []),
+        ];
+        for (const u of candidateUrls) {
+          if (u && !otherUrls.has(u)) orphanUrls.push(u);
+        }
+      }
+
       await removeInventoryProduct(id);
       setConfirmDeleteId(null);
       onAudit('DELETE_PRODUCT', `products/${id}`, `Deleted ${code}`);
       showToast('Product deleted from catalog.', 'info');
+      if (orphanUrls.length > 0 && user) {
+        void cleanupOrphanedProductMedia(user, orphanUrls);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
     }

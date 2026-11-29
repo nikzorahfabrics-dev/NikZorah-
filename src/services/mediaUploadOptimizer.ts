@@ -1,10 +1,17 @@
+import type { User } from 'firebase/auth';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import {
+  logUploadDiagnostic,
+  parseFetchResponseHeaders,
+  parseRawXhrResponseHeaders,
+} from './uploadDiagnostics';
 import type { PerformanceMetricDoc, ProductImageRole, ProductMediaMetadataItem } from '../types/nikzorah';
 
 export const MAX_IMAGE_BYTES = 18 * 1024 * 1024; // 18 MB untouched original limit
 export const MAX_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB original video limit
 export const MAX_VISION_VIDEO_INLINE_BYTES = 5 * 1024 * 1024; // Send keyframes instead of large videos
+export const SERVERLESS_SAFE_IMAGE_BYTES = 3.6 * 1024 * 1024; // Safe margin under Vercel 4.5 MB gateway cap
 export const CHUNK_THRESHOLD_BYTES = 16 * 1024 * 1024; // Use chunked transfer above 16 MB
 export const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB chunks (well below 32 MB proxy limit)
 export const UPLOAD_CONCURRENCY_IMAGES = 3;
@@ -225,6 +232,7 @@ export interface ParsedBackendUploadPayload {
   status?: string;
   deduplicated?: boolean;
   reused?: boolean;
+  errorCode?: string;
   code?: string;
   data?: Partial<NormalizedBackendMediaData>;
   error?: { code?: string; details?: string } | string;
@@ -331,14 +339,23 @@ export function parseUploadHttpResponse(
 }
 
 function extractBackendErrorMessage(parsed: ParsedBackendUploadPayload, status: number): string {
+  const errCode =
+    parsed.errorCode ||
+    parsed.code ||
+    (parsed.error && typeof parsed.error === 'object' ? parsed.error.code : '') ||
+    '';
+
+  if (parsed.message && parsed.message !== 'Upload failed' && parsed.message !== 'Request failed') {
+    return parsed.message;
+  }
   if (parsed.error && typeof parsed.error === 'object' && parsed.error.details) {
     return parsed.error.details;
   }
   if (typeof parsed.error === 'string' && parsed.error.trim()) {
     return parsed.error;
   }
-  if (parsed.message && parsed.message !== 'Upload failed') {
-    return parsed.message;
+  if (errCode === 'STORAGE_NOT_CONFIGURED' || status === 503) {
+    return 'Cloud image storage is not configured on this server deployment.';
   }
   if (status === 401) return 'Session expired or unauthorized. Please sign in as NikZorah Admin.';
   if (status === 403) return 'Admin permission required to upload product media.';
@@ -398,6 +415,13 @@ function sendXhrFormData(
   options: {
     timeoutMs: number;
     signal?: AbortSignal;
+    attempt?: number;
+    payloadSummary?: {
+      fileName?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      kind?: string;
+    };
     onXhrProgress?: (loaded: number, total: number) => void;
     onXhrBytesSent?: () => void;
   }
@@ -413,6 +437,13 @@ function sendXhrFormData(
       return;
     }
 
+    const startedAt = performance.now();
+    const requestHeaders: Record<string, string> = {
+      Authorization: `Bearer ${idToken}`,
+      Accept: 'application/json',
+      'X-Upload-Diag': 'nikzorah-xhr-v1',
+    };
+
     const xhr = new XMLHttpRequest();
     let stallTimer: number | null = null;
     let finished = false;
@@ -424,11 +455,32 @@ function sendXhrFormData(
       }
     };
 
+    const recordDiagnostic = (status: number, statusText: string, contentType: string, rawText: string) => {
+      const rawResponseHeaders =
+        typeof xhr.getAllResponseHeaders === 'function' ? xhr.getAllResponseHeaders() : '';
+      logUploadDiagnostic({
+        transport: 'xhr',
+        method: 'POST',
+        url: endpoint,
+        attempt: options.attempt || 1,
+        requestHeaders,
+        payloadSummary: options.payloadSummary,
+        durationMs: performance.now() - startedAt,
+        httpStatus: status,
+        statusText,
+        responseHeaders: parseRawXhrResponseHeaders(rawResponseHeaders),
+        rawResponseHeaders,
+        contentType,
+        rawResponseSnippet: rawText,
+      });
+    };
+
     const bumpStallWatchdog = () => {
       clearStallTimer();
       stallTimer = window.setTimeout(() => {
         if (!finished) {
           xhr.abort();
+          recordDiagnostic(0, 'StallTimeout', '', 'XHR stalled with no upload progress.');
           reject(new Error('Upload stalled with no data progress. Please check your connection and retry.'));
         }
       }, 60_000);
@@ -446,8 +498,9 @@ function sendXhrFormData(
     options.signal?.addEventListener('abort', onAbortSignal, { once: true });
 
     xhr.open('POST', endpoint, true);
-    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
-    xhr.setRequestHeader('Accept', 'application/json');
+    for (const [k, v] of Object.entries(requestHeaders)) {
+      xhr.setRequestHeader(k, v);
+    }
     xhr.timeout = options.timeoutMs;
 
     bumpStallWatchdog();
@@ -471,6 +524,7 @@ function sendXhrFormData(
       finished = true;
       clearStallTimer();
       options.signal?.removeEventListener('abort', onAbortSignal);
+      recordDiagnostic(xhr.status || 0, xhr.statusText || 'NetworkError', '', xhr.responseText || '');
       const offlineMsg =
         typeof navigator !== 'undefined' && navigator.onLine === false
           ? 'Network disconnected during upload.'
@@ -483,6 +537,7 @@ function sendXhrFormData(
       finished = true;
       clearStallTimer();
       options.signal?.removeEventListener('abort', onAbortSignal);
+      recordDiagnostic(0, 'Timeout', '', xhr.responseText || 'XHR timeout reached.');
       reject(new Error('Upload timed out before completion. Please try again.'));
     };
 
@@ -499,14 +554,71 @@ function sendXhrFormData(
       finished = true;
       clearStallTimer();
       options.signal?.removeEventListener('abort', onAbortSignal);
+      const contentType = xhr.getResponseHeader('content-type') || '';
+      const rawText = xhr.responseText || '';
+      recordDiagnostic(xhr.status, xhr.statusText || '', contentType, rawText);
       resolve({
         status: xhr.status,
-        contentType: xhr.getResponseHeader('content-type'),
-        rawText: xhr.responseText || '',
+        contentType: contentType || null,
+        rawText,
       });
     };
 
     xhr.send(formData);
+  });
+}
+
+function isVercelHostedOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host.endsWith('.vercel.app') || host.endsWith('.vercel.sh');
+}
+
+async function optimizeImageUnderBytes(file: File, targetBytes = SERVERLESS_SAFE_IMAGE_BYTES): Promise<File> {
+  if (file.size <= targetBytes) return file;
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+    img.onload = async () => {
+      try {
+        const w0 = img.naturalWidth || img.width || 1200;
+        const h0 = img.naturalHeight || img.height || 1200;
+        const maxSide = 2200;
+        const baseScale = Math.min(1, maxSide / Math.max(w0, h0));
+        const qualities = [0.92, 0.85, 0.78, 0.7];
+
+        for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
+          const dimFactor = qIdx === 3 ? 0.82 : 1;
+          const w = Math.max(1, Math.round(w0 * baseScale * dimFactor));
+          const h = Math.max(1, Math.round(h0 * baseScale * dimFactor));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) break;
+          ctx.drawImage(img, 0, 0, w, h);
+
+          const blob = await new Promise<Blob | null>((res) =>
+            canvas.toBlob((b) => res(b), 'image/webp', qualities[qIdx])
+          );
+          if (blob && (blob.size <= targetBytes || qIdx === qualities.length - 1)) {
+            const cleanBase = file.name.replace(/\.[^.]+$/, '') || 'image';
+            resolve(new File([blob], `${cleanBase}.webp`, { type: 'image/webp' }));
+            return;
+          }
+        }
+        resolve(file);
+      } catch {
+        resolve(file);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.src = objectUrl;
   });
 }
 
@@ -520,11 +632,16 @@ async function uploadSingleRequestWithAuthRetry(
     onStageChange?: (stage: 'uploading' | 'processing') => void;
   }
 ): Promise<NormalizedBackendMediaData & { deduplicated: boolean }> {
-  const buildForm = () => {
+  let uploadCandidate = file;
+  if (kind === 'image' && isVercelHostedOrigin() && file.size > SERVERLESS_SAFE_IMAGE_BYTES) {
+    uploadCandidate = await optimizeImageUnderBytes(file, SERVERLESS_SAFE_IMAGE_BYTES);
+  }
+
+  const buildForm = (targetFile: File) => {
     const fd = new FormData();
     fd.append('kind', kind);
     if (options.role) fd.append('role', options.role);
-    fd.append('file', file, file.name);
+    fd.append('file', targetFile, targetFile.name);
     return fd;
   };
 
@@ -532,42 +649,64 @@ async function uploadSingleRequestWithAuthRetry(
   let lastTick = performance.now();
   let smoothedSpeed = 0;
 
-  const attemptUpload = async (token: string) => {
+  const attemptUpload = async (token: string, attempt: number, targetFile: File) => {
     lastLoaded = 0;
     lastTick = performance.now();
     options.onStageChange?.('uploading');
 
-    return sendXhrFormData('/api/media/upload', buildForm(), token, {
+    return sendXhrFormData('/api/media/upload', buildForm(targetFile), token, {
       timeoutMs: kind === 'video' ? 10 * 60 * 1000 : 120 * 1000,
       signal: options.signal,
+      attempt,
+      payloadSummary: {
+        fileName: targetFile.name,
+        mimeType: targetFile.type || 'application/octet-stream',
+        sizeBytes: targetFile.size,
+        kind,
+      },
       onXhrProgress: (loaded, total) => {
-        const clampedTotal = total > 0 ? total : file.size;
-        const clampedLoaded = Math.min(file.size, Math.round((loaded / clampedTotal) * file.size));
+        const clampedTotal = total > 0 ? total : targetFile.size;
+        const clampedLoaded = Math.min(targetFile.size, Math.round((loaded / clampedTotal) * targetFile.size));
         const now = performance.now();
         const dtSec = Math.max(0.05, (now - lastTick) / 1000);
         const instantSpeed = Math.max(0, (clampedLoaded - lastLoaded) / dtSec);
         smoothedSpeed = smoothedSpeed > 0 ? smoothedSpeed * 0.6 + instantSpeed * 0.4 : instantSpeed;
         lastLoaded = clampedLoaded;
         lastTick = now;
-        const pct = file.size > 0 ? Math.min(100, Math.round((clampedLoaded / file.size) * 100)) : 0;
-        options.onProgress?.(clampedLoaded, file.size, pct, smoothedSpeed);
+        const pct = targetFile.size > 0 ? Math.min(100, Math.round((clampedLoaded / targetFile.size) * 100)) : 0;
+        options.onProgress?.(clampedLoaded, targetFile.size, pct, smoothedSpeed);
       },
       onXhrBytesSent: () => {
-        options.onProgress?.(file.size, file.size, 100, smoothedSpeed);
+        options.onProgress?.(targetFile.size, targetFile.size, 100, smoothedSpeed);
         options.onStageChange?.('processing');
       },
     });
   };
 
+  let attempt = 1;
   let token = await getFreshAuthToken(false);
-  let res = await attemptUpload(token);
+  let res = await attemptUpload(token, attempt, uploadCandidate);
 
   if (res.status === 401) {
     const firstCheck = parseUploadHttpResponse(res.status, res.contentType, res.rawText);
-    const code = firstCheck.parsed.code || (typeof firstCheck.parsed.error === 'object' ? firstCheck.parsed.error.code : '');
+    const code =
+      firstCheck.parsed.errorCode ||
+      firstCheck.parsed.code ||
+      (typeof firstCheck.parsed.error === 'object' ? firstCheck.parsed.error.code : '');
     if (!code || code === 'AUTH_INVALID_OR_EXPIRED' || code === 'AUTH_REQUIRED') {
+      attempt += 1;
       token = await getFreshAuthToken(true);
-      res = await attemptUpload(token);
+      res = await attemptUpload(token, attempt, uploadCandidate);
+    }
+  }
+
+  // Automatic fallback if a reverse proxy / serverless gateway rejects an oversized image with HTTP 413
+  if (res.status === 413 && kind === 'image' && uploadCandidate.size > SERVERLESS_SAFE_IMAGE_BYTES) {
+    const compressed = await optimizeImageUnderBytes(uploadCandidate, SERVERLESS_SAFE_IMAGE_BYTES);
+    if (compressed.size < uploadCandidate.size) {
+      attempt += 1;
+      uploadCandidate = compressed;
+      res = await attemptUpload(token, attempt, uploadCandidate);
     }
   }
 
@@ -587,7 +726,8 @@ async function uploadChunkedWithAuthRetry(
     onStageChange?: (stage: 'uploading' | 'processing') => void;
   }
 ): Promise<NormalizedBackendMediaData & { deduplicated: boolean }> {
-  const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+  const effectiveChunkSize = isVercelHostedOrigin() ? 3 * 1024 * 1024 : CHUNK_SIZE_BYTES;
+  const totalChunks = Math.max(1, Math.ceil(file.size / effectiveChunkSize));
   const uploadId = `chk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
   let token = await getFreshAuthToken(false);
@@ -609,8 +749,8 @@ async function uploadChunkedWithAuthRetry(
         throw new UploadCancelledError('Upload cancelled by user.');
       }
 
-      const start = idx * CHUNK_SIZE_BYTES;
-      const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+      const start = idx * effectiveChunkSize;
+      const end = Math.min(file.size, start + effectiveChunkSize);
       const blob = file.slice(start, end);
 
       const makeChunkForm = () => {
@@ -624,10 +764,17 @@ async function uploadChunkedWithAuthRetry(
         return fd;
       };
 
-      const sendOneChunk = (authTok: string) =>
+      const sendOneChunk = (authTok: string, attempt = 1) =>
         sendXhrFormData('/api/media/upload-chunk', makeChunkForm(), authTok, {
           timeoutMs: 120 * 1000,
           signal: options.signal,
+          attempt,
+          payloadSummary: {
+            fileName: `${file.name} (chunk ${idx + 1}/${totalChunks})`,
+            mimeType: file.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+            sizeBytes: blob.size,
+            kind,
+          },
           onXhrProgress: (chunkLoaded, chunkTotal) => {
             const fraction = chunkTotal > 0 ? chunkLoaded / chunkTotal : 0;
             const globalLoaded = Math.min(file.size, Math.round(start + blob.size * fraction));
@@ -644,10 +791,10 @@ async function uploadChunkedWithAuthRetry(
           },
         });
 
-      let res = await sendOneChunk(token);
+      let res = await sendOneChunk(token, 1);
       if (res.status === 401) {
         token = await getFreshAuthToken(true);
-        res = await sendOneChunk(token);
+        res = await sendOneChunk(token, 2);
       }
 
       const { parsed, parseError } = parseUploadHttpResponse(res.status, res.contentType, res.rawText);
@@ -682,7 +829,10 @@ async function uploadMediaAdaptive(
     onStageChange?: (stage: 'uploading' | 'processing') => void;
   }
 ): Promise<NormalizedBackendMediaData & { deduplicated: boolean }> {
-  if (file.size > CHUNK_THRESHOLD_BYTES) {
+  const effectiveThreshold = isVercelHostedOrigin()
+    ? SERVERLESS_SAFE_IMAGE_BYTES
+    : CHUNK_THRESHOLD_BYTES;
+  if (file.size > effectiveThreshold && !(kind === 'image' && isVercelHostedOrigin())) {
     return uploadChunkedWithAuthRetry(file, kind, options);
   }
   return uploadSingleRequestWithAuthRetry(file, kind, options);
@@ -978,6 +1128,51 @@ export async function processAndUploadProductVideo(
       });
     }
     throw err;
+  }
+}
+
+export async function cleanupOrphanedProductMedia(
+  user: User | null | undefined,
+  urls: string[]
+): Promise<number> {
+  const uniqueUrls = Array.from(new Set((urls || []).filter((u) => typeof u === 'string' && u.trim())));
+  if (!user || uniqueUrls.length === 0) return 0;
+
+  const startedAt = performance.now();
+  try {
+    const token = await user.getIdToken();
+    const requestHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+    const resp = await fetch('/api/media/cleanup', {
+      method: 'POST',
+      headers: requestHeaders,
+      body: JSON.stringify({ urls: uniqueUrls }),
+    });
+    const rawText = await resp.text();
+    const { map, raw } = parseFetchResponseHeaders(resp.headers);
+    logUploadDiagnostic({
+      transport: 'fetch',
+      method: 'POST',
+      url: '/api/media/cleanup',
+      attempt: 1,
+      requestHeaders,
+      payloadSummary: { kind: 'cleanup', sizeBytes: uniqueUrls.length },
+      durationMs: performance.now() - startedAt,
+      httpStatus: resp.status,
+      statusText: resp.statusText,
+      responseHeaders: map,
+      rawResponseHeaders: raw,
+      contentType: resp.headers.get('content-type') || '',
+      rawResponseSnippet: rawText,
+    });
+    if (!resp.ok) return 0;
+    const parsed = JSON.parse(rawText) as { cleanedCount?: number };
+    return Number(parsed.cleanedCount || 0);
+  } catch {
+    return 0;
   }
 }
 

@@ -276,6 +276,28 @@ export const AiProductAssistantTab: React.FC<{
   const replaceVideoInputRef = useRef<HTMLInputElement | null>(null);
   const [replacingPhotoId, setReplacingPhotoId] = useState<string | null>(null);
   const [replacingVideoId, setReplacingVideoId] = useState<string | null>(null);
+  const blobUrlsRef = useRef<Set<string>>(new Set());
+
+  const registerBlobUrl = (file: File): string => {
+    const url = URL.createObjectURL(file);
+    blobUrlsRef.current.add(url);
+    return url;
+  };
+
+  const revokeBlobUrl = (url?: string) => {
+    if (!url || !url.startsWith('blob:')) return;
+    if (blobUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url);
+      blobUrlsRef.current.delete(url);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      blobUrlsRef.current.clear();
+    };
+  }, []);
 
   const [form, setForm] = useState(() =>
     emptyForm(catOptions[0]?.slug || 'fabrics', colOptions[0]?.slug || '')
@@ -797,7 +819,11 @@ export const AiProductAssistantTab: React.FC<{
         signal: controller.signal,
         onThumbReady: (localThumbUrl) => {
           setUploadQueue((prev) =>
-            prev.map((q) => (q.id === qItem.id ? { ...q, localPreviewUrl: localThumbUrl } : q))
+            prev.map((q) => {
+              if (q.id !== qItem.id) return q;
+              revokeBlobUrl(q.localPreviewUrl);
+              return { ...q, localPreviewUrl: localThumbUrl };
+            })
           );
         },
         onStageChange: (nextStage) => {
@@ -827,20 +853,22 @@ export const AiProductAssistantTab: React.FC<{
       });
 
       setUploadQueue((prev) =>
-        prev.map((q) =>
-          q.id === qItem.id
-            ? {
-                ...q,
-                status: 'completed',
-                progress: 100,
-                bytesTransferred: uploaded.sizeBytes,
-                totalBytes: uploaded.sizeBytes,
-                deduplicated: uploaded.deduplicated,
-                localPreviewUrl: uploaded.thumbUrl || q.localPreviewUrl,
-                abortController: undefined,
-              }
-            : q
-        )
+        prev.map((q) => {
+          if (q.id !== qItem.id) return q;
+          if (uploaded.thumbUrl) {
+            revokeBlobUrl(q.localPreviewUrl);
+          }
+          return {
+            ...q,
+            status: 'completed',
+            progress: 100,
+            bytesTransferred: uploaded.sizeBytes,
+            totalBytes: uploaded.sizeBytes,
+            deduplicated: uploaded.deduplicated,
+            localPreviewUrl: uploaded.thumbUrl || q.localPreviewUrl,
+            abortController: undefined,
+          };
+        })
       );
 
       setMediaItems((prev) => {
@@ -989,8 +1017,24 @@ export const AiProductAssistantTab: React.FC<{
     if (target.abortController) {
       target.abortController.abort();
     } else {
+      revokeBlobUrl(target.localPreviewUrl);
       setUploadQueue((prev) => prev.filter((q) => q.id !== id));
     }
+  };
+
+  const handleSetMainImage = (targetId: string) => {
+    setMediaItems((prev) => {
+      const chosen = prev.find((item) => item.id === targetId);
+      if (!chosen) return prev;
+      const others = prev
+        .filter((item) => item.id !== targetId)
+        .map((item) =>
+          item.role === 'Main Product Image'
+            ? { ...item, role: 'Other Images' as ProductImageRole }
+            : item
+        );
+      return [{ ...chosen, role: 'Main Product Image' as ProductImageRole }, ...others];
+    });
   };
 
   const handleRetryQueueItem = async (id: string) => {
@@ -1046,6 +1090,7 @@ export const AiProductAssistantTab: React.FC<{
       totalBytes: f.size,
       speedBytesPerSec: 0,
       status: 'waiting',
+      localPreviewUrl: registerBlobUrl(f),
       abortController: new AbortController(),
     }));
 
@@ -1283,6 +1328,7 @@ export const AiProductAssistantTab: React.FC<{
   const resetWorkspace = () => {
     for (const q of uploadQueue) {
       q.abortController?.abort();
+      revokeBlobUrl(q.localPreviewUrl);
     }
     setStage('intake');
     setEditingProductId(null);
@@ -1672,6 +1718,29 @@ export const AiProductAssistantTab: React.FC<{
 
   const handleSave = async (publishNow: boolean) => {
     if (!user) return;
+    const activeQueueCount = uploadQueue.filter(
+      (q) => q.status === 'waiting' || q.status === 'uploading' || q.status === 'processing'
+    ).length;
+    if (activeQueueCount > 0) {
+      showToast('Please wait for active image/video uploads to finish before saving.', 'error');
+      return;
+    }
+
+    const hasUnpersistedUrl =
+      orderedMediaItems.some(
+        (m) => !m.url || m.url.startsWith('blob:') || m.url.startsWith('data:')
+      ) ||
+      videoItems.some(
+        (v) => !v.url || v.url.startsWith('blob:') || v.url.startsWith('data:')
+      );
+    if (hasUnpersistedUrl) {
+      showToast(
+        'One or more media URLs are temporary previews instead of uploaded URLs. Retry upload before saving.',
+        'error'
+      );
+      return;
+    }
+
     if (publishNow && (!qualityReport.canPublish || !adminApproved)) {
       showToast(
         'Resolve missing required fields (title, price, image, SKU) and check the approval confirmation box.',
@@ -2205,9 +2274,10 @@ export const AiProductAssistantTab: React.FC<{
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setUploadQueue((prev) => prev.filter((q) => q.id !== item.id))
-                                }
+                                onClick={() => {
+                                  revokeBlobUrl(item.localPreviewUrl);
+                                  setUploadQueue((prev) => prev.filter((q) => q.id !== item.id));
+                                }}
                                 aria-label="Dismiss failed upload"
                                 className="text-[#64748B] hover:text-red-600 p-0.5"
                               >
@@ -2222,9 +2292,10 @@ export const AiProductAssistantTab: React.FC<{
                               </span>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setUploadQueue((prev) => prev.filter((q) => q.id !== item.id))
-                                }
+                                onClick={() => {
+                                  revokeBlobUrl(item.localPreviewUrl);
+                                  setUploadQueue((prev) => prev.filter((q) => q.id !== item.id));
+                                }}
                                 aria-label="Dismiss completed upload"
                                 className="text-[#64748B] hover:text-[#1E242B] dark:hover:text-white p-0.5"
                               >
@@ -2273,12 +2344,14 @@ export const AiProductAssistantTab: React.FC<{
               </div>
             )}
 
-            {/* Uploaded Photos & Videos Previews with Replace / Remove (Rendered using lightweight WebP thumbs) */}
+            {/* Uploaded Photos & Videos Previews with Set Main / Replace / Remove */}
             {(mediaItems.length > 0 || videoItems.length > 0) && (
               <div className="space-y-3 pt-1">
                 {mediaItems.length > 0 && (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-                    {mediaItems.map((m, idx) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                    {mediaItems.map((m, idx) => {
+                      const isMain = m.role === 'Main Product Image' || (idx === 0 && !mediaItems.some((item) => item.role === 'Main Product Image'));
+                      return (
                       <div
                         key={m.id}
                         className="group relative rounded-xl overflow-hidden border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]"
@@ -2289,7 +2362,7 @@ export const AiProductAssistantTab: React.FC<{
                             alt={m.fileName || `Photo ${idx + 1}`}
                             className="w-full h-full object-cover"
                           />
-                          {idx === 0 && (
+                          {isMain && (
                             <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-medium">
                               {isUr ? 'مرکزی' : 'Main'}
                             </span>
@@ -2304,17 +2377,31 @@ export const AiProductAssistantTab: React.FC<{
                           )}
                         </div>
                         <div className="p-1.5 flex items-center justify-between gap-1 text-[10px]">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setReplacingPhotoId(m.id);
-                              replacePhotoInputRef.current?.click();
-                            }}
-                            className="text-[#6366F1] hover:underline font-medium"
-                          >
-                            {isUr ? 'تبدیل' : 'Replace'}
-                          </button>
+                          <div className="flex items-center gap-2 min-w-0">
+                            {!isMain && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSetMainImage(m.id);
+                                }}
+                                className="text-[#F06A28] hover:underline font-medium shrink-0"
+                              >
+                                {isUr ? 'مرکزی بنائیں' : 'Set Main'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setReplacingPhotoId(m.id);
+                                replacePhotoInputRef.current?.click();
+                              }}
+                              className="text-[#6366F1] hover:underline font-medium shrink-0"
+                            >
+                              {isUr ? 'تبدیل' : 'Replace'}
+                            </button>
+                          </div>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2322,13 +2409,14 @@ export const AiProductAssistantTab: React.FC<{
                               setMediaItems((prev) => prev.filter((item) => item.id !== m.id));
                             }}
                             aria-label="Remove photo"
-                            className="text-red-500 hover:text-red-600 p-0.5"
+                            className="text-red-500 hover:text-red-600 p-0.5 shrink-0"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -2850,7 +2938,16 @@ export const AiProductAssistantTab: React.FC<{
                           </option>
                         ))}
                       </select>
-                      <div className="flex items-center gap-3 text-[10px]">
+                      <div className="flex flex-wrap items-center gap-3 text-[10px]">
+                        {m.role !== 'Main Product Image' && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetMainImage(m.id)}
+                            className="text-[#F06A28] hover:underline font-medium"
+                          >
+                            Set Main
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
