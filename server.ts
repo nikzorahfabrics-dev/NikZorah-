@@ -16,6 +16,14 @@ import {
   handleRetryAiProductJob,
   handleTranslateMissingFields,
 } from './server/aiProductAssistant';
+import {
+  createMediaServingRouter,
+  handleCheckDuplicateMedia,
+  handleGetMediaStatus,
+  handleListMedia,
+  handleMediaUpload,
+  mediaCorsMiddleware,
+} from './server/mediaUpload';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -582,6 +590,14 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/ai/admin/jobs/:jobId/cancel', handleCancelAiProductJob);
   app.post('/api/ai/admin/jobs/:jobId/retry', handleRetryAiProductJob);
 
+  // Server-Side Authenticated Streaming Media Upload & Serving Routes
+  app.options('/api/media/*', mediaCorsMiddleware);
+  app.post('/api/media/upload', mediaCorsMiddleware, handleMediaUpload);
+  app.post('/api/media/check-duplicate', mediaCorsMiddleware, handleCheckDuplicateMedia);
+  app.get('/api/media/status/:hash', mediaCorsMiddleware, handleGetMediaStatus);
+  app.get('/api/media/list', mediaCorsMiddleware, handleListMedia);
+  app.use('/media', createMediaServingRouter());
+
   // Server-side Checkout Validation & Idempotency Guard
   app.post('/api/orders/validate-checkout', (req: Request, res: Response) => {
     const body = req.body as {
@@ -905,9 +921,11 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`NikZorah server running on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout = 15 * 60 * 1000;
+  httpServer.headersTimeout = 120 * 1000;
 }
 
 startServer();

@@ -10,7 +10,7 @@ import {
 } from 'motion/react';
 import { Truck, Gift, ShieldCheck, Star } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
-import { FeaturedCollections } from '../components/FeaturedCollections';
+import { FeaturedPicks } from '../components/FeaturedPicks';
 
 export const HomePage: React.FC = () => {
   const {
@@ -176,8 +176,8 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 3. Admin-Pinned Featured Collections Showcase */}
-      <FeaturedCollections />
+      {/* 3. Featured Picks Promotional Showcase */}
+      <FeaturedPicks />
 
       {/* 4. Verified Reviews (only rendered if real approved Firestore reviews exist) */}
       {reviews.length > 0 && (

@@ -72,14 +72,14 @@ function base64UrlDecode(segment: string): Buffer {
   return Buffer.from(padded + '='.repeat(padLen), 'base64');
 }
 
-interface VerifiedFirebaseUser {
+export interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
   idToken: string;
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
+export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
   const parts = idToken.split('.');
   if (parts.length !== 3) {
     throw new Error('Malformed Firebase ID token.');
@@ -146,7 +146,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
 const BOOTSTRAPPED_ADMIN_EMAIL = 'nikzorahfabrics@gmail.com';
 const PRODUCT_STAFF_ROLES = new Set(['super_admin', 'product_manager']);
 
-async function verifyProductAdminCaller(
+export async function verifyProductAdminCaller(
   req: Request,
   res: Response
 ): Promise<VerifiedFirebaseUser | null> {

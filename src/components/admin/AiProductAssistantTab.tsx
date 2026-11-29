@@ -40,7 +40,10 @@ import {
   type FullProductAnalysisResponse,
 } from '../../services/aiProductVisionService';
 import {
-  computeFileSha256,
+  UPLOAD_CONCURRENCY_IMAGES,
+  UPLOAD_CONCURRENCY_VIDEOS,
+  UploadCancelledError,
+  createImageVisionDataUrlFromUrl,
   processAndUploadProductImage,
   processAndUploadProductVideo,
   recordPerformanceMetric,
@@ -114,9 +117,20 @@ interface UploadQueueItem {
   progress: number;
   bytesTransferred: number;
   totalBytes: number;
-  status: 'uploading' | 'extracting' | 'failed';
+  speedBytesPerSec?: number;
+  status: 'waiting' | 'uploading' | 'processing' | 'completed' | 'failed';
+  deduplicated?: boolean;
   errorMessage?: string;
   localPreviewUrl?: string;
+  abortController?: AbortController;
+}
+
+function formatUploadSpeed(bytesPerSec?: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return '';
+  if (bytesPerSec >= 1024 * 1024) {
+    return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+  }
+  return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
 }
 
 const panelCls =
@@ -266,6 +280,66 @@ export const AiProductAssistantTab: React.FC<{
   const [form, setForm] = useState(() =>
     emptyForm(catOptions[0]?.slug || 'fabrics', colOptions[0]?.slug || '')
   );
+  const draftRestoredRef = useRef<string | null>(null);
+
+  // Restore saved intake media & supplier draft across page refreshes
+  useEffect(() => {
+    if (!user || editingProduct) return;
+    const draftKey = `nz_intake_draft_${user.uid}`;
+    if (draftRestoredRef.current === draftKey) return;
+    draftRestoredRef.current = draftKey;
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        supplierDetails?: string;
+        mediaItems?: WorkingMediaItem[];
+        videoItems?: WorkingVideoItem[];
+      };
+      if (typeof parsed.supplierDetails === 'string' && !supplierDetails) {
+        setSupplierDetails(parsed.supplierDetails);
+      }
+      if (Array.isArray(parsed.mediaItems) && parsed.mediaItems.length > 0 && mediaItems.length === 0) {
+        setMediaItems(parsed.mediaItems.filter((m) => Boolean(m && m.url)));
+      }
+      if (Array.isArray(parsed.videoItems) && parsed.videoItems.length > 0 && videoItems.length === 0) {
+        setVideoItems(
+          parsed.videoItems
+            .filter((v) => Boolean(v && v.url))
+            .map((v) => ({ ...v, keyframes: Array.isArray(v.keyframes) ? v.keyframes : [] }))
+        );
+      }
+    } catch {
+      // Ignore corrupt local draft
+    }
+  }, [user, editingProduct]);
+
+  // Persist intake media URLs & supplier text cleanly to localStorage so refresh retains uploaded files
+  useEffect(() => {
+    if (!user || editingProduct || editingProductId || stage !== 'intake') return;
+    const draftKey = `nz_intake_draft_${user.uid}`;
+    try {
+      if (mediaItems.length === 0 && videoItems.length === 0 && !supplierDetails.trim()) {
+        localStorage.removeItem(draftKey);
+        return;
+      }
+      const slimMedia = mediaItems.map(({ aiDataUrl: _omit, ...rest }) => rest);
+      const slimVideos = videoItems.map(({ aiVideoDataUrl: _omitVid, keyframes: _omitKf, ...rest }) => ({
+        ...rest,
+        keyframes: [],
+      }));
+      localStorage.setItem(
+        draftKey,
+        JSON.stringify({
+          supplierDetails,
+          mediaItems: slimMedia,
+          videoItems: slimVideos,
+        })
+      );
+    } catch {
+      // Non-fatal if storage quota full
+    }
+  }, [user, editingProduct, editingProductId, stage, supplierDetails, mediaItems, videoItems]);
 
   // Sync external editingProduct prop (from Catalog "Edit") into Review workspace
   useEffect(() => {
@@ -706,31 +780,72 @@ export const AiProductAssistantTab: React.FC<{
   }, [user, activeJobId, analyzingAi]);
 
   const uploadSingleImageTask = async (qItem: UploadQueueItem, isFirstInBatch: boolean) => {
+    const controller = qItem.abortController || new AbortController();
+    setUploadQueue((prev) =>
+      prev.map((q) =>
+        q.id === qItem.id
+          ? { ...q, status: 'uploading', abortController: controller, errorMessage: undefined }
+          : q
+      )
+    );
+
     try {
       const uploaded = await processAndUploadProductImage(qItem.file, {
         id: qItem.id,
         role: mediaItems.length === 0 && isFirstInBatch ? 'Main Product Image' : 'Other Images',
         actorUid: user?.uid,
+        signal: controller.signal,
         onThumbReady: (localThumbUrl) => {
           setUploadQueue((prev) =>
             prev.map((q) => (q.id === qItem.id ? { ...q, localPreviewUrl: localThumbUrl } : q))
           );
         },
-        onProgress: (transferred, total, pct) => {
+        onStageChange: (nextStage) => {
+          setUploadQueue((prev) =>
+            prev.map((q) =>
+              q.id === qItem.id && q.status !== 'completed' && q.status !== 'failed'
+                ? { ...q, status: nextStage }
+                : q
+            )
+          );
+        },
+        onProgress: (transferred, total, pct, speed) => {
           setUploadQueue((prev) =>
             prev.map((q) =>
               q.id === qItem.id
-                ? { ...q, bytesTransferred: transferred, totalBytes: total, progress: pct }
+                ? {
+                    ...q,
+                    bytesTransferred: transferred,
+                    totalBytes: total,
+                    progress: pct,
+                    speedBytesPerSec: speed,
+                  }
                 : q
             )
           );
         },
       });
 
-      setUploadQueue((prev) => prev.filter((q) => q.id !== qItem.id));
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === qItem.id
+            ? {
+                ...q,
+                status: 'completed',
+                progress: 100,
+                bytesTransferred: uploaded.sizeBytes,
+                totalBytes: uploaded.sizeBytes,
+                deduplicated: uploaded.deduplicated,
+                localPreviewUrl: uploaded.thumbUrl || q.localPreviewUrl,
+                abortController: undefined,
+              }
+            : q
+        )
+      );
+
       setMediaItems((prev) => {
         if (prev.some((m) => m.hash && m.hash === uploaded.hash)) {
-          showToast(`Skipped duplicate photo "${qItem.name}".`, 'info');
+          showToast(`Duplicate "${qItem.name}" reused existing uploaded photo.`, 'info');
           return prev;
         }
         return [
@@ -754,36 +869,84 @@ export const AiProductAssistantTab: React.FC<{
         ].slice(0, 12);
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upload failed.';
+      if (err instanceof UploadCancelledError) {
+        setUploadQueue((prev) => prev.filter((q) => q.id !== qItem.id));
+        showToast(`Cancelled upload "${qItem.name}".`, 'info');
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Upload failed. Please try again.';
       setUploadQueue((prev) =>
-        prev.map((q) => (q.id === qItem.id ? { ...q, status: 'failed', errorMessage: msg } : q))
+        prev.map((q) =>
+          q.id === qItem.id
+            ? { ...q, status: 'failed', errorMessage: msg, abortController: undefined }
+            : q
+        )
       );
+      showToast(`"${qItem.name}": ${msg}`, 'error');
     }
   };
 
   const uploadSingleVideoTask = async (qItem: UploadQueueItem) => {
+    const controller = qItem.abortController || new AbortController();
+    setUploadQueue((prev) =>
+      prev.map((q) =>
+        q.id === qItem.id
+          ? { ...q, status: 'uploading', abortController: controller, errorMessage: undefined }
+          : q
+      )
+    );
+
     try {
-      setUploadQueue((prev) =>
-        prev.map((q) => (q.id === qItem.id ? { ...q, status: 'extracting' } : q))
-      );
       const uploaded = await processAndUploadProductVideo(qItem.file, {
         id: qItem.id,
         actorUid: user?.uid,
-        onProgress: (transferred, total, pct) => {
+        signal: controller.signal,
+        onStageChange: (nextStage) => {
+          setUploadQueue((prev) =>
+            prev.map((q) =>
+              q.id === qItem.id && q.status !== 'completed' && q.status !== 'failed'
+                ? { ...q, status: nextStage }
+                : q
+            )
+          );
+        },
+        onProgress: (transferred, total, pct, speed) => {
           setUploadQueue((prev) =>
             prev.map((q) =>
               q.id === qItem.id
-                ? { ...q, bytesTransferred: transferred, totalBytes: total, progress: pct, status: 'uploading' }
+                ? {
+                    ...q,
+                    bytesTransferred: transferred,
+                    totalBytes: total,
+                    progress: pct,
+                    speedBytesPerSec: speed,
+                  }
                 : q
             )
           );
         },
       });
 
-      setUploadQueue((prev) => prev.filter((q) => q.id !== qItem.id));
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === qItem.id
+            ? {
+                ...q,
+                status: 'completed',
+                progress: 100,
+                bytesTransferred: uploaded.sizeBytes,
+                totalBytes: uploaded.sizeBytes,
+                deduplicated: uploaded.deduplicated,
+                localPreviewUrl: uploaded.thumbUrl || q.localPreviewUrl,
+                abortController: undefined,
+              }
+            : q
+        )
+      );
+
       setVideoItems((prev) => {
         if (prev.some((v) => v.hash && v.hash === uploaded.hash)) {
-          showToast(`Skipped duplicate video "${qItem.name}".`, 'info');
+          showToast(`Duplicate "${qItem.name}" reused existing uploaded video.`, 'info');
           return prev;
         }
         return [
@@ -803,25 +966,51 @@ export const AiProductAssistantTab: React.FC<{
         ].slice(0, 4);
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Video upload failed.';
+      if (err instanceof UploadCancelledError) {
+        setUploadQueue((prev) => prev.filter((q) => q.id !== qItem.id));
+        showToast(`Cancelled upload "${qItem.name}".`, 'info');
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Upload failed. Please try again.';
       setUploadQueue((prev) =>
-        prev.map((q) => (q.id === qItem.id ? { ...q, status: 'failed', errorMessage: msg } : q))
+        prev.map((q) =>
+          q.id === qItem.id
+            ? { ...q, status: 'failed', errorMessage: msg, abortController: undefined }
+            : q
+        )
       );
+      showToast(`"${qItem.name}": ${msg}`, 'error');
+    }
+  };
+
+  const handleCancelQueueItem = (id: string) => {
+    const target = uploadQueue.find((q) => q.id === id);
+    if (!target) return;
+    if (target.abortController) {
+      target.abortController.abort();
+    } else {
+      setUploadQueue((prev) => prev.filter((q) => q.id !== id));
     }
   };
 
   const handleRetryQueueItem = async (id: string) => {
     const target = uploadQueue.find((q) => q.id === id);
     if (!target) return;
-    setUploadQueue((prev) =>
-      prev.map((q) =>
-        q.id === id ? { ...q, status: 'uploading', progress: 0, bytesTransferred: 0, errorMessage: undefined } : q
-      )
-    );
-    if (target.kind === 'image') {
-      await uploadSingleImageTask(target, mediaItems.length === 0);
+    const nextController = new AbortController();
+    const retryItem: UploadQueueItem = {
+      ...target,
+      status: 'waiting',
+      progress: 0,
+      bytesTransferred: 0,
+      speedBytesPerSec: 0,
+      errorMessage: undefined,
+      abortController: nextController,
+    };
+    setUploadQueue((prev) => prev.map((q) => (q.id === id ? retryItem : q)));
+    if (retryItem.kind === 'image') {
+      await uploadSingleImageTask(retryItem, mediaItems.length === 0);
     } else {
-      await uploadSingleVideoTask(target);
+      await uploadSingleVideoTask(retryItem);
     }
   };
 
@@ -847,63 +1036,46 @@ export const AiProductAssistantTab: React.FC<{
 
     if (validatedImages.length === 0 && validatedVideos.length === 0) return;
 
-    // Deduplicate against already uploaded media via SHA-256 before uploading
-    const existingHashes = new Set([
-      ...mediaItems.map((m) => m.hash).filter(Boolean),
-      ...videoItems.map((v) => v.hash).filter(Boolean),
+    const imgQueueItems: UploadQueueItem[] = validatedImages.map((f, i) => ({
+      id: `img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+      file: f,
+      name: f.name,
+      kind: 'image',
+      progress: 0,
+      bytesTransferred: 0,
+      totalBytes: f.size,
+      speedBytesPerSec: 0,
+      status: 'waiting',
+      abortController: new AbortController(),
+    }));
+
+    const vidQueueItems: UploadQueueItem[] = validatedVideos.map((f, i) => ({
+      id: `vid-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+      file: f,
+      name: f.name,
+      kind: 'video',
+      progress: 0,
+      bytesTransferred: 0,
+      totalBytes: f.size,
+      speedBytesPerSec: 0,
+      status: 'waiting',
+      abortController: new AbortController(),
+    }));
+
+    setUploadQueue((prev) => [
+      ...prev.filter((q) => q.status !== 'completed'),
+      ...imgQueueItems,
+      ...vidQueueItems,
     ]);
 
-    const imgQueueItems: UploadQueueItem[] = [];
-    for (let i = 0; i < validatedImages.length; i++) {
-      const f = validatedImages[i];
-      const h = await computeFileSha256(f);
-      if (existingHashes.has(h)) {
-        showToast(`"${f.name}" is already uploaded (duplicate skipped).`, 'info');
-        continue;
-      }
-      existingHashes.add(h);
-      imgQueueItems.push({
-        id: `img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
-        file: f,
-        name: f.name,
-        kind: 'image',
-        progress: 0,
-        bytesTransferred: 0,
-        totalBytes: f.size,
-        status: 'uploading',
-        localPreviewUrl: URL.createObjectURL(f),
-      });
-    }
-
-    const vidQueueItems: UploadQueueItem[] = [];
-    for (let i = 0; i < validatedVideos.length; i++) {
-      const f = validatedVideos[i];
-      const h = await computeFileSha256(f);
-      if (existingHashes.has(h)) {
-        showToast(`"${f.name}" is already uploaded (duplicate skipped).`, 'info');
-        continue;
-      }
-      existingHashes.add(h);
-      vidQueueItems.push({
-        id: `vid-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
-        file: f,
-        name: f.name,
-        kind: 'video',
-        progress: 0,
-        bytesTransferred: 0,
-        totalBytes: f.size,
-        status: 'uploading',
-      });
-    }
-
-    if (imgQueueItems.length === 0 && vidQueueItems.length === 0) return;
-
-    setUploadQueue((prev) => [...prev, ...imgQueueItems, ...vidQueueItems]);
-
-    // Upload images in parallel (concurrency = 3) AND videos independently & concurrently (concurrency = 2)
+    // Upload images in parallel AND videos independently & concurrently
     await Promise.all([
-      runConcurrentQueue(imgQueueItems, 3, (item, idx) => uploadSingleImageTask(item, idx === 0)),
-      runConcurrentQueue(vidQueueItems, 2, (item) => uploadSingleVideoTask(item)),
+      runConcurrentQueue(imgQueueItems, UPLOAD_CONCURRENCY_IMAGES, (item, idx) =>
+        uploadSingleImageTask(item, idx === 0)
+      ),
+      runConcurrentQueue(vidQueueItems, UPLOAD_CONCURRENCY_VIDEOS, (item) =>
+        uploadSingleVideoTask(item)
+      ),
     ]);
   };
 
@@ -914,8 +1086,9 @@ export const AiProductAssistantTab: React.FC<{
       return;
     }
     const qId = `rep-${targetId}`;
+    const controller = new AbortController();
     setUploadQueue((prev) => [
-      ...prev,
+      ...prev.filter((q) => q.status !== 'completed'),
       {
         id: qId,
         file,
@@ -924,23 +1097,50 @@ export const AiProductAssistantTab: React.FC<{
         progress: 0,
         bytesTransferred: 0,
         totalBytes: file.size,
+        speedBytesPerSec: 0,
         status: 'uploading',
-        localPreviewUrl: URL.createObjectURL(file),
+        abortController: controller,
       },
     ]);
     try {
       const uploaded = await processAndUploadProductImage(file, {
         id: targetId,
         actorUid: user?.uid,
-        onProgress: (transferred, total, pct) => {
+        signal: controller.signal,
+        onThumbReady: (localThumbUrl) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === qId ? { ...q, localPreviewUrl: localThumbUrl } : q))
+          );
+        },
+        onStageChange: (nextStage) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === qId ? { ...q, status: nextStage } : q))
+          );
+        },
+        onProgress: (transferred, total, pct, speed) => {
           setUploadQueue((prev) =>
             prev.map((q) =>
-              q.id === qId ? { ...q, bytesTransferred: transferred, totalBytes: total, progress: pct } : q
+              q.id === qId
+                ? { ...q, bytesTransferred: transferred, totalBytes: total, progress: pct, speedBytesPerSec: speed }
+                : q
             )
           );
         },
       });
-      setUploadQueue((prev) => prev.filter((q) => q.id !== qId));
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === qId
+            ? {
+                ...q,
+                status: 'completed',
+                progress: 100,
+                bytesTransferred: uploaded.sizeBytes,
+                localPreviewUrl: uploaded.thumbUrl,
+                abortController: undefined,
+              }
+            : q
+        )
+      );
       setMediaItems((prev) =>
         prev.map((m) =>
           m.id === targetId
@@ -963,10 +1163,19 @@ export const AiProductAssistantTab: React.FC<{
       );
       showToast('Original photo & WebP thumbnail replaced.', 'success');
     } catch (err) {
+      if (err instanceof UploadCancelledError) {
+        setUploadQueue((prev) => prev.filter((q) => q.id !== qId));
+        return;
+      }
       setUploadQueue((prev) =>
         prev.map((q) =>
           q.id === qId
-            ? { ...q, status: 'failed', errorMessage: err instanceof Error ? err.message : 'Replace failed' }
+            ? {
+                ...q,
+                status: 'failed',
+                errorMessage: err instanceof Error ? err.message : 'Replace failed',
+                abortController: undefined,
+              }
             : q
         )
       );
@@ -981,8 +1190,9 @@ export const AiProductAssistantTab: React.FC<{
       return;
     }
     const qId = `rep-vid-${targetId}`;
+    const controller = new AbortController();
     setUploadQueue((prev) => [
-      ...prev,
+      ...prev.filter((q) => q.status !== 'completed'),
       {
         id: qId,
         file,
@@ -991,22 +1201,45 @@ export const AiProductAssistantTab: React.FC<{
         progress: 0,
         bytesTransferred: 0,
         totalBytes: file.size,
+        speedBytesPerSec: 0,
         status: 'uploading',
+        abortController: controller,
       },
     ]);
     try {
       const uploaded = await processAndUploadProductVideo(file, {
         id: targetId,
         actorUid: user?.uid,
-        onProgress: (transferred, total, pct) => {
+        signal: controller.signal,
+        onStageChange: (nextStage) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === qId ? { ...q, status: nextStage } : q))
+          );
+        },
+        onProgress: (transferred, total, pct, speed) => {
           setUploadQueue((prev) =>
             prev.map((q) =>
-              q.id === qId ? { ...q, bytesTransferred: transferred, totalBytes: total, progress: pct } : q
+              q.id === qId
+                ? { ...q, bytesTransferred: transferred, totalBytes: total, progress: pct, speedBytesPerSec: speed }
+                : q
             )
           );
         },
       });
-      setUploadQueue((prev) => prev.filter((q) => q.id !== qId));
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === qId
+            ? {
+                ...q,
+                status: 'completed',
+                progress: 100,
+                bytesTransferred: uploaded.sizeBytes,
+                localPreviewUrl: uploaded.thumbUrl,
+                abortController: undefined,
+              }
+            : q
+        )
+      );
       setVideoItems((prev) =>
         prev.map((v) =>
           v.id === targetId
@@ -1027,10 +1260,19 @@ export const AiProductAssistantTab: React.FC<{
       );
       showToast('Product video replaced.', 'success');
     } catch (err) {
+      if (err instanceof UploadCancelledError) {
+        setUploadQueue((prev) => prev.filter((q) => q.id !== qId));
+        return;
+      }
       setUploadQueue((prev) =>
         prev.map((q) =>
           q.id === qId
-            ? { ...q, status: 'failed', errorMessage: err instanceof Error ? err.message : 'Replace failed' }
+            ? {
+                ...q,
+                status: 'failed',
+                errorMessage: err instanceof Error ? err.message : 'Replace failed',
+                abortController: undefined,
+              }
             : q
         )
       );
@@ -1039,6 +1281,9 @@ export const AiProductAssistantTab: React.FC<{
   };
 
   const resetWorkspace = () => {
+    for (const q of uploadQueue) {
+      q.abortController?.abort();
+    }
     setStage('intake');
     setEditingProductId(null);
     setSupplierDetails('');
@@ -1058,6 +1303,9 @@ export const AiProductAssistantTab: React.FC<{
     setAdminApproved(false);
     try {
       localStorage.removeItem('nz_active_ai_job_id');
+      if (user) {
+        localStorage.removeItem(`nz_intake_draft_${user.uid}`);
+      }
     } catch {}
     setForm(emptyForm(catOptions[0]?.slug || 'fabrics', colOptions[0]?.slug || ''));
     onClearEditingProduct?.();
@@ -1083,11 +1331,15 @@ export const AiProductAssistantTab: React.FC<{
     setActiveJobStatus('Queued');
 
     try {
-      const imagePayload = mediaItems
-        .flatMap((item, idx) =>
-          item.aiDataUrl ? [{ index: idx, dataUrl: item.aiDataUrl, hash: item.hash }] : []
-        )
-        .slice(0, 8);
+      const hydratedImages = await Promise.all(
+        mediaItems.slice(0, 8).map(async (item, idx) => {
+          const dataUrl = item.aiDataUrl || (await createImageVisionDataUrlFromUrl(item.url));
+          return dataUrl ? { index: idx, dataUrl, hash: item.hash } : null;
+        })
+      );
+      const imagePayload = hydratedImages.filter(
+        (v): v is { index: number; dataUrl: string; hash: string | undefined } => v !== null
+      );
 
       const videoPayload = videoItems
         .flatMap((v, idx) =>
@@ -1653,7 +1905,9 @@ export const AiProductAssistantTab: React.FC<{
   if (stage === 'intake') {
     const isUr = language === 'ur';
     const hasFailedUploads = uploadQueue.some((q) => q.status === 'failed');
-    const activeUploadsCount = uploadQueue.filter((q) => q.status !== 'failed').length;
+    const activeUploadsCount = uploadQueue.filter(
+      (q) => q.status === 'waiting' || q.status === 'uploading' || q.status === 'processing'
+    ).length;
 
     return (
       <div className="space-y-6">
@@ -1834,38 +2088,106 @@ export const AiProductAssistantTab: React.FC<{
               />
             </div>
 
-            {/* Active & Failed Real-Byte Upload Queue */}
+            {/* Real-Byte Upload Queue (WAITING / UPLOADING / PROCESSING / COMPLETED / FAILED) */}
             {uploadQueue.length > 0 && (
               <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                  <span className="font-medium">
+                    {activeUploadsCount > 0
+                      ? isUr
+                        ? `${activeUploadsCount} فائل اپلوڈ ہو رہی ہے...`
+                        : `Uploading ${activeUploadsCount} file(s)...`
+                      : isUr
+                      ? 'اپلوڈ اسٹیٹس'
+                      : 'Upload Status'}
+                  </span>
+                  {uploadQueue.some((q) => q.status === 'completed') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setUploadQueue((prev) => prev.filter((q) => q.status !== 'completed'))
+                      }
+                      className="text-[11px] font-medium text-[#6366F1] hover:underline"
+                    >
+                      {isUr ? 'مکمل صاف کریں' : 'Clear completed'}
+                    </button>
+                  )}
+                </div>
+
                 {uploadQueue.map((item) => {
                   const mbDone = (item.bytesTransferred / (1024 * 1024)).toFixed(2);
                   const mbTotal = Math.max(0.01, item.totalBytes / (1024 * 1024)).toFixed(2);
+                  const speedText = formatUploadSpeed(item.speedBytesPerSec);
+
+                  const statusLabel =
+                    item.status === 'waiting'
+                      ? isUr
+                        ? 'اپلوڈ کے لیے تیار ہے۔'
+                        : 'Ready to upload.'
+                      : item.status === 'processing'
+                      ? item.kind === 'video'
+                        ? isUr
+                          ? 'ویڈیو پروسیس ہو رہی ہے...'
+                          : 'Processing video...'
+                        : isUr
+                        ? 'تصویر پروسیس ہو رہی ہے...'
+                        : 'Processing image...'
+                      : item.status === 'completed'
+                      ? item.deduplicated
+                        ? isUr
+                          ? 'اپلوڈ مکمل (موجودہ فائل دوبارہ استعمال کی گئی)'
+                          : 'Upload completed successfully (existing file reused)'
+                        : isUr
+                        ? 'اپلوڈ کامیابی سے مکمل ہو گیا'
+                        : 'Upload completed successfully'
+                      : item.status === 'failed'
+                      ? item.errorMessage || (isUr ? 'اپلوڈ ناکام ہو گیا۔ دوبارہ کوشش کریں۔' : 'Upload failed. Please try again.')
+                      : `${mbDone} / ${mbTotal} MB${speedText ? ` · ${speedText}` : ''}`;
+
+                  const cardTone =
+                    item.status === 'failed'
+                      ? 'bg-red-50/75 dark:bg-red-950/25 border-red-200 dark:border-red-900/50'
+                      : item.status === 'completed'
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50'
+                      : 'bg-[#F8F9FB] dark:bg-[#0D1117] border-[#E5E7EB] dark:border-white/10';
+
                   return (
                     <div
                       key={item.id}
-                      className={`p-2.5 rounded-lg border space-y-1.5 text-[11px] ${
-                        item.status === 'failed'
-                          ? 'bg-red-50/70 dark:bg-red-950/20 border-red-200 dark:border-red-900/40'
-                          : 'bg-[#F8F9FB] dark:bg-[#0D1117] border-[#E5E7EB] dark:border-white/10'
-                      }`}
+                      className={`p-2.5 rounded-lg border space-y-1.5 text-[11px] ${cardTone}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          {item.localPreviewUrl && (
+                          {item.localPreviewUrl ? (
                             <img
                               src={item.localPreviewUrl}
                               alt={item.name}
-                              className="w-7 h-7 rounded object-cover shrink-0 border border-[#E5E7EB] dark:border-white/10"
+                              className="w-8 h-8 rounded object-cover shrink-0 border border-[#E5E7EB] dark:border-white/10"
                             />
+                          ) : item.kind === 'video' ? (
+                            <div className="w-8 h-8 rounded bg-[#1E242B]/10 dark:bg-white/10 flex items-center justify-center shrink-0">
+                              <Film className="w-4 h-4 text-[#F06A28]" />
+                            </div>
+                          ) : (
+                            <div className="w-8 h-8 rounded bg-[#6366F1]/10 flex items-center justify-center shrink-0">
+                              <ImageIcon className="w-4 h-4 text-[#6366F1]" />
+                            </div>
                           )}
+
                           <div className="min-w-0">
                             <p className="truncate font-medium text-[#1E242B] dark:text-white">{item.name}</p>
-                            <p className="text-[10px] font-mono-tabular text-[#64748B]" dir="ltr">
-                              {item.status === 'extracting'
-                                ? 'Extracting keyframes & WebP poster...'
-                                : item.status === 'failed'
-                                ? item.errorMessage || 'Upload failed'
-                                : `${mbDone} / ${mbTotal} MB`}
+                            <p
+                              className={`text-[10px] font-mono-tabular truncate ${
+                                item.status === 'failed'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : item.status === 'completed'
+                                  ? 'text-emerald-700 dark:text-emerald-300'
+                                  : 'text-[#64748B]'
+                              }`}
+                              dir={item.status === 'uploading' ? 'ltr' : undefined}
+                            >
+                              {item.status === 'failed' ? 'Upload failed. Please try again. ' : ''}
+                              {statusLabel}
                             </p>
                           </div>
                         </div>
@@ -1892,17 +2214,55 @@ export const AiProductAssistantTab: React.FC<{
                                 <XCircle className="w-3.5 h-3.5" />
                               </button>
                             </>
+                          ) : item.status === 'completed' ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-semibold font-mono-tabular">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>100%</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setUploadQueue((prev) => prev.filter((q) => q.id !== item.id))
+                                }
+                                aria-label="Dismiss completed upload"
+                                className="text-[#64748B] hover:text-[#1E242B] dark:hover:text-white p-0.5"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           ) : (
-                            <span className="font-mono-tabular text-[#6366F1] font-semibold" dir="ltr">
-                              {item.progress}%
-                            </span>
+                            <>
+                              <span className="inline-flex items-center gap-1 font-mono-tabular text-[#6366F1] font-semibold" dir="ltr">
+                                {(item.status === 'processing' || item.status === 'uploading') && (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                )}
+                                <span>{item.progress}%</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelQueueItem(item.id)}
+                                aria-label="Cancel upload"
+                                title={isUr ? 'منسوخ کریں' : 'Cancel upload'}
+                                className="text-[#64748B] hover:text-red-600 p-0.5"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
+
                       {item.status !== 'failed' && (
                         <div className="w-full h-1.5 rounded-full bg-[#E5E7EB] dark:bg-white/10 overflow-hidden">
                           <div
-                            className="h-full bg-[#6366F1] transition-all"
+                            className={`h-full transition-all duration-150 ${
+                              item.status === 'completed'
+                                ? 'bg-emerald-500'
+                                : item.status === 'processing'
+                                ? 'bg-[#6366F1] animate-pulse'
+                                : 'bg-[#6366F1]'
+                            }`}
                             style={{ width: `${item.progress}%` }}
                           />
                         </div>
@@ -2357,6 +2717,91 @@ export const AiProductAssistantTab: React.FC<{
               />
             </label>
           </div>
+
+          {uploadQueue.length > 0 && (
+            <div className="space-y-2">
+              {uploadQueue.map((item) => {
+                const mbDone = (item.bytesTransferred / (1024 * 1024)).toFixed(2);
+                const mbTotal = Math.max(0.01, item.totalBytes / (1024 * 1024)).toFixed(2);
+                const speedText = formatUploadSpeed(item.speedBytesPerSec);
+                return (
+                  <div
+                    key={item.id}
+                    className={`p-2 rounded-lg border space-y-1 text-[11px] ${
+                      item.status === 'failed'
+                        ? 'bg-red-50/75 dark:bg-red-950/25 border-red-200 dark:border-red-900/50'
+                        : item.status === 'completed'
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50'
+                        : 'bg-[#F8F9FB] dark:bg-[#0D1117] border-[#E5E7EB] dark:border-white/10'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-[#1E242B] dark:text-white">{item.name}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {item.status === 'failed' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryQueueItem(item.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F06A28] text-white font-semibold"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Retry</span>
+                          </button>
+                        ) : item.status === 'completed' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setUploadQueue((prev) => prev.filter((q) => q.id !== item.id))
+                            }
+                            className="text-emerald-700 dark:text-emerald-300 font-semibold font-mono-tabular"
+                          >
+                            100% ×
+                          </button>
+                        ) : (
+                          <>
+                            <span className="font-mono-tabular text-[#6366F1] font-semibold" dir="ltr">
+                              {item.progress}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelQueueItem(item.id)}
+                              aria-label="Cancel upload"
+                              className="text-[#64748B] hover:text-red-600"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[10px] font-mono-tabular text-[#64748B] truncate">
+                      {item.status === 'waiting'
+                        ? 'Ready to upload.'
+                        : item.status === 'processing'
+                        ? item.kind === 'video'
+                          ? 'Processing video...'
+                          : 'Processing image...'
+                        : item.status === 'completed'
+                        ? 'Upload completed successfully'
+                        : item.status === 'failed'
+                        ? `Upload failed. Please try again. ${item.errorMessage || ''}`
+                        : `${mbDone} / ${mbTotal} MB${speedText ? ` · ${speedText}` : ''}`}
+                    </p>
+                    {item.status !== 'failed' && (
+                      <div className="w-full h-1 rounded-full bg-[#E5E7EB] dark:bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${
+                            item.status === 'completed' ? 'bg-emerald-500' : 'bg-[#6366F1]'
+                          }`}
+                          style={{ width: `${item.progress}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {orderedMediaItems.length === 0 ? (
             <div className="aspect-[4/3] rounded-xl border border-dashed border-[#E5E7EB] dark:border-white/15 flex items-center justify-center text-xs text-[#64748B]">
