@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -18,9 +18,11 @@ import {
 } from './server/aiProductAssistant';
 import {
   createMediaServingRouter,
+  handleCancelChunkUpload,
   handleCheckDuplicateMedia,
   handleGetMediaStatus,
   handleListMedia,
+  handleMediaChunkUpload,
   handleMediaUpload,
   mediaCorsMiddleware,
 } from './server/mediaUpload';
@@ -593,6 +595,8 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   // Server-Side Authenticated Streaming Media Upload & Serving Routes
   app.options('/api/media/*', mediaCorsMiddleware);
   app.post('/api/media/upload', mediaCorsMiddleware, handleMediaUpload);
+  app.post('/api/media/upload-chunk', mediaCorsMiddleware, handleMediaChunkUpload);
+  app.delete('/api/media/upload-chunk/:uploadId', mediaCorsMiddleware, handleCancelChunkUpload);
   app.post('/api/media/check-duplicate', mediaCorsMiddleware, handleCheckDuplicateMedia);
   app.get('/api/media/status/:hash', mediaCorsMiddleware, handleGetMediaStatus);
   app.get('/api/media/list', mediaCorsMiddleware, handleListMedia);
@@ -903,6 +907,36 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       .send(
         `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`
       );
+  });
+
+  // Strict JSON 404 & Error Boundary for all /api/* routes (prevents Vite/SPA HTML leakage)
+  app.use('/api', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.status(404).json({
+      success: false,
+      ok: false,
+      message: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      error: {
+        code: 'API_ROUTE_NOT_FOUND',
+        details: `No API handler registered for ${req.method} ${req.originalUrl}`,
+      },
+    });
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const details = err instanceof Error ? err.message : 'Unexpected API error.';
+    console.error('[API Error]', details);
+    if (res.headersSent) return;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.status(500).json({
+      success: false,
+      ok: false,
+      message: 'Internal server error',
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        details,
+      },
+    });
   });
 
   // Vite Dev Middleware or Static Production Build

@@ -5,13 +5,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import Busboy from 'busboy';
-import { verifyProductAdminCaller, type VerifiedFirebaseUser } from './aiProductAssistant';
+import { authenticateProductAdmin, type VerifiedFirebaseUser } from './aiProductAssistant';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const MAX_IMAGE_BYTES = 18 * 1024 * 1024; // 18 MB untouched original limit
 export const MAX_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB video limit
+export const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // Safe under nginx 32M body limit
 
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.mp4', '.webm']);
 const ALLOWED_MIME_TYPES = new Set([
@@ -45,9 +46,29 @@ export interface MediaIndexRecord {
   createdAt: string;
 }
 
+interface ChunkUploadSession {
+  uploadId: string;
+  uid: string;
+  displayName: string;
+  safeStem: string;
+  expectedKind: 'image' | 'video';
+  maxBytes: number;
+  totalChunks: number;
+  nextChunkIndex: number;
+  bytesReceived: number;
+  partPath: string;
+  magicVerified: MagicDetection | null;
+  createdAt: number;
+}
+
 const mediaIndex = new Map<string, MediaIndexRecord>();
 const inFlightThumbJobs = new Map<string, Promise<void>>();
+const chunkSessions = new Map<string, ChunkUploadSession>();
 let persistChain: Promise<void> = Promise.resolve();
+
+function logDiag(stage: string, meta: Record<string, unknown>): void {
+  console.info(`[MediaUpload] ${stage}`, JSON.stringify(meta));
+}
 
 function ensureUploadDirs(): void {
   fs.mkdirSync(ORIGINALS_DIR, { recursive: true });
@@ -73,37 +94,44 @@ function ensureUploadDirs(): void {
   }
 
   // Load persisted index from disk
+  syncIndexFromDisk();
+}
+
+function syncIndexFromDisk(): void {
   try {
     if (fs.existsSync(INDEX_PATH)) {
       const raw = fs.readFileSync(INDEX_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Record<string, MediaIndexRecord>;
       for (const [k, v] of Object.entries(parsed)) {
-        if (v && typeof v.hash === 'string' && typeof v.originalFilename === 'string') {
+        if (v && typeof v.hash === 'string' && typeof v.originalFilename === 'string' && !mediaIndex.has(k)) {
           mediaIndex.set(k, v);
         }
       }
     }
   } catch {
-    // Start fresh if index file is corrupt
+    // Ignore transient or partial disk reads
   }
 }
 
 ensureUploadDirs();
 
-function schedulePersistIndex(): Promise<void> {
+function persistIndexStrict(): Promise<void> {
   const snapshot: Record<string, MediaIndexRecord> = {};
   for (const [k, v] of mediaIndex.entries()) {
     snapshot[k] = v;
   }
   const serialized = JSON.stringify(snapshot, null, 2);
-  persistChain = persistChain.then(async () => {
-    const tmpIndex = `${INDEX_PATH}.${crypto.randomUUID()}.tmp`;
-    await fs.promises.writeFile(tmpIndex, serialized, 'utf8');
-    await fs.promises.rename(tmpIndex, INDEX_PATH);
-  }).catch(() => {
-    // Keep server resilient even on transient disk flush failure
-  });
-  return persistChain;
+
+  const task = persistChain
+    .catch(() => {}) // Recover chain if an earlier flush failed
+    .then(async () => {
+      const tmpIndex = `${INDEX_PATH}.${crypto.randomUUID()}.tmp`;
+      await fs.promises.writeFile(tmpIndex, serialized, 'utf8');
+      await fs.promises.rename(tmpIndex, INDEX_PATH);
+    });
+
+  persistChain = task;
+  return task;
 }
 
 function resolveConfinedPath(baseDir: string, unsafeFilename: string): string {
@@ -235,7 +263,10 @@ function triggerAsyncThumbnail(record: MediaIndexRecord): void {
   }
 
   const jobPromise = (async () => {
-    const tmpThumb = resolveConfinedPath(THUMBS_DIR, `${record.hash.slice(0, 16)}.${crypto.randomUUID().slice(0, 8)}.tmp.webp`);
+    const tmpThumb = resolveConfinedPath(
+      THUMBS_DIR,
+      `${record.hash.slice(0, 16)}.${crypto.randomUUID().slice(0, 8)}.tmp.webp`
+    );
     try {
       if (record.kind === 'image') {
         await runFfmpeg([
@@ -277,7 +308,6 @@ function triggerAsyncThumbnail(record: MediaIndexRecord): void {
             tmpThumb,
           ]);
         } catch {
-          // Retry at 0.0s for very short videos (< 0.5s)
           await runFfmpeg([
             '-y',
             '-hide_banner',
@@ -308,12 +338,12 @@ function triggerAsyncThumbnail(record: MediaIndexRecord): void {
       record.thumbnailStatus = 'ready';
       record.thumbSizeBytes = st.size;
       mediaIndex.set(record.hash, record);
-      void schedulePersistIndex();
+      void persistIndexStrict().catch(() => {});
     } catch {
       await fs.promises.unlink(tmpThumb).catch(() => {});
       record.thumbnailStatus = 'failed';
       mediaIndex.set(record.hash, record);
-      void schedulePersistIndex();
+      void persistIndexStrict().catch(() => {});
     } finally {
       inFlightThumbJobs.delete(record.thumbFilename);
     }
@@ -322,18 +352,109 @@ function triggerAsyncThumbnail(record: MediaIndexRecord): void {
   inFlightThumbJobs.set(record.thumbFilename, jobPromise);
 }
 
+function sendJsonError(
+  res: Response,
+  httpStatus: number,
+  code: string,
+  details: string,
+  message = 'Upload failed'
+): void {
+  // Note: Reverse proxies (e.g. nginx proxy_intercept_errors on) replace 403 bodies with HTML!
+  // Keeping client-facing upload API auth/permission errors on HTTP 401 ensures JSON reaches the client intact.
+  const safeStatus = httpStatus === 403 ? 401 : httpStatus;
+  logDiag('API response generated', { httpStatus: safeStatus, success: false, code });
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(safeStatus).json({
+    success: false,
+    ok: false,
+    message,
+    code,
+    error: {
+      code,
+      details,
+    },
+  });
+}
+
+function sendJsonSuccess(
+  res: Response,
+  httpStatus: number,
+  record: MediaIndexRecord,
+  options: { deduplicated: boolean; displayName: string }
+): void {
+  const payloadData = {
+    fileName: options.displayName || record.displayName,
+    url: record.originalUrl,
+    originalUrl: record.originalUrl,
+    thumbUrl: record.thumbUrl,
+    storageKey: record.originalFilename,
+    hash: record.hash,
+    kind: record.kind,
+    mimeType: record.mimeType,
+    size: record.sizeBytes,
+    sizeBytes: record.sizeBytes,
+    thumbSizeBytes: record.thumbSizeBytes,
+    thumbnailStatus: record.thumbnailStatus,
+    uploadedAt: record.createdAt,
+  };
+
+  logDiag('API response generated', {
+    httpStatus,
+    success: true,
+    storageKey: record.originalFilename,
+    deduplicated: options.deduplicated,
+  });
+
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(httpStatus).json({
+    success: true,
+    ok: true,
+    message: options.deduplicated
+      ? 'Duplicate file matched existing media'
+      : 'File uploaded successfully',
+    status: 'completed',
+    deduplicated: options.deduplicated,
+    reused: options.deduplicated,
+    data: payloadData,
+    // Backward-compatible top-level mirrors matching the same schema
+    ...payloadData,
+  });
+}
+
+async function verifyUploadAdmin(req: Request, res: Response): Promise<VerifiedFirebaseUser | null> {
+  const authResult = await authenticateProductAdmin(req);
+  if (!authResult.ok) {
+    sendJsonError(res, authResult.status, authResult.code, authResult.details, 'Authentication required');
+    return null;
+  }
+  return authResult.caller;
+}
+
 function isAllowedOrigin(req: Request): string | null {
   const origin = req.headers.origin;
   if (!origin) return null;
   try {
     const parsed = new URL(origin);
-    const reqHost = (req.get('host') || '').split(':')[0].toLowerCase();
     const originHost = parsed.hostname.toLowerCase();
+
+    const rawForwarded = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim()
+      .split(':')[0]
+      .toLowerCase();
+    const reqHost = (req.get('host') || '').split(':')[0].toLowerCase();
+
     if (
-      originHost === reqHost ||
+      (rawForwarded && originHost === rawForwarded) ||
+      (reqHost && originHost === reqHost) ||
       originHost === 'localhost' ||
       originHost === '127.0.0.1' ||
-      originHost.endsWith('.run.app')
+      originHost.endsWith('.run.app') ||
+      originHost.endsWith('.usercontent.goog') ||
+      originHost.endsWith('.googleusercontent.com') ||
+      originHost.endsWith('.web.app') ||
+      originHost.endsWith('.firebaseapp.com') ||
+      originHost.endsWith('.google.com')
     ) {
       return origin;
     }
@@ -346,13 +467,19 @@ function isAllowedOrigin(req: Request): string | null {
 export function mediaCorsMiddleware(req: Request, res: Response, next: NextFunction): void {
   const allowedOrigin = isAllowedOrigin(req);
   if (allowedOrigin === '') {
-    res.status(403).json({ ok: false, error: 'Cross-origin upload rejected by server CORS policy.' });
+    sendJsonError(
+      res,
+      401,
+      'CROSS_ORIGIN_REJECTED',
+      'Cross-origin upload rejected by server CORS policy.',
+      'Origin not allowed'
+    );
     return;
   }
   if (allowedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
   }
   if (req.method === 'OPTIONS') {
@@ -362,14 +489,109 @@ export function mediaCorsMiddleware(req: Request, res: Response, next: NextFunct
   next();
 }
 
+async function finalizeTempUploadToStorage(params: {
+  tempPath: string;
+  sha256: string;
+  magic: MagicDetection;
+  displayName: string;
+  safeStem: string;
+  sizeBytes: number;
+  uid: string;
+}): Promise<{ record: MediaIndexRecord; deduplicated: boolean }> {
+  const existing = mediaIndex.get(params.sha256);
+  if (existing) {
+    const existingOrigPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
+    if (fs.existsSync(existingOrigPath)) {
+      await fs.promises.unlink(params.tempPath).catch(() => {});
+      if (existing.thumbnailStatus !== 'ready') {
+        triggerAsyncThumbnail(existing);
+      }
+      logDiag('Storage upload completed', {
+        storageKey: existing.originalFilename,
+        hashPrefix: existing.hash.slice(0, 12),
+        sizeBytes: existing.sizeBytes,
+        deduplicated: true,
+      });
+      return { record: existing, deduplicated: true };
+    }
+  }
+
+  const shortHash = params.sha256.slice(0, 16);
+  const originalFilename = `${shortHash}_${params.safeStem}${params.magic.canonicalExt}`;
+  const thumbFilename = `${shortHash}.webp`;
+  const destOriginalPath = resolveConfinedPath(ORIGINALS_DIR, originalFilename);
+
+  logDiag('Storage upload started', { storageKey: originalFilename, sizeBytes: params.sizeBytes });
+
+  await moveFileSafe(params.tempPath, destOriginalPath);
+
+  // Confirm stored file exists and has non-zero size before persisting index record
+  const storedStat = await fs.promises.stat(destOriginalPath);
+  if (!storedStat.isFile() || storedStat.size !== params.sizeBytes) {
+    await fs.promises.unlink(destOriginalPath).catch(() => {});
+    throw new Error('Stored file integrity check failed after write.');
+  }
+
+  logDiag('Storage upload completed', {
+    storageKey: originalFilename,
+    hashPrefix: shortHash,
+    sizeBytes: storedStat.size,
+    deduplicated: false,
+  });
+
+  const record: MediaIndexRecord = {
+    hash: params.sha256,
+    kind: params.magic.kind,
+    mimeType: params.magic.mimeType,
+    originalFilename,
+    thumbFilename,
+    displayName: params.displayName,
+    originalUrl: `/media/originals/${encodeURIComponent(originalFilename)}`,
+    thumbUrl: `/media/thumbs/${encodeURIComponent(thumbFilename)}`,
+    sizeBytes: storedStat.size,
+    thumbnailStatus: 'processing',
+    uploadedByUid: params.uid,
+    createdAt: new Date().toISOString(),
+  };
+
+  mediaIndex.set(params.sha256, record);
+  try {
+    await persistIndexStrict();
+  } catch (err) {
+    // Roll back disk storage write if database/index persistence fails
+    mediaIndex.delete(params.sha256);
+    await fs.promises.unlink(destOriginalPath).catch(() => {});
+    throw new Error(
+      `Failed to persist media database record: ${err instanceof Error ? err.message : 'Disk index write error'}`
+    );
+  }
+
+  logDiag('Database record created', {
+    hashPrefix: shortHash,
+    url: record.originalUrl,
+  });
+
+  // Generate WebP thumbnail / video poster asynchronously without delaying upload completion
+  triggerAsyncThumbnail(record);
+
+  return { record, deduplicated: false };
+}
+
 export async function handleMediaUpload(req: Request, res: Response): Promise<void> {
+  logDiag('Upload request received', {
+    method: req.method,
+    path: req.path,
+    contentType: req.headers['content-type'] || '',
+    contentLength: req.headers['content-length'] || 'unknown',
+  });
+
   let caller: VerifiedFirebaseUser | null = null;
   try {
-    caller = await verifyProductAdminCaller(req, res);
+    caller = await verifyUploadAdmin(req, res);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Authentication check failed.';
     if (!res.headersSent) {
-      res.status(401).json({ ok: false, error: msg });
+      sendJsonError(res, 401, 'AUTH_CHECK_ERROR', msg, 'Authentication check failed');
     }
     return;
   }
@@ -377,15 +599,15 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
 
   const contentType = (req.headers['content-type'] || '').toLowerCase();
   if (!contentType.includes('multipart/form-data')) {
-    res.status(400).json({
-      ok: false,
-      code: 'INVALID_MULTIPART',
-      error: 'Upload request must use multipart/form-data.',
-    });
+    sendJsonError(
+      res,
+      400,
+      'INVALID_MULTIPART',
+      'Upload request must use multipart/form-data.'
+    );
     return;
   }
 
-  // Allow long-running streaming uploads (e.g., up to 80MB video on slow links)
   req.setTimeout(0);
   res.setTimeout(0);
 
@@ -409,12 +631,12 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
     }
   };
 
-  const sendError = (status: number, code: string, error: string) => {
+  const abortWithError = (status: number, code: string, details: string) => {
     if (responded) return;
     responded = true;
     cleanupTemp();
     if (!res.writableEnded) {
-      res.status(status).json({ ok: false, code, error });
+      sendJsonError(res, status, code, details);
     }
   };
 
@@ -441,7 +663,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       },
     });
   } catch {
-    sendError(400, 'BAD_MULTIPART_HEADER', 'Malformed multipart/form-data boundary.');
+    abortWithError(400, 'BAD_MULTIPART_HEADER', 'Malformed multipart/form-data boundary.');
     return;
   }
 
@@ -466,7 +688,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
     if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_MIME_TYPES.has(declaredMime)) {
       streamRejected = true;
       fileStream.resume();
-      sendError(
+      abortWithError(
         415,
         'UNSUPPORTED_MEDIA_TYPE',
         `Unsupported file "${displayName}". Allowed formats: JPG, JPEG, PNG, WEBP, MP4, WEBM.`
@@ -477,7 +699,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
     if (declaredMime && !ALLOWED_MIME_TYPES.has(declaredMime) && declaredMime !== 'application/octet-stream') {
       streamRejected = true;
       fileStream.resume();
-      sendError(
+      abortWithError(
         415,
         'UNSUPPORTED_MEDIA_TYPE',
         `Unsupported MIME type "${declaredMime}" for "${displayName}".`
@@ -489,6 +711,13 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
     const expectedIsImage = looksLikeImgExt || looksLikeImgMime;
     const expectedKind: 'image' | 'video' = expectedIsVideo && !expectedIsImage ? 'video' : 'image';
     const maxBytes = expectedKind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+
+    logDiag('File validation completed', {
+      kind: expectedKind,
+      fileName: displayName,
+      declaredMime,
+      maxBytes,
+    });
 
     tempPath = resolveConfinedPath(TMP_DIR, `${crypto.randomUUID()}.part`);
     writeStream = fs.createWriteStream(tempPath, { flags: 'wx' });
@@ -515,7 +744,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
         streamRejected = true;
         fileStream.unpipe();
         fileStream.resume();
-        sendError(
+        abortWithError(
           413,
           'FILE_TOO_LARGE',
           `File "${displayName}" exceeds maximum upload size (${Math.round(maxBytes / (1024 * 1024))} MB).`
@@ -531,7 +760,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
           sizeLimitExceeded = true;
           streamRejected = true;
           fileStream.resume();
-          sendError(
+          abortWithError(
             413,
             'FILE_TOO_LARGE',
             `${expectedKind === 'video' ? 'Video' : 'Image'} "${displayName}" exceeds ${Math.round(
@@ -554,10 +783,10 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
             if (!magicVerified) {
               streamRejected = true;
               fileStream.resume();
-              sendError(
+              abortWithError(
                 415,
                 'INVALID_FILE_SIGNATURE',
-                `Invalid file content for "${displayName}". Magic bytes do not match a real JPG, PNG, WEBP, MP4, or WEBM file.`
+                `Invalid file content for "${displayName}". Magic bytes do not match a valid JPG, PNG, WEBP, MP4, or WEBM file.`
               );
               resolve();
               return;
@@ -568,7 +797,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
             ) {
               streamRejected = true;
               fileStream.resume();
-              sendError(
+              abortWithError(
                 415,
                 'MIME_EXTENSION_MISMATCH',
                 `File "${displayName}" extension/MIME (${expectedKind}) does not match actual binary signature (${magicVerified.mimeType}).`
@@ -608,7 +837,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
               return;
             }
             if (bytesReceived === 0) {
-              sendError(400, 'EMPTY_FILE', `File "${displayName}" is empty (0 bytes).`);
+              abortWithError(400, 'EMPTY_FILE', `File "${displayName}" is empty (0 bytes).`);
               resolve();
               return;
             }
@@ -617,7 +846,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
               magicVerified = detectMagicMediaType(combined);
             }
             if (!magicVerified) {
-              sendError(
+              abortWithError(
                 415,
                 'INVALID_FILE_SIGNATURE',
                 `File "${displayName}" is not a valid image or video binary.`
@@ -627,81 +856,24 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
             }
 
             const sha256 = hasher.digest('hex');
-            const existing = mediaIndex.get(sha256);
-            if (existing) {
-              const existingOrigPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
-              if (fs.existsSync(existingOrigPath)) {
-                cleanupTemp();
-                if (existing.thumbnailStatus !== 'ready') {
-                  triggerAsyncThumbnail(existing);
-                }
-                responded = true;
-                res.status(200).json({
-                  ok: true,
-                  status: 'completed',
-                  deduplicated: true,
-                  reused: true,
-                  hash: existing.hash,
-                  kind: existing.kind,
-                  mimeType: existing.mimeType,
-                  fileName: displayName,
-                  originalUrl: existing.originalUrl,
-                  thumbUrl: existing.thumbUrl,
-                  sizeBytes: existing.sizeBytes,
-                  thumbSizeBytes: existing.thumbSizeBytes,
-                  thumbnailStatus: existing.thumbnailStatus,
-                  uploadedAt: existing.createdAt,
-                });
-                resolve();
-                return;
-              }
-            }
-
-            const shortHash = sha256.slice(0, 16);
-            const originalFilename = `${shortHash}_${safeStem}${magicVerified.canonicalExt}`;
-            const thumbFilename = `${shortHash}.webp`;
-            const destOriginalPath = resolveConfinedPath(ORIGINALS_DIR, originalFilename);
-
-            await moveFileSafe(tempPath, destOriginalPath);
+            const currentTmp = tempPath;
             tempPath = '';
             writeStream = null;
 
-            const record: MediaIndexRecord = {
-              hash: sha256,
-              kind: magicVerified.kind,
-              mimeType: magicVerified.mimeType,
-              originalFilename,
-              thumbFilename,
+            const { record, deduplicated } = await finalizeTempUploadToStorage({
+              tempPath: currentTmp,
+              sha256,
+              magic: magicVerified,
               displayName,
-              originalUrl: `/media/originals/${encodeURIComponent(originalFilename)}`,
-              thumbUrl: `/media/thumbs/${encodeURIComponent(thumbFilename)}`,
+              safeStem,
               sizeBytes: bytesReceived,
-              thumbnailStatus: 'processing',
-              uploadedByUid: caller!.uid,
-              createdAt: new Date().toISOString(),
-            };
-
-            mediaIndex.set(sha256, record);
-            await schedulePersistIndex();
-
-            // Generate WebP thumbnail / video poster asynchronously without delaying upload completion
-            triggerAsyncThumbnail(record);
+              uid: caller!.uid,
+            });
 
             responded = true;
-            res.status(201).json({
-              ok: true,
-              status: 'completed',
-              deduplicated: false,
-              reused: false,
-              hash: record.hash,
-              kind: record.kind,
-              mimeType: record.mimeType,
-              fileName: record.displayName,
-              originalUrl: record.originalUrl,
-              thumbUrl: record.thumbUrl,
-              sizeBytes: record.sizeBytes,
-              thumbnailStatus: record.thumbnailStatus,
-              uploadedAt: record.createdAt,
+            sendJsonSuccess(res, deduplicated ? 200 : 201, record, {
+              deduplicated,
+              displayName,
             });
             resolve();
           } catch (err) {
@@ -714,20 +886,20 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
 
   bb.on('filesLimit', () => {
     if (!responded) {
-      sendError(400, 'TOO_MANY_FILES', 'Upload requests accept one file per multipart transfer.');
+      abortWithError(400, 'TOO_MANY_FILES', 'Upload requests accept one file per multipart transfer.');
     }
   });
 
   bb.on('error', (err) => {
     if (!responded && !aborted) {
       const msg = err instanceof Error ? err.message : 'Multipart stream parsing failed.';
-      sendError(400, 'MULTIPART_PARSE_ERROR', msg);
+      abortWithError(400, 'MULTIPART_PARSE_ERROR', msg);
     }
   });
 
   bb.on('close', async () => {
     if (!fileSeen && !responded && !aborted) {
-      sendError(400, 'NO_FILE_PROVIDED', 'No file field received in multipart upload request.');
+      abortWithError(400, 'NO_FILE_PROVIDED', 'No file field received in multipart upload request.');
       return;
     }
     if (fileProcessPromise) {
@@ -736,7 +908,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       } catch (err) {
         if (!responded && !aborted) {
           const msg = err instanceof Error ? err.message : 'Server storage failed while saving upload.';
-          sendError(500, 'STORAGE_WRITE_FAILED', msg);
+          abortWithError(500, 'STORAGE_WRITE_FAILED', msg);
         }
       }
     }
@@ -745,31 +917,261 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
   req.pipe(bb);
 }
 
+// Chunked multipart upload endpoint for large files (> 16MB, up to 80MB) so proxy body limits never trigger 413 HTML
+export async function handleMediaChunkUpload(req: Request, res: Response): Promise<void> {
+  const caller = await verifyUploadAdmin(req, res);
+  if (!caller) return;
+
+  const contentType = (req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.includes('multipart/form-data')) {
+    sendJsonError(res, 400, 'INVALID_MULTIPART', 'Chunk upload request must use multipart/form-data.');
+    return;
+  }
+
+  req.setTimeout(0);
+  res.setTimeout(0);
+
+  const fields: Record<string, string> = {};
+  const chunkBuffers: Buffer[] = [];
+  let chunkTooLarge = false;
+
+  let bb: ReturnType<typeof Busboy>;
+  try {
+    bb = Busboy({
+      headers: req.headers,
+      limits: {
+        files: 1,
+        fields: 10,
+        fileSize: MAX_CHUNK_BYTES,
+      },
+    });
+  } catch {
+    sendJsonError(res, 400, 'BAD_MULTIPART_HEADER', 'Malformed multipart/form-data chunk header.');
+    return;
+  }
+
+  bb.on('field', (name, val) => {
+    fields[name] = String(val || '').slice(0, 200);
+  });
+
+  bb.on('file', (_fieldname, stream) => {
+    stream.on('limit', () => {
+      chunkTooLarge = true;
+      stream.resume();
+    });
+    stream.on('data', (d: Buffer) => {
+      if (!chunkTooLarge) chunkBuffers.push(d);
+    });
+  });
+
+  bb.on('error', (err) => {
+    sendJsonError(res, 400, 'CHUNK_PARSE_ERROR', err instanceof Error ? err.message : 'Chunk parsing failed.');
+  });
+
+  bb.on('close', async () => {
+    try {
+      if (chunkTooLarge) {
+        sendJsonError(res, 413, 'CHUNK_TOO_LARGE', 'Individual upload chunk exceeds 16 MB limit.');
+        return;
+      }
+
+      const uploadId = String(fields.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const chunkIndex = Number(fields.chunkIndex);
+      const totalChunks = Number(fields.totalChunks);
+      const rawFileName = fields.fileName || 'upload.mp4';
+      const declaredMime = (fields.mimeType || '').toLowerCase().trim();
+
+      if (
+        !uploadId ||
+        uploadId.length < 6 ||
+        !Number.isInteger(chunkIndex) ||
+        !Number.isInteger(totalChunks) ||
+        chunkIndex < 0 ||
+        totalChunks < 1 ||
+        totalChunks > 64 ||
+        chunkIndex >= totalChunks
+      ) {
+        sendJsonError(res, 400, 'INVALID_CHUNK_METADATA', 'Invalid uploadId, chunkIndex, or totalChunks.');
+        return;
+      }
+
+      const chunkBuf = Buffer.concat(chunkBuffers);
+      if (chunkBuf.length === 0) {
+        sendJsonError(res, 400, 'EMPTY_CHUNK', 'Chunk payload is empty.');
+        return;
+      }
+
+      let session = chunkSessions.get(uploadId);
+      if (chunkIndex === 0 && !session) {
+        const { displayName, safeStem, ext } = sanitizeDisplayAndStem(rawFileName);
+        if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_MIME_TYPES.has(declaredMime)) {
+          sendJsonError(
+            res,
+            415,
+            'UNSUPPORTED_MEDIA_TYPE',
+            `Unsupported file "${displayName}". Allowed: JPG, JPEG, PNG, WEBP, MP4, WEBM.`
+          );
+          return;
+        }
+        const expectedKind: 'image' | 'video' =
+          ['.mp4', '.webm'].includes(ext) || declaredMime.startsWith('video/') ? 'video' : 'image';
+        const maxBytes = expectedKind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+        const partPath = resolveConfinedPath(TMP_DIR, `chunk_${uploadId}.part`);
+        session = {
+          uploadId,
+          uid: caller.uid,
+          displayName,
+          safeStem,
+          expectedKind,
+          maxBytes,
+          totalChunks,
+          nextChunkIndex: 0,
+          bytesReceived: 0,
+          partPath,
+          magicVerified: null,
+          createdAt: Date.now(),
+        };
+        chunkSessions.set(uploadId, session);
+      }
+
+      if (!session || session.uid !== caller.uid) {
+        sendJsonError(res, 400, 'CHUNK_SESSION_NOT_FOUND', 'Chunk upload session expired or missing.');
+        return;
+      }
+
+      if (chunkIndex !== session.nextChunkIndex) {
+        sendJsonError(
+          res,
+          409,
+          'CHUNK_OUT_OF_ORDER',
+          `Expected chunk ${session.nextChunkIndex}, received chunk ${chunkIndex}.`
+        );
+        return;
+      }
+
+      if (session.bytesReceived + chunkBuf.length > session.maxBytes) {
+        chunkSessions.delete(uploadId);
+        await fs.promises.unlink(session.partPath).catch(() => {});
+        sendJsonError(
+          res,
+          413,
+          'FILE_TOO_LARGE',
+          `File "${session.displayName}" exceeds ${Math.round(session.maxBytes / (1024 * 1024))} MB limit.`
+        );
+        return;
+      }
+
+      if (chunkIndex === 0) {
+        const magic = detectMagicMediaType(chunkBuf.subarray(0, 32));
+        if (!magic || magic.kind !== session.expectedKind) {
+          chunkSessions.delete(uploadId);
+          sendJsonError(
+            res,
+            415,
+            'INVALID_FILE_SIGNATURE',
+            `Invalid file signature for "${session.displayName}".`
+          );
+          return;
+        }
+        session.magicVerified = magic;
+      }
+
+      await fs.promises.appendFile(session.partPath, chunkBuf);
+      session.bytesReceived += chunkBuf.length;
+      session.nextChunkIndex += 1;
+
+      if (session.nextChunkIndex < session.totalChunks) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.status(200).json({
+          success: true,
+          ok: true,
+          status: 'chunk_received',
+          chunkIndex,
+          totalChunks: session.totalChunks,
+          bytesReceived: session.bytesReceived,
+        });
+        return;
+      }
+
+      // Final chunk arrived — compute SHA-256 and finalize atomically
+      chunkSessions.delete(uploadId);
+      const sha256 = await new Promise<string>((resolve, reject) => {
+        const h = crypto.createHash('sha256');
+        const rs = fs.createReadStream(session!.partPath);
+        rs.on('data', (d) => h.update(d));
+        rs.on('error', reject);
+        rs.on('end', () => resolve(h.digest('hex')));
+      });
+
+      const { record, deduplicated } = await finalizeTempUploadToStorage({
+        tempPath: session.partPath,
+        sha256,
+        magic: session.magicVerified!,
+        displayName: session.displayName,
+        safeStem: session.safeStem,
+        sizeBytes: session.bytesReceived,
+        uid: caller.uid,
+      });
+
+      sendJsonSuccess(res, deduplicated ? 200 : 201, record, {
+        deduplicated,
+        displayName: session.displayName,
+      });
+    } catch (err) {
+      sendJsonError(
+        res,
+        500,
+        'CHUNK_FINALIZE_FAILED',
+        err instanceof Error ? err.message : 'Failed to finalize chunked upload.'
+      );
+    }
+  });
+
+  req.pipe(bb);
+}
+
+export async function handleCancelChunkUpload(req: Request, res: Response): Promise<void> {
+  const caller = await verifyUploadAdmin(req, res);
+  if (!caller) return;
+  const uploadId = String(req.params.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const session = chunkSessions.get(uploadId);
+  if (session && session.uid === caller.uid) {
+    chunkSessions.delete(uploadId);
+    await fs.promises.unlink(session.partPath).catch(() => {});
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.status(200).json({ success: true, ok: true, message: 'Upload session cleaned up.' });
+}
+
 export async function handleCheckDuplicateMedia(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await verifyUploadAdmin(req, res);
   if (!caller) return;
 
   const { sha256 } = (req.body || {}) as { sha256?: string };
   const cleanHash = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
   if (!/^[a-f0-9]{64}$/.test(cleanHash)) {
-    res.status(400).json({ ok: false, error: 'Valid 64-char SHA-256 hex digest required.' });
+    sendJsonError(res, 400, 'INVALID_SHA256', 'Valid 64-char SHA-256 hex digest required.');
     return;
   }
 
-  const existing = mediaIndex.get(cleanHash);
+  let existing = mediaIndex.get(cleanHash);
   if (!existing) {
-    res.json({ ok: true, exists: false });
+    syncIndexFromDisk();
+    existing = mediaIndex.get(cleanHash);
+  }
+  if (!existing) {
+    res.json({ success: true, ok: true, exists: false });
     return;
   }
 
   try {
     const origPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
     if (!fs.existsSync(origPath)) {
-      res.json({ ok: true, exists: false });
+      res.json({ success: true, ok: true, exists: false });
       return;
     }
   } catch {
-    res.json({ ok: true, exists: false });
+    res.json({ success: true, ok: true, exists: false });
     return;
   }
 
@@ -778,6 +1180,7 @@ export async function handleCheckDuplicateMedia(req: Request, res: Response): Pr
   }
 
   res.json({
+    success: true,
     ok: true,
     exists: true,
     media: {
@@ -785,8 +1188,11 @@ export async function handleCheckDuplicateMedia(req: Request, res: Response): Pr
       kind: existing.kind,
       mimeType: existing.mimeType,
       fileName: existing.displayName,
+      url: existing.originalUrl,
       originalUrl: existing.originalUrl,
       thumbUrl: existing.thumbUrl,
+      storageKey: existing.originalFilename,
+      size: existing.sizeBytes,
       sizeBytes: existing.sizeBytes,
       thumbSizeBytes: existing.thumbSizeBytes,
       thumbnailStatus: existing.thumbnailStatus,
@@ -796,33 +1202,37 @@ export async function handleCheckDuplicateMedia(req: Request, res: Response): Pr
 }
 
 export async function handleGetMediaStatus(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await verifyUploadAdmin(req, res);
   if (!caller) return;
 
   const cleanHash = String(req.params.hash || '').trim().toLowerCase();
-  const existing = mediaIndex.get(cleanHash);
+  let existing = mediaIndex.get(cleanHash);
   if (!existing) {
-    res.status(404).json({ ok: false, error: 'Media record not found.' });
+    syncIndexFromDisk();
+    existing = mediaIndex.get(cleanHash);
+  }
+  if (!existing) {
+    sendJsonError(res, 404, 'MEDIA_NOT_FOUND', 'Media record not found.');
     return;
   }
 
-  res.json({ ok: true, media: existing });
+  res.json({ success: true, ok: true, media: existing });
 }
 
 export async function handleListMedia(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await verifyUploadAdmin(req, res);
   if (!caller) return;
 
+  syncIndexFromDisk();
   const items = Array.from(mediaIndex.values())
     .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1))
     .slice(0, 100);
-  res.json({ ok: true, count: items.length, items });
+  res.json({ success: true, ok: true, count: items.length, items });
 }
 
 export function createMediaServingRouter(): Router {
   const router = express.Router();
 
-  // Serve WebP thumbnails (awaits in-flight async encoding up to 4s so fast UI renders never hit race-404s)
   router.get('/thumbs/:filename', async (req: Request, res: Response) => {
     const rawName = path.basename(String(req.params.filename || ''));
     if (!/^[a-f0-9]{16}\.webp$/i.test(rawName)) {
@@ -848,16 +1258,37 @@ export function createMediaServingRouter(): Router {
         return;
       }
 
-      // Fallback to original image if thumbnail generation failed for an image record
-      const match = Array.from(mediaIndex.values()).find((r) => r.thumbFilename === rawName);
-      if (match && match.kind === 'image') {
-        const origPath = resolveConfinedPath(ORIGINALS_DIR, match.originalFilename);
-        if (fs.existsSync(origPath)) {
-          res.setHeader('Content-Type', match.mimeType);
-          res.setHeader('Cache-Control', 'public, max-age=300');
+      let match = Array.from(mediaIndex.values()).find((r) => r.thumbFilename === rawName);
+      if (!match) {
+        syncIndexFromDisk();
+        match = Array.from(mediaIndex.values()).find((r) => r.thumbFilename === rawName);
+      }
+
+      if (match) {
+        triggerAsyncThumbnail(match);
+        const spawnedJob = inFlightThumbJobs.get(rawName);
+        if (spawnedJob) {
+          await Promise.race([
+            spawnedJob,
+            new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+          ]);
+        }
+        if (fs.existsSync(thumbPath)) {
+          res.setHeader('Content-Type', 'image/webp');
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.sendFile(origPath);
+          res.sendFile(thumbPath);
           return;
+        }
+        if (match.kind === 'image') {
+          const origPath = resolveConfinedPath(ORIGINALS_DIR, match.originalFilename);
+          if (fs.existsSync(origPath)) {
+            res.setHeader('Content-Type', match.mimeType);
+            res.setHeader('Cache-Control', 'public, max-age=300');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.sendFile(origPath);
+            return;
+          }
         }
       }
     } catch {
@@ -866,7 +1297,6 @@ export function createMediaServingRouter(): Router {
     res.status(404).end();
   });
 
-  // Serve untouched originals with HTTP Range support for MP4/WEBM streaming
   router.use(
     '/originals',
     express.static(ORIGINALS_DIR, {
@@ -886,7 +1316,6 @@ export function createMediaServingRouter(): Router {
     })
   );
 
-  // Clean 404 for missing originals
   router.use((_err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(404).end();
   });

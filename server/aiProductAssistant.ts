@@ -146,15 +146,20 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
 const BOOTSTRAPPED_ADMIN_EMAIL = 'nikzorahfabrics@gmail.com';
 const PRODUCT_STAFF_ROLES = new Set(['super_admin', 'product_manager']);
 
-export async function verifyProductAdminCaller(
-  req: Request,
-  res: Response
-): Promise<VerifiedFirebaseUser | null> {
+export type ProductAdminAuthResult =
+  | { ok: true; caller: VerifiedFirebaseUser }
+  | { ok: false; status: 401 | 403; code: string; details: string };
+
+export async function authenticateProductAdmin(req: Request): Promise<ProductAdminAuthResult> {
   const authHeader = req.headers.authorization || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   if (!match) {
-    res.status(401).json({ error: 'Authentication required. Please sign in as NikZorah Admin.' });
-    return null;
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      details: 'Authentication required. Please sign in as NikZorah Admin.',
+    };
   }
 
   const idToken = match[1].trim();
@@ -163,17 +168,25 @@ export async function verifyProductAdminCaller(
     caller = await verifyFirebaseIdToken(idToken);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Invalid session token.';
-    res.status(401).json({ error: msg });
-    return null;
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_INVALID_OR_EXPIRED',
+      details: msg,
+    };
   }
 
   if (!caller.emailVerified) {
-    res.status(403).json({ error: 'Verified email required for Admin AI actions.' });
-    return null;
+    return {
+      ok: false,
+      status: 403,
+      code: 'EMAIL_NOT_VERIFIED',
+      details: 'Verified email required for Admin actions.',
+    };
   }
 
   if (caller.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-    return caller;
+    return { ok: true, caller };
   }
 
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -186,8 +199,12 @@ export async function verifyProductAdminCaller(
       headers: { Authorization: `Bearer ${idToken}` },
     });
     if (!roleResp.ok) {
-      res.status(403).json({ error: 'Only authorized NikZorah product administrators can use AI listing tools.' });
-      return null;
+      return {
+        ok: false,
+        status: 403,
+        code: 'ADMIN_ROLE_REQUIRED',
+        details: 'Only authorized NikZorah product administrators can upload product media.',
+      };
     }
     const roleDoc = (await roleResp.json()) as {
       fields?: {
@@ -198,14 +215,34 @@ export async function verifyProductAdminCaller(
     const isActive = Boolean(roleDoc.fields?.active?.booleanValue);
     const roleName = roleDoc.fields?.role?.stringValue || '';
     if (!isActive || !PRODUCT_STAFF_ROLES.has(roleName)) {
-      res.status(403).json({ error: 'Insufficient admin permissions (super_admin or product_manager required).' });
-      return null;
+      return {
+        ok: false,
+        status: 403,
+        code: 'INSUFFICIENT_ADMIN_ROLE',
+        details: 'Insufficient admin permissions (super_admin or product_manager required).',
+      };
     }
-    return caller;
+    return { ok: true, caller };
   } catch {
-    res.status(403).json({ error: 'Unable to verify staff permissions.' });
+    return {
+      ok: false,
+      status: 403,
+      code: 'STAFF_ROLE_CHECK_FAILED',
+      details: 'Unable to verify staff permissions right now.',
+    };
+  }
+}
+
+export async function verifyProductAdminCaller(
+  req: Request,
+  res: Response
+): Promise<VerifiedFirebaseUser | null> {
+  const result = await authenticateProductAdmin(req);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.details, code: result.code });
     return null;
   }
+  return result.caller;
 }
 
 // --- Firestore REST Commit Sync for Persistent Background Jobs ---
