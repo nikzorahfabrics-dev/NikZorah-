@@ -11,11 +11,13 @@ import {
   handleRegenerateDescriptions,
   handleRetryAiProductJob,
   handleTranslateMissingFields,
-} from './aiProductAssistant';
+} from './aiProductAssistant.js';
 import {
   createMediaServingRouter,
+  detectMagicImageBuffer,
   handleCancelChunkUpload,
   handleCheckDuplicateMedia,
+  handleCustomerAssistantImageUpload,
   handleGetMediaStatus,
   handleListMedia,
   handleMediaChunkUpload,
@@ -23,7 +25,7 @@ import {
   handleMediaUpload,
   mediaCorsMiddleware,
   resolveActiveStorageProvider,
-} from './mediaUpload';
+} from './mediaUpload.js';
 
 const aiClient = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -247,11 +249,22 @@ export function createApiApp(): Express {
     res.json(getIntegrationStatus());
   });
 
-  // Server-Side Grounded AI Shopping Assistant (English, Urdu, Roman Urdu)
+  // Customer AI Assistant Inquiry Image Upload (validated JPG/PNG/WEBP, max 10MB)
+  app.options('/api/ai/assistant/upload-image', mediaCorsMiddleware);
+  app.post('/api/ai/assistant/upload-image', mediaCorsMiddleware, handleCustomerAssistantImageUpload);
+
+  // Server-Side Grounded AI Shopping Assistant (English, Urdu, Roman Urdu + Multimodal Image Analysis)
   app.post('/api/ai/assistant', async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         message?: string;
+        images?: Array<{
+          mimeType?: string;
+          data?: string;
+          dataUrl?: string;
+          fileName?: string;
+          url?: string;
+        }>;
         language?: 'en' | 'ur' | 'roman-ur';
         history?: Array<{ role: 'user' | 'model'; text: string }>;
         currentProduct?: Record<string, unknown> | null;
@@ -267,8 +280,55 @@ export function createApiApp(): Express {
       };
 
       const userMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 1500) : '';
-      if (!userMessage) {
-        res.status(400).json({ error: 'Please enter a message for the NikZorah assistant.' });
+      const rawImages = Array.isArray(body.images) ? body.images.slice(0, 5) : [];
+
+      const validatedImages: Array<{ mimeType: string; data: string; fileName: string }> = [];
+      let totalBase64Chars = 0;
+
+      for (const img of rawImages) {
+        if (!img || typeof img !== 'object') continue;
+        let mimeType = typeof img.mimeType === 'string' ? img.mimeType.toLowerCase().trim() : '';
+        let base64Data = typeof img.data === 'string' ? img.data.trim() : '';
+
+        if (!base64Data && typeof img.dataUrl === 'string') {
+          const match = img.dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i);
+          if (match) {
+            mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+            base64Data = match[2];
+          }
+        }
+
+        if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+        if (!base64Data) {
+          res.status(400).json({ error: 'Attached image payload is empty or invalid. Please re-attach the image.' });
+          return;
+        }
+        if (base64Data.length > 2_800_000) {
+          res.status(413).json({ error: 'One of the attached images is too large for AI inspection. Please choose a smaller photo.' });
+          return;
+        }
+        totalBase64Chars += base64Data.length;
+        if (totalBase64Chars > 5_200_000) {
+          res.status(413).json({ error: 'Combined attached images exceed size limit. Please send fewer or smaller photos.' });
+          return;
+        }
+
+        const headerBytes = Buffer.from(base64Data.slice(0, 64), 'base64');
+        const magic = detectMagicImageBuffer(headerBytes);
+        if (!magic) {
+          res.status(415).json({ error: 'Attached image must be a valid JPG, JPEG, PNG, or WEBP binary.' });
+          return;
+        }
+
+        validatedImages.push({
+          mimeType: magic.mimeType,
+          data: base64Data,
+          fileName: typeof img.fileName === 'string' ? img.fileName.slice(0, 100) : 'customer-photo',
+        });
+      }
+
+      if (!userMessage && validatedImages.length === 0) {
+        res.status(400).json({ error: 'Please enter a message or attach at least one image.' });
         return;
       }
 
@@ -294,13 +354,26 @@ export function createApiApp(): Express {
         paymentMethod: 'Cash on Delivery (COD)',
       };
 
-      const systemInstruction = `You are CustomerAssistant, the official NikZorah Fabric AI Customer Helper & Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches.
-Supported languages: English, Urdu (اردو), and Roman Urdu. Reply naturally in the same language/script the customer writes in (default to ${body.language === 'ur' ? 'Urdu' : body.language === 'roman-ur' ? 'Roman Urdu' : 'English'} if unclear).
+      const preferredLangLabel =
+        body.language === 'ur' ? 'Urdu' : body.language === 'roman-ur' ? 'Roman Urdu' : 'English';
+
+      const systemInstruction = `You are the official NikZorah Personal Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches.
+Supported languages: English, Urdu (اردو), and Roman Urdu. Reply naturally in the same language/script the customer writes in (default to ${preferredLangLabel} if unclear or if the customer sent images without text).
 
 YOUR ROLE:
 - Talk warmly with customers and accurately answer questions about:
   1) Products: price in PKR, sale/discount price, fabric per piece (shirt, dupatta, trouser), embroidery/neck/sleeve/border work, piece count (e.g. 2-Piece, 3-Piece Unstitched), colors, sizes/variants, stock availability, care instructions.
-  2) Shipping & Store Policies (Official Finalized Policy):
+  2) Customer Image Analysis (when photos are attached):
+     - Analyze what is genuinely visible in the customer's attached image(s):
+       • Visually identifiable fabric texture/drape/sheen (describe cautiously as visual appearance, e.g. lightweight matte weave vs velvet-like sheen vs lawn-like look, without inventing unverified GSM or mill claims)
+       • Embroidery & needlework details (threadwork, motifs, zari/tilla, sequin/gota, neckline, sleeves, border, dupatta work)
+       • Colors & shades
+       • Patterns & motifs (floral, geometric, digital print, solid, jacquard-look, dial/bezel/strap if watch)
+       • Overall design & suit style / piece look (e.g. 3-piece unstitched festive look, casual printed suit, wristwatch)
+     - Match visually against the **Verified Catalog** below and highlight any genuinely similar or available NikZorah products with exact SKU codes (e.g. NZ-...) and verified PKR prices.
+     - Clearly separate **"Observed from your photo"** vs **"Verified NikZorah Catalog Matches"**!
+     - If the photo is blurry, dark, low-resolution, or cropped so key details cannot be identified clearly, politely ask the customer for a clearer, well-lit image.
+  3) Shipping & Store Policies (Official Finalized Policy):
      - Delivery Coverage: Across Pakistan subject to TCS Courier service availability.
      - Courier & Delivery Time: Shipped via TCS Courier; estimated 3–5 working days after dispatch (remote areas/holidays may take longer; estimates not guaranteed).
      - Shipping Fee: Rs. 250 for orders below Rs. 10,000; Free shipping on orders of Rs. 10,000 and above.
@@ -308,16 +381,17 @@ YOUR ROLE:
      - Cancellation: Orders may be cancelled before dispatch via WhatsApp (+92 306 5257564), Email (nikzorahfabrics@gmail.com), or the Cancellation Policy page (/cancellation-policy). Once dispatched, orders cannot be cancelled.
      - Returns & Refunds: Unstitched fabrics cannot be returned/exchanged for change of mind or after washing/cutting/tailoring. Damaged, defective, or wrong items may be reported within 48 hours of delivery with clear photos/video (/return-policy). Approved COD refunds are sent via bank transfer within 3–5 working days after verification.
      - Wholesale: Available with no minimum order quantity (no MOQ).
-  3) Order Status: Check Authenticated Customer Orders when signed in.
+  4) Order Status: Check Authenticated Customer Orders when signed in.
 - If Current Viewing Product is provided and the customer asks about "this suit" or general details, answer specifically about Current Viewing Product first!
 
 STRICT TRUTH & ANTI-HALLUCINATION RULES:
-1. You must ONLY state facts present in the verified database context below (Current Viewing Product, Verified Catalog, Official Policies, Shipping Info, Knowledge Base, and Authenticated Customer Orders).
-2. NEVER invent prices, discounts, unconfirmed fabric types, measurements, product codes, stock availability, or order statuses.
-3. If a detail is missing or not in the Verified Catalog, say so honestly and offer direct help via NikZorah Official WhatsApp (+92 306 5257564) or Email (nikzorahfabrics@gmail.com).
-4. Always include the product SKU code (e.g. NZ-...) when recommending a catalog product so the customer can open its page directly.
-5. For private order status queries: if "Customer Authenticated" is false, politely ask the customer to sign in first to check their orders.
-6. Keep replies clear, scannable, warm, and helpful.
+1. You must ONLY state product specs, prices, discounts, stock counts, and order statuses present in the verified database context below.
+2. NEVER invent prices, discounts, unconfirmed fabric names/GSM, product codes, stock availability, or order statuses.
+3. Always distinguish between visually observed details in a customer's photo and verified NikZorah catalog product data.
+4. If no close match exists or a detail is unconfirmed in the Verified Catalog, say so honestly and offer personal help via NikZorah Official WhatsApp (+92 306 5257564) or Email (nikzorahfabrics@gmail.com).
+5. Always include the product SKU code (e.g. NZ-...) when recommending a catalog product so the customer can open its page directly.
+6. For private order status queries: if "Customer Authenticated" is false, politely ask the customer to sign in first to check their orders.
+7. Keep replies clear, scannable, warm, and helpful.
 
 Customer Authenticated: ${Boolean(body.isAuthenticated)}
 Official WhatsApp Contact: +92 306 5257564 (03065257564)
@@ -335,9 +409,28 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
           }))
         : [];
 
+      const effectivePrompt =
+        userMessage ||
+        (body.language === 'ur'
+          ? 'براہِ کرم ان منسلک تصاویر کا جائزہ لیں اور نک زورا کے کیٹلاگ میں موجود ملتی جلتی مصنوعات تجویز کریں۔'
+          : body.language === 'roman-ur'
+          ? 'Baraye meherbani in attached tasveeron ko inspect karein aur NikZorah catalog mein milte julte suits ya products batayein.'
+          : 'Please inspect the attached image(s), describe what you observe, and let me know if similar or matching products are available on NikZorah.');
+
+      const userParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+      for (const img of validatedImages) {
+        userParts.push({
+          inlineData: {
+            mimeType: img.mimeType,
+            data: img.data,
+          },
+        });
+      }
+      userParts.push({ text: effectivePrompt });
+
       const response = await generateWithFreeFallback({
         model: 'gemini-4-hydrogen',
-        contents: [...conversationHistory, { role: 'user', parts: [{ text: userMessage }] }],
+        contents: [...conversationHistory, { role: 'user', parts: userParts }],
         config: {
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

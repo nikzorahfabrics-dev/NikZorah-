@@ -1,4 +1,11 @@
-import type { IntegrationFeatureFlags } from '../config/featureFlags';
+export interface IntegrationFeatureFlags {
+  cod: boolean;
+  jazzcash: boolean;
+  easypaisa: boolean;
+  stripe: boolean;
+  raast: boolean;
+  tcsCourier: boolean;
+}
 
 export type Language = 'en' | 'ur';
 export type ThemeMode = 'light' | 'dark';

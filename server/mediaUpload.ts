@@ -5,9 +5,12 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import Busboy from 'busboy';
-import { authenticateProductAdmin, type VerifiedFirebaseUser } from './aiProductAssistant';
+import { authenticateProductAdmin, type VerifiedFirebaseUser } from './aiProductAssistant.js';
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename =
+  typeof import.meta !== 'undefined' && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.join(process.cwd(), 'server', 'mediaUpload.ts');
 const __dirname = path.dirname(__filename);
 
 export const MAX_IMAGE_BYTES = 18 * 1024 * 1024; // 18 MB untouched original limit
@@ -101,9 +104,14 @@ function logDiag(stage: string, meta: Record<string, unknown>): void {
 }
 
 function ensureUploadDirs(): void {
-  fs.mkdirSync(ORIGINALS_DIR, { recursive: true });
-  fs.mkdirSync(THUMBS_DIR, { recursive: true });
-  fs.mkdirSync(TMP_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(ORIGINALS_DIR, { recursive: true });
+    fs.mkdirSync(THUMBS_DIR, { recursive: true });
+    fs.mkdirSync(TMP_DIR, { recursive: true });
+  } catch (err) {
+    console.warn('[MediaUpload] Upload directory init skipped:', err instanceof Error ? err.message : err);
+    return;
+  }
 
   // Clean up stale abandoned temp files (> 2 hours old)
   try {
@@ -143,7 +151,11 @@ function syncIndexFromDisk(): void {
   }
 }
 
-ensureUploadDirs();
+try {
+  ensureUploadDirs();
+} catch {
+  // Lazy retry occurs during upload requests
+}
 
 function persistIndexStrict(): Promise<void> {
   const snapshot: Record<string, MediaIndexRecord> = {};
@@ -243,6 +255,12 @@ function detectMagicMediaType(header: Buffer): MagicDetection | null {
   }
 
   return null;
+}
+
+export function detectMagicImageBuffer(header: Buffer): MagicDetection | null {
+  const detected = detectMagicMediaType(header);
+  if (!detected || detected.kind !== 'image') return null;
+  return detected;
 }
 
 async function moveFileSafe(src: string, dest: string): Promise<void> {
@@ -567,7 +585,12 @@ async function uploadBufferToVercelBlob(params: {
   if (!resp.ok) {
     throw new Error(`Vercel Blob upload failed (HTTP ${resp.status}): ${text.slice(0, 200)}`);
   }
-  const parsed = JSON.parse(text) as { url?: string; downloadUrl?: string };
+  let parsed: { url?: string; downloadUrl?: string } = {};
+  try {
+    parsed = JSON.parse(text) as { url?: string; downloadUrl?: string };
+  } catch {
+    throw new Error('Vercel Blob returned a non-JSON response.');
+  }
   if (!parsed.url) {
     throw new Error('Vercel Blob response did not return a public URL.');
   }
@@ -604,7 +627,12 @@ async function uploadBufferToCloudinary(params: {
   if (!resp.ok) {
     throw new Error(`Cloudinary upload failed (HTTP ${resp.status}): ${text.slice(0, 200)}`);
   }
-  const parsed = JSON.parse(text) as { secure_url?: string };
+  let parsed: { secure_url?: string } = {};
+  try {
+    parsed = JSON.parse(text) as { secure_url?: string };
+  } catch {
+    throw new Error('Cloudinary returned a non-JSON response.');
+  }
   if (!parsed.secure_url) {
     throw new Error('Cloudinary response missing secure_url.');
   }
@@ -916,8 +944,20 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       maxBytes,
     });
 
-    tempPath = resolveConfinedPath(TMP_DIR, `${crypto.randomUUID()}.part`);
-    writeStream = fs.createWriteStream(tempPath, { flags: 'wx' });
+    ensureUploadDirs();
+    try {
+      tempPath = resolveConfinedPath(TMP_DIR, `${crypto.randomUUID()}.part`);
+      writeStream = fs.createWriteStream(tempPath, { flags: 'wx' });
+    } catch (err) {
+      streamRejected = true;
+      fileStream.resume();
+      abortWithError(
+        500,
+        'TEMP_STORAGE_ERROR',
+        err instanceof Error ? err.message : 'Unable to allocate temporary upload storage.'
+      );
+      return;
+    }
     const hasher = crypto.createHash('sha256');
 
     let bytesReceived = 0;
@@ -1125,6 +1165,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
 
 // Chunked multipart upload endpoint for large files (> 16MB, up to 80MB) so proxy body limits never trigger 413 HTML
 export async function handleMediaChunkUpload(req: Request, res: Response): Promise<void> {
+  ensureUploadDirs();
   const caller = await verifyUploadAdmin(req, res);
   if (!caller) return;
 
@@ -1379,15 +1420,17 @@ export async function handleCheckDuplicateMedia(req: Request, res: Response): Pr
     return;
   }
 
-  try {
-    const origPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
-    if (!fs.existsSync(origPath)) {
+  if (!existing.originalUrl.startsWith('https://')) {
+    try {
+      const origPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
+      if (!fs.existsSync(origPath)) {
+        res.json({ success: true, ok: true, exists: false });
+        return;
+      }
+    } catch {
       res.json({ success: true, ok: true, exists: false });
       return;
     }
-  } catch {
-    res.json({ success: true, ok: true, exists: false });
-    return;
   }
 
   if (existing.thumbnailStatus !== 'ready') {
@@ -1531,11 +1574,301 @@ export function createMediaServingRouter(): Router {
     })
   );
 
+  router.get('/customer-temp/:filename', (req: Request, res: Response) => {
+    const rawName = path.basename(String(req.params.filename || ''));
+    if (!/^[a-f0-9]{16}_[a-zA-Z0-9_-]{1,48}\.(?:jpg|jpeg|png|webp)$/i.test(rawName)) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      const customerTempDir = path.join(TMP_DIR, 'customer-inquiries');
+      const resolved = path.resolve(customerTempDir, rawName);
+      if (!resolved.startsWith(customerTempDir + path.sep) || !fs.existsSync(resolved)) {
+        res.status(404).end();
+        return;
+      }
+      const ext = path.extname(rawName).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.sendFile(resolved);
+    } catch {
+      res.status(404).end();
+    }
+  });
+
   router.use((_err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(404).end();
   });
 
   return router;
+}
+
+export const MAX_CUSTOMER_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per customer inquiry photo
+const ALLOWED_CUSTOMER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const ALLOWED_CUSTOMER_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+// Secure customer-facing image attachment upload for Customer AI Assistant inquiries
+export async function handleCustomerAssistantImageUpload(req: Request, res: Response): Promise<void> {
+  ensureUploadDirs();
+  const contentType = (req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.includes('multipart/form-data')) {
+    sendJsonError(res, 400, 'INVALID_MULTIPART', 'Image upload must use multipart/form-data.');
+    return;
+  }
+
+  let responded = false;
+  let aborted = false;
+  let fileSeen = false;
+
+  const abortWithJson = (status: number, code: string, details: string) => {
+    if (responded) return;
+    responded = true;
+    if (!res.writableEnded) {
+      sendJsonError(res, status, code, details);
+    }
+  };
+
+  req.on('aborted', () => {
+    aborted = true;
+  });
+
+  let bb: ReturnType<typeof Busboy>;
+  try {
+    bb = Busboy({
+      headers: req.headers,
+      limits: {
+        files: 1,
+        fields: 4,
+        fileSize: MAX_CUSTOMER_IMAGE_BYTES,
+      },
+    });
+  } catch {
+    abortWithJson(400, 'BAD_MULTIPART_HEADER', 'Malformed multipart upload header.');
+    return;
+  }
+
+  let processPromise: Promise<void> | null = null;
+  let streamRejected = false;
+
+  bb.on('file', (fieldname, fileStream, info) => {
+    if (fileSeen || (fieldname && fieldname !== 'file' && fieldname !== 'image')) {
+      fileStream.resume();
+      return;
+    }
+    fileSeen = true;
+
+    const { displayName, safeStem, ext } = sanitizeDisplayAndStem(info.filename || 'inquiry.jpg');
+    const declaredMime = (info.mimeType || '').toLowerCase().trim();
+
+    if (!ALLOWED_CUSTOMER_IMAGE_EXTS.has(ext) && !ALLOWED_CUSTOMER_IMAGE_MIMES.has(declaredMime)) {
+      streamRejected = true;
+      fileStream.resume();
+      abortWithJson(
+        415,
+        'UNSUPPORTED_IMAGE_TYPE',
+        `Unsupported image "${displayName}". Please attach JPG, JPEG, PNG, or WEBP.`
+      );
+      return;
+    }
+
+    if (declaredMime && !ALLOWED_CUSTOMER_IMAGE_MIMES.has(declaredMime) && declaredMime !== 'application/octet-stream') {
+      streamRejected = true;
+      fileStream.resume();
+      abortWithJson(415, 'UNSUPPORTED_IMAGE_TYPE', `Unsupported image MIME type "${declaredMime}".`);
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let magicVerified: MagicDetection | null = null;
+
+    processPromise = new Promise<void>((resolve, reject) => {
+      fileStream.on('limit', () => {
+        streamRejected = true;
+        fileStream.resume();
+        abortWithJson(
+          413,
+          'IMAGE_TOO_LARGE',
+          `Image "${displayName}" exceeds the 10 MB upload limit.`
+        );
+        resolve();
+      });
+
+      fileStream.on('data', (chunk: Buffer) => {
+        if (aborted || streamRejected) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_CUSTOMER_IMAGE_BYTES) {
+          streamRejected = true;
+          fileStream.resume();
+          abortWithJson(413, 'IMAGE_TOO_LARGE', `Image "${displayName}" exceeds 10 MB limit.`);
+          resolve();
+          return;
+        }
+        chunks.push(chunk);
+        if (!magicVerified && totalBytes >= 12) {
+          const head = Buffer.concat(chunks, Math.min(32, totalBytes));
+          magicVerified = detectMagicImageBuffer(head);
+          if (!magicVerified) {
+            streamRejected = true;
+            fileStream.resume();
+            abortWithJson(
+              415,
+              'INVALID_IMAGE_SIGNATURE',
+              `File "${displayName}" is not a valid JPG, PNG, or WEBP image.`
+            );
+            resolve();
+          }
+        }
+      });
+
+      fileStream.on('error', (err) => {
+        if (!aborted && !streamRejected) {
+          streamRejected = true;
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
+
+      fileStream.on('end', async () => {
+        if (aborted || streamRejected || responded) {
+          resolve();
+          return;
+        }
+        try {
+          if (totalBytes === 0) {
+            abortWithJson(400, 'EMPTY_IMAGE', `Image "${displayName}" is empty.`);
+            resolve();
+            return;
+          }
+          const buffer = Buffer.concat(chunks);
+          if (!magicVerified) {
+            magicVerified = detectMagicImageBuffer(buffer.subarray(0, 32));
+          }
+          if (!magicVerified) {
+            abortWithJson(415, 'INVALID_IMAGE_SIGNATURE', `File "${displayName}" has an invalid image signature.`);
+            resolve();
+            return;
+          }
+
+          const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+          const shortHash = sha256.slice(0, 16);
+          const storageKey = `${shortHash}_${safeStem}${magicVerified.canonicalExt}`;
+          const provider = resolveActiveStorageProvider();
+
+          let publicUrl = '';
+          let storageMode: string = provider;
+
+          if (provider === 'vercel_blob') {
+            const token = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+            const pathname = `nikzorah/customer-inquiries/${storageKey}`;
+            const resp = await fetch(`https://blob.vercel-storage.com/${pathname}`, {
+              method: 'PUT',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'x-api-version': '7',
+                'x-content-type': magicVerified.mimeType,
+                'x-add-random-suffix': '0',
+                'content-type': magicVerified.mimeType,
+              },
+              body: new Uint8Array(buffer),
+            });
+            if (resp.ok) {
+              const parsed = JSON.parse(await resp.text()) as { url?: string };
+              publicUrl = parsed.url || '';
+            }
+          } else if (provider === 'cloudinary') {
+            const cld = await uploadBufferToCloudinary({
+              storageKey: `inquiry_${storageKey}`,
+              kind: 'image',
+              mimeType: magicVerified.mimeType,
+              buffer,
+            });
+            publicUrl = cld.url;
+          } else if (provider === 'local') {
+            const customerTempDir = path.join(TMP_DIR, 'customer-inquiries');
+            await fs.promises.mkdir(customerTempDir, { recursive: true });
+            const destPath = path.resolve(customerTempDir, storageKey);
+            if (!fs.existsSync(destPath)) {
+              await fs.promises.writeFile(destPath, buffer);
+            }
+            publicUrl = `/media/customer-temp/${encodeURIComponent(storageKey)}`;
+          } else {
+            // Vercel without Blob/Cloudinary configured: keep short-lived verified temp file in /tmp
+            const customerTempDir = path.join(TMP_DIR, 'customer-inquiries');
+            await fs.promises.mkdir(customerTempDir, { recursive: true });
+            const destPath = path.resolve(customerTempDir, storageKey);
+            if (!fs.existsSync(destPath)) {
+              await fs.promises.writeFile(destPath, buffer);
+            }
+            storageMode = 'ephemeral_tmp';
+            publicUrl = `tmp://${storageKey}`;
+          }
+
+          responded = true;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.status(200).json({
+            success: true,
+            ok: true,
+            message: 'Inquiry image uploaded and verified',
+            data: {
+              id: shortHash,
+              fileName: displayName,
+              url: publicUrl,
+              mimeType: magicVerified.mimeType,
+              sizeBytes: buffer.length,
+              hash: sha256,
+              storageProvider: storageMode,
+            },
+          });
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+  });
+
+  bb.on('filesLimit', () => {
+    if (!responded) {
+      abortWithJson(400, 'TOO_MANY_FILES', 'Upload one image per transfer.');
+    }
+  });
+
+  bb.on('error', (err) => {
+    if (!responded && !aborted) {
+      abortWithJson(400, 'MULTIPART_PARSE_ERROR', err instanceof Error ? err.message : 'Upload parsing failed.');
+    }
+  });
+
+  bb.on('close', async () => {
+    if (!fileSeen && !responded && !aborted) {
+      abortWithJson(400, 'NO_IMAGE_PROVIDED', 'No image file was attached to the upload request.');
+      return;
+    }
+    if (processPromise) {
+      try {
+        await processPromise;
+      } catch (err) {
+        if (!responded && !aborted) {
+          abortWithJson(
+            500,
+            'INQUIRY_UPLOAD_FAILED',
+            err instanceof Error ? err.message : 'Unable to process inquiry image right now.'
+          );
+        }
+      }
+    }
+  });
+
+  const preBuffered = (req as Request & { rawBody?: Buffer }).rawBody;
+  if (req.readableEnded && Buffer.isBuffer(preBuffered)) {
+    bb.end(preBuffered);
+  } else {
+    req.pipe(bb);
+  }
 }
 
 export async function handleMediaCleanup(req: Request, res: Response): Promise<void> {

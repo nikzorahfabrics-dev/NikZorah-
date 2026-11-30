@@ -17,10 +17,13 @@ import {
   type StagedFullProductOutput,
   type VisionImageInput,
   type VisionMediaInput,
-} from './services/productVisionService';
+} from './services/productVisionService.js';
 import type { AiProductJobStatus } from '../src/types/nikzorah';
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename =
+  typeof import.meta !== 'undefined' && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.join(process.cwd(), 'server', 'aiProductAssistant.ts');
 const __dirname = path.dirname(__filename);
 
 interface FirebaseClientConfig {

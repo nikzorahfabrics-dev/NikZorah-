@@ -1,11 +1,6 @@
-export interface IntegrationFeatureFlags {
-  cod: boolean;
-  jazzcash: boolean;
-  easypaisa: boolean;
-  stripe: boolean;
-  raast: boolean;
-  tcsCourier: boolean;
-}
+import type { IntegrationFeatureFlags } from '../types/nikzorah';
+
+export type { IntegrationFeatureFlags };
 
 export type PaymentGatewayFlagKey = 'cod' | 'jazzcash' | 'easypaisa' | 'stripe' | 'raast';
 
