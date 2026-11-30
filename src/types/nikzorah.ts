@@ -170,7 +170,6 @@ export interface AiVisualAnalysisResult {
   dupattaAppearance?: string;
   trouserAppearance?: string;
   presentationStyle?: string;
-  unconfirmedQuestions?: string[];
   conflicts?: string[];
   missingEssentialInfo?: string[];
 }
@@ -280,6 +279,7 @@ export interface ProductDoc {
   collectionName?: string;
   productType?: string;
   tags?: string[];
+  features?: string[];
   shortDescriptionEn?: string;
   shortDescriptionUr?: string;
   short_description?: LocalizedTextMap;

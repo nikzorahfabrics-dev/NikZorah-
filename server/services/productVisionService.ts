@@ -572,24 +572,18 @@ export async function analyzeUploadedImagesWithVision(
   }
   aiRuntimeMetrics.cacheMisses += 1;
 
-  const promptText = `You are the NikZorah Fabric visual merchandising inspector.
-Analyze ONLY the uploaded product photograph(s) / keyframes to identify visible garment or timepiece characteristics.
+  const promptText = `You are the NikZorah product media organizer.
+Inspect ONLY the uploaded product photograph(s) / keyframes to assign gallery roles and summarize strictly visible photo framing.
 
-STRICT VISUAL EVIDENCE & MATERIAL HONESTY RULES (NON-NEGOTIABLE):
-1. NEVER claim unconfirmed fabric names or material quality solely from a photo:
-   - Do NOT state that a garment is "100% Pure Silk", "Velvet Micro 9000", "Swiss Voile Lawn", "Khaddar", "Cotton", "Chiffon", or "Linen", and do NOT claim GSM, thread count, or "premium/luxury/high-grade material quality" from pixels alone.
-   - Instead, in visualObservations.visibleFabricAppearance, describe ONLY visible surface texture, sheen, drape, opacity, or weave appearance cautiously.
-   - Always include direct confirmation questions in visualObservations.unconfirmedQuestions asking the administrator to confirm exact fabric composition, piece count, and quality specs.
-2. IDENTIFY VISIBLE CHARACTERISTICS ACCURATELY:
-   - clothingType, colors, visibleEmbroidery, printedPatterns, designStyle, neckDesign, sleeveDesign, dupattaAppearance, trouserAppearance, presentationStyle ("Model Shoot", "Flat Lay", "Folded Pack", "Close-up").
-   - Mark any unseen garment part as "Not visible in uploaded images" or "Unknown".
-3. IMAGE ROLE ASSIGNMENT:
-   - Assign each uploaded image index (${images.map((p) => p.index).join(', ')}) exactly one role from:
+STRICT RULES (NON-NEGOTIABLE):
+1. NEVER guess, assume, or invent fabric names, material quality, brand names, collection names, measurements, prices, stock, or product specs from images.
+2. NEVER generate follow-up questions, prompts, or missing-info questionnaires.
+3. Describe ONLY strictly visual photo traits cautiously in visualObservations (e.g. presentationStyle like "Model Shoot", "Flat Lay", "Close-up", visible pattern or garment layout). Use "" for anything unclear.
+4. IMAGE ROLE ASSIGNMENT ONLY:
+   - Assign each uploaded image index (${images.map((p) => p.index).join(', ')}) one role from:
      "Main Product Image", "Front View", "Back View", "Shirt Details", "Embroidery Close-up", "Dupatta", "Trouser", "Model Wearing", "Other Images".
-   - Pick the clearest full-product hero photo as "Main Product Image".
-4. CATEGORY & TAG SUGGESTIONS:
-   - Pick closest categorySlug from availableCategories: ${JSON.stringify(availableCategories)}.
-`;
+   - Pick the clearest full-product photo as "Main Product Image".
+   - Keep caption as a short plain-English photo label (e.g. "Front view photo").`;
 
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
     { text: promptText },
@@ -626,7 +620,6 @@ STRICT VISUAL EVIDENCE & MATERIAL HONESTY RULES (NON-NEGOTIABLE):
               dupattaAppearance: { type: Type.STRING },
               trouserAppearance: { type: Type.STRING },
               presentationStyle: { type: Type.STRING },
-              unconfirmedQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
             required: [
               'clothingType',
@@ -640,7 +633,6 @@ STRICT VISUAL EVIDENCE & MATERIAL HONESTY RULES (NON-NEGOTIABLE):
               'dupattaAppearance',
               'trouserAppearance',
               'presentationStyle',
-              'unconfirmedQuestions',
             ],
           },
           imageAssignments: {
@@ -655,39 +647,38 @@ STRICT VISUAL EVIDENCE & MATERIAL HONESTY RULES (NON-NEGOTIABLE):
               required: ['index', 'role', 'caption'],
             },
           },
-          suggestedTitleEn: { type: Type.STRING },
-          suggestedCategorySlug: { type: Type.STRING },
-          suggestedSubcategorySlug: { type: Type.STRING },
-          suggestedSubcategories: { type: Type.ARRAY, items: { type: Type.STRING } },
-          suggestedTags: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
-        required: [
-          'visualObservations',
-          'imageAssignments',
-          'suggestedTitleEn',
-          'suggestedCategorySlug',
-          'suggestedSubcategorySlug',
-          'suggestedSubcategories',
-          'suggestedTags',
-        ],
+        required: ['visualObservations', 'imageAssignments'],
       },
     },
   });
 
-  const parsed = safeParseGeminiJson<ImageOnlyVisionAnalysisOutput>(
+  const parsed = safeParseGeminiJson<Partial<ImageOnlyVisionAnalysisOutput>>(
     response.text,
     'analyzeUploadedImagesWithVision'
   );
+  const rawObs = (parsed.visualObservations || {}) as AiVisualAnalysisResult;
+  const cleanObs: AiVisualAnalysisResult = {
+    clothingType: typeof rawObs.clothingType === 'string' ? rawObs.clothingType : '',
+    visibleFabricAppearance: typeof rawObs.visibleFabricAppearance === 'string' ? rawObs.visibleFabricAppearance : '',
+    colors: Array.isArray(rawObs.colors) ? rawObs.colors.map(String).filter(Boolean) : [],
+    visibleEmbroidery: typeof rawObs.visibleEmbroidery === 'string' ? rawObs.visibleEmbroidery : '',
+    printedPatterns: typeof rawObs.printedPatterns === 'string' ? rawObs.printedPatterns : '',
+    designStyle: typeof rawObs.designStyle === 'string' ? rawObs.designStyle : '',
+    neckDesign: typeof rawObs.neckDesign === 'string' ? rawObs.neckDesign : '',
+    sleeveDesign: typeof rawObs.sleeveDesign === 'string' ? rawObs.sleeveDesign : '',
+    dupattaAppearance: typeof rawObs.dupattaAppearance === 'string' ? rawObs.dupattaAppearance : '',
+    trouserAppearance: typeof rawObs.trouserAppearance === 'string' ? rawObs.trouserAppearance : '',
+    presentationStyle: typeof rawObs.presentationStyle === 'string' ? rawObs.presentationStyle : '',
+  };
   const normalized: ImageOnlyVisionAnalysisOutput = {
-    visualObservations: parsed.visualObservations,
+    visualObservations: cleanObs,
     imageAssignments: sanitizeImageAssignments(parsed.imageAssignments),
-    suggestedTitleEn: parsed.suggestedTitleEn || '',
-    suggestedCategorySlug: parsed.suggestedCategorySlug || 'fabrics',
-    suggestedSubcategorySlug: parsed.suggestedSubcategorySlug || '',
-    suggestedSubcategories: Array.isArray(parsed.suggestedSubcategories)
-      ? parsed.suggestedSubcategories
-      : [],
-    suggestedTags: Array.isArray(parsed.suggestedTags) ? parsed.suggestedTags : [],
+    suggestedTitleEn: '',
+    suggestedCategorySlug: '',
+    suggestedSubcategorySlug: '',
+    suggestedSubcategories: [],
+    suggestedTags: [],
   };
 
   setLru(visionCache, mediaHashKey, normalized);
@@ -740,30 +731,6 @@ export function validateVisionVideos(rawVideos: VisionMediaInput[] = []): Valida
   return valid;
 }
 
-function ensureUniqueSku(candidate: string | undefined, existingSkus: string[], categorySlug: string): string {
-  const normalizedExisting = new Set(
-    existingSkus.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
-  );
-  const cleanCandidate = String(candidate || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 24);
-
-  if (cleanCandidate && cleanCandidate.length >= 4 && !normalizedExisting.has(cleanCandidate)) {
-    return cleanCandidate;
-  }
-
-  const prefix = categorySlug === 'watches' ? 'NZ-WT' : 'NZ-FB';
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const num = Math.floor(1000 + Math.random() * 9000);
-    const nextSku = `${prefix}-${num}`;
-    if (!normalizedExisting.has(nextSku)) return nextSku;
-  }
-  return `${prefix}-${Date.now().toString().slice(-6)}`;
-}
-
 async function parseSupplierDetailsStage(
   ai: GoogleGenAI,
   supplierDetails: string,
@@ -784,6 +751,7 @@ async function parseSupplierDetailsStage(
       sku: '',
       tags: [],
       colors: [],
+      features: [],
       shirtFabric: '',
       dupattaFabric: '',
       trouserFabric: '',
@@ -808,14 +776,17 @@ async function parseSupplierDetailsStage(
     };
   }
 
-  const prompt = `You are the NikZorah Fabric catalog data parser.
-Parse ONLY the provided Supplier Details text (which may be English, Urdu اردو, Roman Urdu, or WhatsApp supplier copy-paste) into clean structured JSON.
+  const prompt = `You are a strict factual product data parser.
+Extract ONLY product facts that are explicitly stated in the Supplier Details Text below. Translate extracted specs into simple, clear English if the supplier text contains Urdu or Roman Urdu.
 
-STRICT ACCURACY RULES:
-- NEVER invent prices, stock quantities, fabric compositions, measurements, or brand names if NOT explicitly written in the text.
-- Leave missing numeric prices/stock as null, and missing text fields as "".
-- Fix minor spelling typos only without changing factual meaning.
-- Choose closest categorySlug from: ${JSON.stringify(availableCategories)}.
+STRICT NON-FABRICATION RULES (NON-NEGOTIABLE):
+- NEVER invent, guess, or assume ANY missing detail: no invented title, brand, collection, season, SKU, color, fabric, embroidery, measurements, components, tags, prices, or stock quantity.
+- Leave missing text fields as "", missing arrays as [], and missing numbers as null.
+- Leave titleUr as "" (Simple English ONLY).
+- Only set categorySlug from availableCategories if the text clearly matches one; otherwise use "${availableCategories[0]?.slug || 'fabrics'}".
+- Extract concise bullet-style facts into features[] strictly from what is written in the text.
+
+Available Categories: ${JSON.stringify(availableCategories)}
 
 Supplier Details Text:
 ${supplierDetails}`;
@@ -842,6 +813,7 @@ ${supplierDetails}`;
           sku: { type: Type.STRING },
           tags: { type: Type.ARRAY, items: { type: Type.STRING } },
           colors: { type: Type.ARRAY, items: { type: Type.STRING } },
+          features: { type: Type.ARRAY, items: { type: Type.STRING } },
           shirtFabric: { type: Type.STRING },
           dupattaFabric: { type: Type.STRING },
           trouserFabric: { type: Type.STRING },
@@ -864,47 +836,83 @@ ${supplierDetails}`;
           discountPrice: { type: Type.NUMBER, nullable: true },
           stockQuantity: { type: Type.NUMBER, nullable: true },
         },
-        required: ['titleEn', 'titleUr', 'categorySlug'],
+        required: ['titleEn', 'categorySlug'],
       },
     },
   });
 
-  return safeParseGeminiJson<Record<string, unknown>>(response.text, 'parseSupplierDetailsStage');
+  const parsed = safeParseGeminiJson<Record<string, unknown>>(response.text, 'parseSupplierDetailsStage');
+  parsed.titleUr = '';
+  return parsed;
 }
 
-async function generateBilingualCopySeoAndAuditStage(
+async function generateStrictEnglishCopyAndSeoStage(
   ai: GoogleGenAI,
   params: {
     supplierDetails: string;
     extractedFields: Record<string, unknown>;
-    visualObservations?: AiVisualAnalysisResult;
   }
 ): Promise<{
   descriptions: AiGeneratedDescriptions;
   seo: ProductSeoMeta;
+  features: string[];
   conflicts: string[];
   missingEssentialInfo: string[];
   titleEn?: string;
   titleUr?: string;
 }> {
-  const prompt = `You are the NikZorah Fabric senior merchandiser & bilingual SEO copywriter (English + Pakistani Urdu اردو).
-Given the Vision observations and parsed Supplier Details below:
-1. Check for ANY factual conflicts between Supplier Details and visual observations (e.g., supplier claims plain sleeves while visual shows embroidery, or color mismatch). Put discrepancies in conflicts[] (empty [] if none).
-2. List genuinely missing essential commercial/material fields (e.g., "Retail Price", "Stock Quantity", "Confirmed Fabric Material", "Brand") in missingEssentialInfo[].
-3. Provide polished, non-fabricated titleEn & titleUr if missing from supplier details (never invent fabric names!).
-4. Generate luxury bilingual descriptions (EN + اردو using authentic fashion Urdu terms like ان سٹچڈ سوٹ، قمیض، دوپٹہ، ٹراؤزر، نفیس کڑھائی):
-   - shortEn & shortUr (<= 520 chars each)
-   - fullEn & fullUr (<= 2800 chars each, using only confirmed specs + clearly framed visible details)
-   - marketingEn & marketingUr (<= 2000 chars each)
-5. Generate bilingual SEO metadata: titleEn, titleUr (<= 65 chars), descriptionEn, descriptionUr (<= 160 chars), keywordsEn (5-8 tags), keywordsUr (5-8 Urdu tags).
+  if (!params.supplierDetails.trim()) {
+    return {
+      titleEn: '',
+      titleUr: '',
+      features: [],
+      conflicts: [],
+      missingEssentialInfo: [],
+      descriptions: {
+        shortEn: '',
+        shortUr: '',
+        fullEn: '',
+        fullUr: '',
+        marketingEn: '',
+        marketingUr: '',
+      },
+      seo: {
+        titleEn: '',
+        titleUr: '',
+        descriptionEn: '',
+        descriptionUr: '',
+        keywordsEn: [],
+        keywordsUr: [],
+      },
+    };
+  }
 
-Visual Observations:
-${JSON.stringify(params.visualObservations || {})}
+  const prompt = `You are a product catalog writer for an online store.
+Write ONLY in SIMPLE, CLEAR ENGLISH using ONLY the information explicitly provided by the admin/supplier below.
+
+STRICT RULES (NON-NEGOTIABLE):
+1. USE ONLY CONFIRMED INFO: Do NOT invent, guess, or assume any details (no unstated fabric names, colors, embroidery, collection names, years, brands, measurements, prices, or stock).
+2. SIMPLE, CLEAR ENGLISH ONLY:
+   - Use everyday, easy-to-read English words.
+   - Avoid complicated words, exaggerated claims, or hype words (do NOT add words like "luxury", "premium", "exquisite", "finest", "royal", or "high-end" unless explicitly written in the supplier text).
+   - Do NOT repeat sentences or ideas.
+   - Do NOT write any Urdu text. Leave titleUr, shortUr, fullUr, marketingUr, seo.titleUr, seo.descriptionUr as "" and seo.keywordsUr as [].
+3. ZERO FOLLOW-UP QUESTIONS:
+   - Never ask questions or output "?" prompts. Keep conflicts as [] and missingEssentialInfo as [].
+4. REQUIRED OUTPUTS (all grounded strictly in the provided text, leave "" or [] if info is not available):
+   - titleEn: Clear, simple product title.
+   - features: Array of 3 to 8 short, simple bullet points stating only confirmed facts (fabric, pieces, embroidery, components, colors, measurements if provided).
+   - descriptions.shortEn: 1-2 short, clear sentences summarizing the product (<= 300 chars).
+   - descriptions.fullEn: Clean, clear product description organized simply without repetition (<= 1500 chars).
+   - descriptions.marketingEn: Short, clear social media caption in plain English with only real details (<= 600 chars).
+   - seo.titleEn: Clear SEO title (<= 65 chars).
+   - seo.descriptionEn: Clear SEO meta description (<= 160 chars).
+   - seo.keywordsEn: 3 to 8 simple product tags based strictly on provided words/specs.
 
 Parsed Supplier Fields:
 ${JSON.stringify(params.extractedFields)}
 
-Raw Supplier Text:
+Raw Supplier Details:
 ${params.supplierDetails.slice(0, 3000)}`;
 
   const response = await generateContentWithVisionFallback(ai, {
@@ -917,52 +925,71 @@ ${params.supplierDetails.slice(0, 3000)}`;
         type: Type.OBJECT,
         properties: {
           titleEn: { type: Type.STRING },
-          titleUr: { type: Type.STRING },
-          conflicts: { type: Type.ARRAY, items: { type: Type.STRING } },
-          missingEssentialInfo: { type: Type.ARRAY, items: { type: Type.STRING } },
+          features: { type: Type.ARRAY, items: { type: Type.STRING } },
           descriptions: {
             type: Type.OBJECT,
             properties: {
               shortEn: { type: Type.STRING },
-              shortUr: { type: Type.STRING },
               fullEn: { type: Type.STRING },
-              fullUr: { type: Type.STRING },
               marketingEn: { type: Type.STRING },
-              marketingUr: { type: Type.STRING },
             },
-            required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
+            required: ['shortEn', 'fullEn', 'marketingEn'],
           },
           seo: {
             type: Type.OBJECT,
             properties: {
               titleEn: { type: Type.STRING },
-              titleUr: { type: Type.STRING },
               descriptionEn: { type: Type.STRING },
-              descriptionUr: { type: Type.STRING },
               keywordsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
-              keywordsUr: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
-            required: ['titleEn', 'titleUr', 'descriptionEn', 'descriptionUr', 'keywordsEn', 'keywordsUr'],
+            required: ['titleEn', 'descriptionEn', 'keywordsEn'],
           },
         },
-        required: ['titleEn', 'titleUr', 'conflicts', 'missingEssentialInfo', 'descriptions', 'seo'],
+        required: ['titleEn', 'features', 'descriptions', 'seo'],
       },
     },
   });
 
-  return safeParseGeminiJson<{
-    descriptions: AiGeneratedDescriptions;
-    seo: ProductSeoMeta;
-    conflicts: string[];
-    missingEssentialInfo: string[];
+  const parsed = safeParseGeminiJson<{
     titleEn?: string;
-    titleUr?: string;
-  }>(response.text, 'generateBilingualCopySeoAndAuditStage');
+    features?: string[];
+    descriptions?: { shortEn?: string; fullEn?: string; marketingEn?: string };
+    seo?: { titleEn?: string; descriptionEn?: string; keywordsEn?: string[] };
+  }>(response.text, 'generateStrictEnglishCopyAndSeoStage');
+
+  return {
+    titleEn: typeof parsed.titleEn === 'string' ? parsed.titleEn.trim() : '',
+    titleUr: '',
+    features: Array.isArray(parsed.features)
+      ? parsed.features.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 12)
+      : [],
+    conflicts: [],
+    missingEssentialInfo: [],
+    descriptions: {
+      shortEn: typeof parsed.descriptions?.shortEn === 'string' ? parsed.descriptions.shortEn.trim() : '',
+      shortUr: '',
+      fullEn: typeof parsed.descriptions?.fullEn === 'string' ? parsed.descriptions.fullEn.trim() : '',
+      fullUr: '',
+      marketingEn:
+        typeof parsed.descriptions?.marketingEn === 'string' ? parsed.descriptions.marketingEn.trim() : '',
+      marketingUr: '',
+    },
+    seo: {
+      titleEn: typeof parsed.seo?.titleEn === 'string' ? parsed.seo.titleEn.trim() : '',
+      titleUr: '',
+      descriptionEn: typeof parsed.seo?.descriptionEn === 'string' ? parsed.seo.descriptionEn.trim() : '',
+      descriptionUr: '',
+      keywordsEn: Array.isArray(parsed.seo?.keywordsEn)
+        ? parsed.seo.keywordsEn.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 16)
+        : [],
+      keywordsUr: [],
+    },
+  };
 }
 
 /**
- * Multi-stage parallel product analyzer with server LRU caching, conflict auditing,
- * and stage progress callbacks for background jobs.
+ * Multi-stage parallel product analyzer with server LRU caching and stage progress callbacks.
+ * Enforces strict grounding: image analysis assigns gallery roles only and never fabricates specs or SKUs.
  */
 export async function analyzeProductImagesAndSupplierText(
   ai: GoogleGenAI,
@@ -981,13 +1008,13 @@ export async function analyzeProductImagesAndSupplierText(
     images,
     videoKeyframes = [],
     availableCategories,
-    existingSkus = [],
     onStage,
   } = params;
 
   const validatedKeyframes = validateVisionImages(videoKeyframes);
   const fullKey = hashPayload(
     JSON.stringify({
+      version: 'strict-en-v2',
       supplierDetails: supplierDetails.trim(),
       images: images.map((i) => i.hash || i.inlineData.data.slice(0, 1024)),
       keyframes: validatedKeyframes.map((k) => k.hash || k.inlineData.data.slice(0, 1024)),
@@ -998,17 +1025,8 @@ export async function analyzeProductImagesAndSupplierText(
   const cachedFull = fullProductCache.get(fullKey);
   if (cachedFull) {
     aiRuntimeMetrics.cacheHits += 1;
-    const clonedExt = {
-      ...cachedFull.extractedFields,
-      sku: ensureUniqueSku(
-        typeof cachedFull.extractedFields.sku === 'string' ? cachedFull.extractedFields.sku : '',
-        existingSkus,
-        String(cachedFull.extractedFields.categorySlug || 'fabrics')
-      ),
-    };
     return {
       ...cachedFull,
-      extractedFields: clonedExt,
       cacheHit: true,
     };
   }
@@ -1017,7 +1035,7 @@ export async function analyzeProductImagesAndSupplierText(
   const t0 = Date.now();
   onStage?.(2, 'Analyzing Product Images & Reading Supplier Details');
 
-  // Parallel Stage A (Vision Analysis) + Stage B (Supplier Text Extraction)
+  // Parallel Stage A (Image role organization only) + Stage B (Supplier Text Extraction)
   const [visionRes, parsedSupplier] = await Promise.all([
     images.length > 0 || validatedKeyframes.length > 0
       ? analyzeUploadedImagesWithVision(ai, images, availableCategories, validatedKeyframes)
@@ -1031,54 +1049,44 @@ export async function analyzeProductImagesAndSupplierText(
     parsedResult: parsedSupplier,
   });
 
-  // Merge preliminary category/title/colors from vision when supplier left them blank
+  // Strict grounding: keep ONLY supplier-extracted specs; do NOT merge guessed colors, tags, titles, or random SKUs from vision.
   const mergedFields: Record<string, unknown> = { ...parsedSupplier };
-  if (!mergedFields.categorySlug && visionRes?.suggestedCategorySlug) {
-    mergedFields.categorySlug = visionRes.suggestedCategorySlug;
-  }
-  if (!mergedFields.subcategorySlug && visionRes?.suggestedSubcategorySlug) {
-    mergedFields.subcategorySlug = visionRes.suggestedSubcategorySlug;
-  }
-  if ((!Array.isArray(mergedFields.colors) || mergedFields.colors.length === 0) && visionRes?.visualObservations?.colors) {
-    mergedFields.colors = visionRes.visualObservations.colors;
-  }
-  if ((!Array.isArray(mergedFields.tags) || mergedFields.tags.length === 0) && visionRes?.suggestedTags) {
-    mergedFields.tags = visionRes.suggestedTags;
-  }
-
-  const resolvedCat = String(mergedFields.categorySlug || availableCategories[0]?.slug || 'fabrics');
+  const validCatSlugs = new Set(availableCategories.map((c) => c.slug));
+  const resolvedCat =
+    typeof mergedFields.categorySlug === 'string' && validCatSlugs.has(mergedFields.categorySlug)
+      ? mergedFields.categorySlug
+      : availableCategories[0]?.slug || 'fabrics';
   mergedFields.categorySlug = resolvedCat;
-  mergedFields.sku = ensureUniqueSku(
-    typeof mergedFields.sku === 'string' ? mergedFields.sku : '',
-    existingSkus,
-    resolvedCat
-  );
+  mergedFields.sku = typeof mergedFields.sku === 'string' ? mergedFields.sku.trim() : '';
+  mergedFields.titleUr = '';
 
-  // Stage C: Bilingual Copy (EN + UR), SEO Metadata (EN + UR), Conflict & Missing Audit
+  // Stage C: Strict Simple English Copy & SEO strictly from supplier text
   const tCopyStart = Date.now();
-  const auditAndCopy = await generateBilingualCopySeoAndAuditStage(ai, {
+  const auditAndCopy = await generateStrictEnglishCopyAndSeoStage(ai, {
     supplierDetails,
     extractedFields: mergedFields,
-    visualObservations: visionRes?.visualObservations,
   });
   const copyAndSeoMs = Date.now() - tCopyStart;
 
   if (!mergedFields.titleEn && auditAndCopy.titleEn) mergedFields.titleEn = auditAndCopy.titleEn;
-  if (!mergedFields.titleEn && visionRes?.suggestedTitleEn) mergedFields.titleEn = visionRes.suggestedTitleEn;
-  if (!mergedFields.titleUr && auditAndCopy.titleUr) mergedFields.titleUr = auditAndCopy.titleUr;
+  if ((!Array.isArray(mergedFields.features) || mergedFields.features.length === 0) && auditAndCopy.features.length > 0) {
+    mergedFields.features = auditAndCopy.features;
+  }
+  if ((!Array.isArray(mergedFields.tags) || mergedFields.tags.length === 0) && Array.isArray(auditAndCopy.seo.keywordsEn) && auditAndCopy.seo.keywordsEn.length > 0) {
+    mergedFields.tags = auditAndCopy.seo.keywordsEn;
+  }
 
   const visualObservations: AiVisualAnalysisResult = {
     ...(visionRes?.visualObservations || {}),
-    conflicts: Array.isArray(auditAndCopy.conflicts) ? auditAndCopy.conflicts : [],
-    missingEssentialInfo: Array.isArray(auditAndCopy.missingEssentialInfo)
-      ? auditAndCopy.missingEssentialInfo
-      : [],
+    conflicts: [],
+    missingEssentialInfo: [],
   };
 
   onStage?.(4, 'Preparing Product Preview', {
     generatedCopy: {
       descriptions: auditAndCopy.descriptions,
       seo: auditAndCopy.seo,
+      imageAssignments: visionRes?.imageAssignments || [],
     },
   });
 
@@ -1192,13 +1200,14 @@ export async function editProductWithAiInstruction(
     originalSupplierDetails: string;
   }
 ) {
-  const prompt = `You are the NikZorah Fabric AI Product Editor.
+  const prompt = `You are a product catalog editor.
 Execute the administrator's editing command on the provided product data.
 
-STRICT RULES:
-1. Preserve ALL original factual product specifications, fabrics, prices, and details. Never invent unstated fabrics, material quality, prices, stock, or measurements.
-2. Only modify the fields relevant to the requested command; return updated values cleanly and omit or leave unchanged any unrelated fields.
-3. Maintain the refined Pakistani luxury retail tone of NikZorah Fabric.
+STRICT RULES (NON-NEGOTIABLE):
+1. Write ONLY in simple, clear English using everyday words. Avoid exaggerated or hype words.
+2. Preserve ALL original factual product specifications, fabrics, prices, stock, and details. Never invent unstated fabrics, colors, brands, collection names, prices, stock, or measurements.
+3. Only modify the fields relevant to the requested command; leave unrelated fields null.
+4. Never ask follow-up questions or generate Urdu text.
 
 Admin Command: "${params.command}"
 
@@ -1220,13 +1229,10 @@ ${JSON.stringify(params.productDraft || {})}
         properties: {
           summaryNote: { type: Type.STRING },
           nameEn: { type: Type.STRING, nullable: true },
-          nameUr: { type: Type.STRING, nullable: true },
           shortDescriptionEn: { type: Type.STRING, nullable: true },
-          shortDescriptionUr: { type: Type.STRING, nullable: true },
           descriptionEn: { type: Type.STRING, nullable: true },
-          descriptionUr: { type: Type.STRING, nullable: true },
           marketingDescriptionEn: { type: Type.STRING, nullable: true },
-          marketingDescriptionUr: { type: Type.STRING, nullable: true },
+          features: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
           shirtFabric: { type: Type.STRING, nullable: true },
           dupattaFabric: { type: Type.STRING, nullable: true },
           trouserFabric: { type: Type.STRING, nullable: true },
@@ -1251,8 +1257,13 @@ export async function regenerateBilingualDescriptions(
     originalSupplierDetails: string;
   }
 ) {
-  const prompt = `You are the NikZorah Fabric copywriter.
-Regenerate three polished, luxury bilingual descriptions (English + Urdu اردو) strictly based on these confirmed product specifications. Never invent prices, stock, measurements, or unconfirmed fabrics/material quality.
+  const prompt = `You are a product catalog writer.
+Write ONLY in simple, clear English strictly from the confirmed product data and supplier details below.
+
+STRICT RULES:
+- Use simple, everyday English. No complicated vocabulary, no exaggerated luxury claims, no repeated sentences, no Urdu text, and no follow-up questions.
+- NEVER invent prices, stock, colors, embroidery, measurements, or fabrics not present in the provided data.
+- Return shortEn (1-2 short clear sentences), fullEn (concise clear description), and marketingEn (simple social media caption).
 
 Confirmed Product Data:
 ${JSON.stringify(params.productDraft || {})}
@@ -1271,19 +1282,24 @@ ${params.originalSupplierDetails.slice(0, 3000)}
         type: Type.OBJECT,
         properties: {
           shortEn: { type: Type.STRING },
-          shortUr: { type: Type.STRING },
           fullEn: { type: Type.STRING },
-          fullUr: { type: Type.STRING },
           marketingEn: { type: Type.STRING },
-          marketingUr: { type: Type.STRING },
         },
-        required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
+        required: ['shortEn', 'fullEn', 'marketingEn'],
       },
     },
   });
 
-  return safeParseGeminiJson<AiGeneratedDescriptions>(
+  const parsed = safeParseGeminiJson<{ shortEn?: string; fullEn?: string; marketingEn?: string }>(
     response.text,
     'regenerateBilingualDescriptions'
   );
+  return {
+    shortEn: typeof parsed.shortEn === 'string' ? parsed.shortEn.trim() : '',
+    shortUr: '',
+    fullEn: typeof parsed.fullEn === 'string' ? parsed.fullEn.trim() : '',
+    fullUr: '',
+    marketingEn: typeof parsed.marketingEn === 'string' ? parsed.marketingEn.trim() : '',
+    marketingUr: '',
+  } satisfies AiGeneratedDescriptions;
 }

@@ -738,6 +738,19 @@ export const ProductDetailsPage: React.FC = () => {
               </div>
             )}
 
+            {Array.isArray(product.features) && product.features.length > 0 && (
+              <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] space-y-1.5">
+                <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'اہم خصوصیات' : 'Product Features'}
+                </p>
+                <ul className="list-disc list-inside space-y-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  {product.features.map((feat, idx) => (
+                    <li key={idx}>{feat}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* Structured Product Specs */}
             <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
               {isWatch ? (

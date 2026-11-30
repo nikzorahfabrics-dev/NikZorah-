@@ -69,6 +69,60 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreErrorMessage(error: unknown): string {
+  let raw = error instanceof Error ? error.message : String(error ?? 'Unknown database error');
+  let operation = '';
+  let path = '';
+
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.error === 'string' && parsed.error) {
+        raw = parsed.error;
+      }
+      if (parsed.operationType) operation = parsed.operationType;
+      if (parsed.path) path = parsed.path;
+    } catch {
+      // keep raw message
+    }
+  }
+
+  const lower = raw.toLowerCase();
+  const currentUser = auth.currentUser;
+
+  if (!currentUser) {
+    return 'Your admin session is not active. Please sign in again before saving.';
+  }
+
+  if (
+    lower.includes('permission-denied') ||
+    lower.includes('missing or insufficient permissions')
+  ) {
+    if (!currentUser.emailVerified) {
+      return `Your account (${currentUser.email || 'admin'}) email is not verified. Verify your email or sign in with Google to save products.`;
+    }
+    return `Permission denied${path ? ` on ${path}` : ''}. Ensure your account (${currentUser.email || currentUser.uid}) has Super Admin or Product Manager role and all fields match schema rules.`;
+  }
+
+  if (lower.includes('unauthenticated')) {
+    return 'Authentication expired. Please sign in again and retry.';
+  }
+
+  if (lower.includes('unsupported field value') || lower.includes('invalid data')) {
+    return `Invalid product field format (${raw}).`;
+  }
+
+  if (lower.includes('invalid-argument') || lower.includes('exceeds the maximum')) {
+    return `Field validation error${operation ? ` during ${operation}` : ''}: ${raw}`;
+  }
+
+  if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
+    return 'Firestore network unavailable. Check your internet connection and retry saving.';
+  }
+
+  return raw;
+}
+
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));

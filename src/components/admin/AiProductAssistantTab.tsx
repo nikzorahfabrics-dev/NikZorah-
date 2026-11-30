@@ -19,11 +19,10 @@ import {
   FileWarning,
   RotateCcw,
   XCircle,
-  Languages,
 } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { useApp } from '../../contexts/AppContext';
-import { db } from '../../lib/firebase';
+import { db, formatFirestoreErrorMessage } from '../../lib/firebase';
 import { saveInventoryProduct } from '../../lib/firestore';
 import { DEFAULT_CATEGORIES, DEFAULT_COLLECTIONS } from '../../i18n/translations';
 import { SafeImage } from '../SafeImage';
@@ -36,7 +35,6 @@ import {
   regenerateProductCopyWithAi,
   retryAiProductJob,
   startAiProductBackgroundJob,
-  translateMissingProductFieldsService,
   type FullProductAnalysisResponse,
 } from '../../services/aiProductVisionService';
 import {
@@ -152,6 +150,7 @@ function emptyForm(defaultCategorySlug: string, defaultCollectionSlug: string) {
     productType: '',
     pieceType: '',
     tagsText: '',
+    featuresText: '',
     colorsText: '',
     variantsText: '',
     // Supplier-confirmed fabric specs
@@ -221,7 +220,7 @@ export const AiProductAssistantTab: React.FC<{
   onProductSaved,
   onAudit,
 }) => {
-  const { user, language, categories, collections, tierPricing, showToast } = useApp();
+  const { user, language, categories, collections, tierPricing, showToast, hasStaffPermission } = useApp();
 
   const catOptions = useMemo(() => {
     if (allCategories.length > 0) return allCategories;
@@ -256,8 +255,8 @@ export const AiProductAssistantTab: React.FC<{
   const [resumedJobDoc, setResumedJobDoc] = useState<AiProductJobDoc | null>(null);
   const [aiCacheHit, setAiCacheHit] = useState(false);
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
+  const [saveErrorBanner, setSaveErrorBanner] = useState<string | null>(null);
   const [regeneratingDesc, setRegeneratingDesc] = useState(false);
-  const [translatingMissing, setTranslatingMissing] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
 
   const [inlineEditing, setInlineEditing] = useState(false);
@@ -435,6 +434,7 @@ export const AiProductAssistantTab: React.FC<{
       })
     );
 
+    setSaveErrorBanner(null);
     setForm({
       code: editingProduct.code,
       nameEn: editingProduct.title?.en || editingProduct.nameEn,
@@ -448,6 +448,7 @@ export const AiProductAssistantTab: React.FC<{
       productType: editingProduct.productType || '',
       pieceType: editingProduct.pieceType || '',
       tagsText: (editingProduct.tags || []).join(', '),
+      featuresText: (editingProduct.features || []).join('\n'),
       colorsText: (editingProduct.colors || []).join(', '),
       variantsText: (editingProduct.variants || []).join(', '),
       fabric: editingProduct.fabric || '',
@@ -505,6 +506,16 @@ export const AiProductAssistantTab: React.FC<{
         .filter(Boolean)
         .slice(0, 24),
     [form.tagsText]
+  );
+
+  const parsedFeatures = useMemo(
+    () =>
+      form.featuresText
+        .split(/\r?\n/)
+        .map((s) => s.replace(/^[-*•]\s*/, '').trim())
+        .filter(Boolean)
+        .slice(0, 24),
+    [form.featuresText]
   );
 
   const parsedColors = useMemo(
@@ -588,11 +599,12 @@ export const AiProductAssistantTab: React.FC<{
           String(ext.collectionName).toLowerCase().includes(c.nameEn.toLowerCase()))
     );
 
+    setSaveErrorBanner(null);
     setForm((prev) => ({
       ...prev,
-      code: ext.sku || prev.code || `NZ-${Date.now().toString().slice(-5)}`,
+      code: ext.sku || prev.code,
       nameEn: ext.titleEn || prev.nameEn,
-      nameUr: ext.titleUr || prev.nameUr,
+      nameUr: prev.nameUr,
       brand: ext.brand || prev.brand,
       collectionName: ext.collectionName || prev.collectionName,
       collectionSlug: matchedCollection?.slug || prev.collectionSlug,
@@ -603,14 +615,18 @@ export const AiProductAssistantTab: React.FC<{
       pieceType: ext.pieceType || prev.pieceType,
       tagsText:
         Array.isArray(ext.tags) && ext.tags.length > 0 ? ext.tags.join(', ') : prev.tagsText,
+      featuresText:
+        Array.isArray(ext.features) && ext.features.length > 0
+          ? ext.features.map(String).join('\n')
+          : prev.featuresText,
       colorsText:
         Array.isArray(ext.colors) && ext.colors.length > 0
           ? ext.colors.join(', ')
-          : Array.isArray(data.visualObservations?.colors) &&
-            data.visualObservations.colors.length > 0
-          ? data.visualObservations.colors.join(', ')
           : prev.colorsText,
-      variantsText: prev.variantsText || (ext.pieceType ? 'Unstitched' : ''),
+      variantsText:
+        Array.isArray(ext.variants) && ext.variants.length > 0
+          ? ext.variants.join(', ')
+          : prev.variantsText,
       fabric: ext.fabric || prev.fabric,
       shirtFabric: ext.shirtFabric || prev.shirtFabric,
       dupattaFabric: ext.dupattaFabric || prev.dupattaFabric,
@@ -648,23 +664,20 @@ export const AiProductAssistantTab: React.FC<{
           ? String(ext.stockQuantity)
           : prev.stockQuantity,
       shortDescriptionEn: desc.shortEn || prev.shortDescriptionEn,
-      shortDescriptionUr: desc.shortUr || prev.shortDescriptionUr,
+      shortDescriptionUr: prev.shortDescriptionUr,
       descriptionEn: desc.fullEn || prev.descriptionEn,
-      descriptionUr: desc.fullUr || prev.descriptionUr,
+      descriptionUr: prev.descriptionUr,
       marketingDescriptionEn: desc.marketingEn || prev.marketingDescriptionEn,
-      marketingDescriptionUr: desc.marketingUr || prev.marketingDescriptionUr,
+      marketingDescriptionUr: prev.marketingDescriptionUr,
       seoTitleEn: seo.titleEn || ext.titleEn || prev.seoTitleEn,
-      seoTitleUr: seo.titleUr || ext.titleUr || prev.seoTitleUr,
+      seoTitleUr: prev.seoTitleUr,
       seoDescriptionEn: seo.descriptionEn || desc.shortEn || prev.seoDescriptionEn,
-      seoDescriptionUr: seo.descriptionUr || desc.shortUr || prev.seoDescriptionUr,
+      seoDescriptionUr: prev.seoDescriptionUr,
       seoKeywordsEn:
         Array.isArray(seo.keywordsEn) && seo.keywordsEn.length > 0
           ? seo.keywordsEn.join(', ')
           : prev.seoKeywordsEn,
-      seoKeywordsUr:
-        Array.isArray(seo.keywordsUr) && seo.keywordsUr.length > 0
-          ? seo.keywordsUr.join(', ')
-          : prev.seoKeywordsUr,
+      seoKeywordsUr: prev.seoKeywordsUr,
     }));
 
     if (Array.isArray(data.imageAssignments) && data.imageAssignments.length > 0) {
@@ -693,8 +706,8 @@ export const AiProductAssistantTab: React.FC<{
     if (showSuccessToast) {
       showToast(
         data.cacheHit
-          ? 'Loaded instant cached AI result! Review & approve below.'
-          : 'AI prepared your complete NikZorah listing. Review & approve below.',
+          ? 'Loaded cached AI product listing. Review & save below.'
+          : 'AI prepared your product listing in simple English. Review & approve below.',
         'success'
       );
     }
@@ -1362,6 +1375,7 @@ export const AiProductAssistantTab: React.FC<{
     setAiDescriptionsSnapshot(null);
     setSuggestedSubcategories([]);
     setAiErrorBanner(null);
+    setSaveErrorBanner(null);
     setAiStageIndex(0);
     setAiCacheHit(false);
     setActiveJobId(null);
@@ -1612,130 +1626,15 @@ export const AiProductAssistantTab: React.FC<{
       setForm((prev) => ({
         ...prev,
         shortDescriptionEn: d.shortEn || prev.shortDescriptionEn,
-        shortDescriptionUr: d.shortUr || prev.shortDescriptionUr,
         descriptionEn: d.fullEn || prev.descriptionEn,
-        descriptionUr: d.fullUr || prev.descriptionUr,
         marketingDescriptionEn: d.marketingEn || prev.marketingDescriptionEn,
-        marketingDescriptionUr: d.marketingUr || prev.marketingDescriptionUr,
       }));
-      showToast(
-        language === 'ur' ? 'انگریزی اور اردو تفصیلات دوبارہ تیار ہو گئیں۔' : 'Bilingual descriptions regenerated.',
-        'success'
-      );
+      showToast('Product descriptions regenerated in simple English.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not regenerate descriptions.';
       showToast(msg, 'error');
     } finally {
       setRegeneratingDesc(false);
-    }
-  };
-
-  const bilingualStatus = useMemo(() => {
-    const enChecks = [
-      Boolean(form.nameEn.trim()),
-      Boolean(form.shortDescriptionEn.trim()),
-      Boolean(form.descriptionEn.trim()),
-      Boolean(form.seoTitleEn.trim() || form.nameEn.trim()),
-    ];
-    const urChecks = [
-      Boolean(form.nameUr.trim()),
-      Boolean(form.shortDescriptionUr.trim()),
-      Boolean(form.descriptionUr.trim()),
-      Boolean(form.seoTitleUr.trim() || form.nameUr.trim()),
-    ];
-    const enDone = enChecks.filter(Boolean).length;
-    const urDone = urChecks.filter(Boolean).length;
-    const missingPairs =
-      (!form.nameEn.trim() !== !form.nameUr.trim() ? 1 : 0) +
-      (!form.shortDescriptionEn.trim() !== !form.shortDescriptionUr.trim() ? 1 : 0) +
-      (!form.descriptionEn.trim() !== !form.descriptionUr.trim() ? 1 : 0) +
-      (!form.marketingDescriptionEn.trim() !== !form.marketingDescriptionUr.trim() ? 1 : 0) +
-      (!form.seoTitleEn.trim() !== !form.seoTitleUr.trim() ? 1 : 0) +
-      (!form.seoDescriptionEn.trim() !== !form.seoDescriptionUr.trim() ? 1 : 0);
-    return {
-      enComplete: enDone === enChecks.length,
-      urComplete: urDone === urChecks.length,
-      enCount: enDone,
-      urCount: urDone,
-      totalPerLang: enChecks.length,
-      hasMissingPairs: missingPairs > 0,
-    };
-  }, [form]);
-
-  const handleTranslateMissingFields = async () => {
-    if (!user) return;
-    setTranslatingMissing(true);
-    try {
-      const res = await translateMissingProductFieldsService({
-        user,
-        fields: {
-          titleEn: form.nameEn,
-          titleUr: form.nameUr,
-          shortEn: form.shortDescriptionEn,
-          shortUr: form.shortDescriptionUr,
-          fullEn: form.descriptionEn,
-          fullUr: form.descriptionUr,
-          marketingEn: form.marketingDescriptionEn,
-          marketingUr: form.marketingDescriptionUr,
-          seoTitleEn: form.seoTitleEn,
-          seoTitleUr: form.seoTitleUr,
-          seoDescEn: form.seoDescriptionEn,
-          seoDescUr: form.seoDescriptionUr,
-        },
-      });
-      const tr = res.translations || {};
-      const filledCount = Object.keys(tr).length;
-      if (filledCount === 0) {
-        showToast(
-          language === 'ur'
-            ? 'تمام انگریزی اور اردو فیلڈز پہلے سے مکمل ہیں۔'
-            : 'All available EN / اردو fields are already translated.',
-          'info'
-        );
-        return;
-      }
-      setForm((prev) => ({
-        ...prev,
-        nameEn: prev.nameEn.trim() ? prev.nameEn : tr.titleEn || prev.nameEn,
-        nameUr: prev.nameUr.trim() ? prev.nameUr : tr.titleUr || prev.nameUr,
-        shortDescriptionEn: prev.shortDescriptionEn.trim()
-          ? prev.shortDescriptionEn
-          : tr.shortEn || prev.shortDescriptionEn,
-        shortDescriptionUr: prev.shortDescriptionUr.trim()
-          ? prev.shortDescriptionUr
-          : tr.shortUr || prev.shortDescriptionUr,
-        descriptionEn: prev.descriptionEn.trim()
-          ? prev.descriptionEn
-          : tr.fullEn || prev.descriptionEn,
-        descriptionUr: prev.descriptionUr.trim()
-          ? prev.descriptionUr
-          : tr.fullUr || prev.descriptionUr,
-        marketingDescriptionEn: prev.marketingDescriptionEn.trim()
-          ? prev.marketingDescriptionEn
-          : tr.marketingEn || prev.marketingDescriptionEn,
-        marketingDescriptionUr: prev.marketingDescriptionUr.trim()
-          ? prev.marketingDescriptionUr
-          : tr.marketingUr || prev.marketingDescriptionUr,
-        seoTitleEn: prev.seoTitleEn.trim() ? prev.seoTitleEn : tr.seoTitleEn || prev.seoTitleEn,
-        seoTitleUr: prev.seoTitleUr.trim() ? prev.seoTitleUr : tr.seoTitleUr || prev.seoTitleUr,
-        seoDescriptionEn: prev.seoDescriptionEn.trim()
-          ? prev.seoDescriptionEn
-          : tr.seoDescEn || prev.seoDescriptionEn,
-        seoDescriptionUr: prev.seoDescriptionUr.trim()
-          ? prev.seoDescriptionUr
-          : tr.seoDescUr || prev.seoDescriptionUr,
-      }));
-      showToast(
-        language === 'ur'
-          ? `${filledCount} گمشدہ تراجم مکمل کر دیے گئے۔`
-          : `Filled ${filledCount} missing translation field(s).`,
-        'success'
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Translation request failed.';
-      showToast(msg, 'error');
-    } finally {
-      setTranslatingMissing(false);
     }
   };
 
@@ -1754,6 +1653,9 @@ export const AiProductAssistantTab: React.FC<{
       ...(updates.marketingDescriptionUr
         ? { marketingDescriptionUr: updates.marketingDescriptionUr }
         : {}),
+      ...(Array.isArray(updates.features) && updates.features.length > 0
+        ? { featuresText: updates.features.join('\n') }
+        : {}),
       ...(updates.shirtFabric ? { shirtFabric: updates.shirtFabric } : {}),
       ...(updates.dupattaFabric ? { dupattaFabric: updates.dupattaFabric } : {}),
       ...(updates.trouserFabric ? { trouserFabric: updates.trouserFabric } : {}),
@@ -1769,12 +1671,37 @@ export const AiProductAssistantTab: React.FC<{
   };
 
   const handleSave = async (publishNow: boolean) => {
-    if (!user) return;
+    setSaveErrorBanner(null);
+
+    if (!user) {
+      const msg = 'Your session expired. Sign in again as NikZorah admin to save products.';
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    if (!user.emailVerified) {
+      const msg = 'Admin email must be verified before saving or publishing products.';
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
+    if (!hasStaffPermission(['product_manager'])) {
+      const msg =
+        'Permission denied: your account requires an active product_manager or super_admin role in staffRoles.';
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
     const activeQueueCount = uploadQueue.filter(
       (q) => q.status === 'waiting' || q.status === 'uploading' || q.status === 'processing'
     ).length;
     if (activeQueueCount > 0) {
-      showToast('Please wait for active image/video uploads to finish before saving.', 'error');
+      const msg = 'Please wait for active image/video uploads to finish before saving.';
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -1786,25 +1713,53 @@ export const AiProductAssistantTab: React.FC<{
         (v) => !v.url || v.url.startsWith('blob:') || v.url.startsWith('data:')
       );
     if (hasUnpersistedUrl) {
-      showToast(
-        'One or more media URLs are temporary previews instead of uploaded URLs. Retry upload before saving.',
-        'error'
-      );
+      const msg =
+        'One or more media URLs are temporary previews instead of uploaded URLs. Retry upload before saving.';
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
       return;
+    }
+
+    const rawCode = form.code.trim();
+    const rawTitle = form.nameEn.trim();
+    if (!publishNow) {
+      if (rawCode.length === 1) {
+        const msg = 'SKU / Code must be at least 2 characters (or leave blank for an auto-draft code).';
+        setSaveErrorBanner(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      if (rawTitle.length === 1) {
+        const msg = 'Product Title must be at least 2 characters.';
+        setSaveErrorBanner(msg);
+        showToast(msg, 'error');
+        return;
+      }
     }
 
     if (publishNow && (!qualityReport.canPublish || !adminApproved)) {
-      showToast(
-        'Resolve missing required fields (title, price, image, SKU) and check the approval confirmation box.',
-        'error'
-      );
+      const blockerDetail =
+        qualityReport.blockers.map((b) => b.message).join(' ') ||
+        'Confirm admin approval checkbox before publishing.';
+      const msg = !adminApproved
+        ? 'Check the admin review & approval confirmation box before publishing.'
+        : blockerDetail;
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
       return;
     }
 
-    const cleanCode = (form.code.trim() || `NZ-${Date.now().toString().slice(-6)}`).slice(0, 40);
-    const cleanTitle = (form.nameEn.trim() || 'Untitled Draft Product').slice(0, 160);
-    const retailNum = Math.max(0, Number(form.retailPrice) || 0);
-    const stockNum = Math.max(0, Number(form.stockQuantity) || 0);
+    const cleanCode = (rawCode || `DRAFT-${Date.now().toString().slice(-6)}`).slice(0, 40);
+    const cleanTitle = (rawTitle || 'Untitled Draft Product').slice(0, 160);
+    const retailNum = Number.isFinite(Number(form.retailPrice))
+      ? Math.max(0, Number(form.retailPrice))
+      : 0;
+    const saleNum = Number.isFinite(Number(form.salePrice))
+      ? Math.max(0, Number(form.salePrice))
+      : 0;
+    const stockNum = Number.isFinite(Number(form.stockQuantity))
+      ? Math.max(0, Math.floor(Number(form.stockQuantity)))
+      : 0;
     const videoUrls = videoItems.map((v) => v.url).filter(Boolean).slice(0, 4);
 
     setSavingProduct(true);
@@ -1822,11 +1777,11 @@ export const AiProductAssistantTab: React.FC<{
           originalUrl: m.url,
           ...(m.thumbUrl ? { thumbUrl: m.thumbUrl } : {}),
           ...(m.hash ? { hash: m.hash } : {}),
-          ...(typeof m.width === 'number' ? { width: m.width } : {}),
-          ...(typeof m.height === 'number' ? { height: m.height } : {}),
-          ...(typeof m.sizeBytes === 'number' ? { sizeBytes: m.sizeBytes } : {}),
-          ...(typeof m.thumbSizeBytes === 'number' ? { thumbSizeBytes: m.thumbSizeBytes } : {}),
-          ...(typeof m.uploadMs === 'number' ? { uploadMs: m.uploadMs } : {}),
+          ...(typeof m.width === 'number' && Number.isFinite(m.width) ? { width: m.width } : {}),
+          ...(typeof m.height === 'number' && Number.isFinite(m.height) ? { height: m.height } : {}),
+          ...(typeof m.sizeBytes === 'number' && Number.isFinite(m.sizeBytes) ? { sizeBytes: m.sizeBytes } : {}),
+          ...(typeof m.thumbSizeBytes === 'number' && Number.isFinite(m.thumbSizeBytes) ? { thumbSizeBytes: m.thumbSizeBytes } : {}),
+          ...(typeof m.uploadMs === 'number' && Number.isFinite(m.uploadMs) ? { uploadMs: m.uploadMs } : {}),
           ...(m.mimeType ? { mimeType: m.mimeType } : {}),
           role: m.role,
         })),
@@ -1836,8 +1791,8 @@ export const AiProductAssistantTab: React.FC<{
           originalUrl: v.url,
           ...(v.thumbUrl ? { thumbUrl: v.thumbUrl } : {}),
           ...(v.hash ? { hash: v.hash } : {}),
-          ...(typeof v.sizeBytes === 'number' ? { sizeBytes: v.sizeBytes } : {}),
-          ...(typeof v.uploadMs === 'number' ? { uploadMs: v.uploadMs } : {}),
+          ...(typeof v.sizeBytes === 'number' && Number.isFinite(v.sizeBytes) ? { sizeBytes: v.sizeBytes } : {}),
+          ...(typeof v.uploadMs === 'number' && Number.isFinite(v.uploadMs) ? { uploadMs: v.uploadMs } : {}),
           ...(v.mimeType ? { mimeType: v.mimeType } : {}),
         })),
       ].slice(0, 16);
@@ -1871,6 +1826,7 @@ export const AiProductAssistantTab: React.FC<{
         collectionSlug: form.collectionSlug.trim().slice(0, 80),
         productType: form.productType.trim().slice(0, 80),
         tags: parsedTags,
+        features: parsedFeatures,
         shortDescriptionEn: cleanShortEn,
         shortDescriptionUr: cleanShortUr,
         short_description: { en: cleanShortEn, ur: cleanShortUr },
@@ -1880,7 +1836,7 @@ export const AiProductAssistantTab: React.FC<{
         marketingDescriptionEn: cleanMktEn,
         marketingDescriptionUr: cleanMktUr,
         marketing_description: { en: cleanMktEn, ur: cleanMktUr },
-        categorySlug: form.categorySlug || 'fabrics',
+        categorySlug: (form.categorySlug || catOptions[0]?.slug || 'fabrics').slice(0, 80),
         subcategorySlug: form.subcategorySlug.trim().slice(0, 80),
         fabric: (form.fabric || form.shirtFabric).trim().slice(0, 80),
         shirtFabric: form.shirtFabric.trim().slice(0, 120),
@@ -1902,14 +1858,14 @@ export const AiProductAssistantTab: React.FC<{
         components: form.components.trim().slice(0, 240),
         careInstructions: form.careInstructions.trim().slice(0, 500),
         retailPrice: retailNum,
-        salePrice: Number(form.salePrice) > 0 ? Number(form.salePrice) : 0,
+        salePrice: saleNum,
         stockQuantity: stockNum,
         lowStockThreshold: Math.max(1, Number(form.lowStockThreshold) || 5),
-        isPreOrder: form.isPreOrder,
+        isPreOrder: Boolean(form.isPreOrder),
         images: orderedMediaItems.map((m) => m.url).slice(0, 12),
         organizedImages: organizedClean.slice(0, 12),
         mediaMetadata: mediaMetadataClean,
-        videoUrl: videoUrls[0] || '',
+        videoUrl: (videoUrls[0] || '').slice(0, 512),
         productVideos: videoUrls,
         colors: parsedColors,
         variants: parsedVariants,
@@ -1924,8 +1880,8 @@ export const AiProductAssistantTab: React.FC<{
             }
           : {}),
         createdBy: user.uid,
-        featured: form.featured,
-        isNewArrival: form.isNewArrival,
+        featured: Boolean(form.featured),
+        isNewArrival: Boolean(form.isNewArrival),
         published: publishNow,
         seoTitle: (form.seoTitleEn.trim() || cleanTitle).slice(0, 120),
         seoDescription: (form.seoDescriptionEn.trim() || cleanShortEn).slice(0, 320),
@@ -1939,10 +1895,26 @@ export const AiProductAssistantTab: React.FC<{
         },
       };
 
-      const savedId = await saveInventoryProduct(editingProductId, payload, undefined, {
-        wholesalePrice: Number(form.wholesalePrice) || undefined,
-        resellerPrice: Number(form.resellerPrice) || undefined,
-      });
+      const savedId = await saveInventoryProduct(
+        editingProductId,
+        payload,
+        undefined,
+        {
+          wholesalePrice:
+            Number.isFinite(Number(form.wholesalePrice)) && Number(form.wholesalePrice) > 0
+              ? Number(form.wholesalePrice)
+              : undefined,
+          resellerPrice:
+            Number.isFinite(Number(form.resellerPrice)) && Number(form.resellerPrice) > 0
+              ? Number(form.resellerPrice)
+              : undefined,
+        },
+        {
+          onProductDocSaved: (persistedId) => {
+            setEditingProductId(persistedId);
+          },
+        }
+      );
 
       onAudit(
         publishNow ? 'AI_APPROVE_PUBLISH_PRODUCT' : 'AI_SAVE_DRAFT',
@@ -1958,8 +1930,11 @@ export const AiProductAssistantTab: React.FC<{
       setPreviewModalOpen(false);
       resetWorkspace();
       onProductSaved?.();
-    } catch {
-      showToast('Failed to save product. Check required fields or permissions.', 'error');
+    } catch (err) {
+      console.error('[ProductSaveError]', err);
+      const exactMsg = formatFirestoreErrorMessage(err);
+      setSaveErrorBanner(exactMsg);
+      showToast(exactMsg, 'error');
     } finally {
       setSavingProduct(false);
     }
@@ -1998,25 +1973,6 @@ export const AiProductAssistantTab: React.FC<{
       />
     </>
   );
-
-  // Compute missing essentials list combining AI report & current form fields
-  const computedMissingEssentials = useMemo(() => {
-    const missing = new Set<string>(visualAnalysis?.missingEssentialInfo || []);
-    if (!form.nameEn.trim()) missing.add('Product Title');
-    if (!(Number(form.retailPrice) > 0)) missing.add('Retail Price (PKR)');
-    if (form.stockQuantity === '' || Number.isNaN(Number(form.stockQuantity))) {
-      missing.add('Stock Quantity');
-    }
-    if (
-      form.categorySlug !== 'watches' &&
-      !form.fabric.trim() &&
-      !form.shirtFabric.trim() &&
-      !form.fabricDetails.trim()
-    ) {
-      missing.add('Confirmed Fabric Material');
-    }
-    return Array.from(missing);
-  }, [visualAnalysis, form]);
 
   const conflicts = visualAnalysis?.conflicts || [];
 
@@ -2122,10 +2078,6 @@ export const AiProductAssistantTab: React.FC<{
               <button
                 type="button"
                 onClick={() => {
-                  setForm((prev) => ({
-                    ...prev,
-                    code: prev.code || `NZ-${Date.now().toString().slice(-5)}`,
-                  }));
                   setInlineEditing(true);
                   setStage('review');
                 }}
@@ -2766,17 +2718,14 @@ export const AiProductAssistantTab: React.FC<{
         </div>
       </div>
 
-      {/* Conflict, Missing Essentials & Quality Alert Strip */}
-      {(conflicts.length > 0 ||
-        computedMissingEssentials.length > 0 ||
-        qualityReport.blockers.length > 0 ||
-        qualityReport.warnings.length > 0) && (
+      {/* Publish Readiness Checklist (Factual field validation only — zero AI questions) */}
+      {(conflicts.length > 0 || qualityReport.blockers.length > 0) && (
         <div className="space-y-3">
           {conflicts.length > 0 && (
             <div className="rounded-xl border border-red-300 dark:border-red-700/60 bg-red-50/70 dark:bg-red-950/25 p-4 text-xs space-y-1.5">
               <p className="font-semibold text-red-800 dark:text-red-300 flex items-center gap-1.5">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>Conflict Detected Between Supplier Details &amp; Uploaded Media ({conflicts.length})</span>
+                <span>Supplier Detail Notice ({conflicts.length})</span>
               </p>
               {conflicts.map((c, i) => (
                 <p key={i} className="text-red-700 dark:text-red-200">
@@ -2786,16 +2735,13 @@ export const AiProductAssistantTab: React.FC<{
             </div>
           )}
 
-          {(computedMissingEssentials.length > 0 ||
-            qualityReport.blockers.length > 0 ||
-            qualityReport.warnings.length > 0) && (
+          {qualityReport.blockers.length > 0 && (
             <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25 p-4 text-xs space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-semibold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    Review Required Before Publishing (
-                    {computedMissingEssentials.length + qualityReport.blockers.length} items)
+                    Required Before Publishing ({qualityReport.blockers.length} items — you can still Save as Draft now)
                   </span>
                 </p>
                 {!inlineEditing && (
@@ -2804,15 +2750,10 @@ export const AiProductAssistantTab: React.FC<{
                     onClick={() => setInlineEditing(true)}
                     className="text-xs font-semibold text-[#F06A28] hover:underline"
                   >
-                    Fill Missing Fields Now
+                    Edit Fields
                   </button>
                 )}
               </div>
-              {computedMissingEssentials.length > 0 && (
-                <p className="text-amber-800 dark:text-amber-200">
-                  Missing / Unconfirmed: {computedMissingEssentials.join(' · ')}
-                </p>
-              )}
               {qualityReport.blockers.map((b) => (
                 <p key={b.id} className="text-red-700 dark:text-red-300">
                   • {b.field}: {b.message}
@@ -3406,6 +3347,12 @@ export const AiProductAssistantTab: React.FC<{
                     placeholder="Sleeves / Front / Back Notes"
                     className={inputCls}
                   />
+                  <input
+                    value={form.components}
+                    onChange={(e) => setForm({ ...form, components: e.target.value })}
+                    placeholder="Product Components (if supplied)"
+                    className={inputCls}
+                  />
                 </div>
               ) : (
                 <dl className="space-y-2 text-xs">
@@ -3418,6 +3365,7 @@ export const AiProductAssistantTab: React.FC<{
                     ['Neckline', form.neckDesign],
                     ['Embroidery', form.embroideryDetails],
                     ['Sleeves / Back', [form.sleevesDetails, form.backDesign].filter(Boolean).join(' · ')],
+                    ['Components', form.components],
                   ].map(([label, val]) => (
                     <div key={label} className="flex justify-between gap-2 border-b border-[#E5E7EB]/60 dark:border-white/5 pb-1.5">
                       <dt className="text-[#64748B] shrink-0">{label}</dt>
@@ -3463,35 +3411,13 @@ export const AiProductAssistantTab: React.FC<{
             </section>
           </div>
 
-          {/* Bilingual Descriptions, Completeness Status & SEO EN/UR */}
+          {/* Simple English Descriptions, Product Features & SEO Metadata */}
           <section className={`${panelCls} p-5 sm:p-6 space-y-4`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-[#1E242B] dark:text-white">
-                  {language === 'ur'
-                    ? 'دو لسانی تفصیلات اور SEO میٹا ڈیٹا'
-                    : 'Bilingual Product Descriptions & SEO Metadata'}
+                  Product Descriptions, Features &amp; SEO Metadata
                 </h4>
-                <span
-                  dir="ltr"
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold font-mono-tabular ${
-                    bilingualStatus.enComplete
-                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                  }`}
-                >
-                  EN {bilingualStatus.enComplete ? '✓' : `${bilingualStatus.enCount}/${bilingualStatus.totalPerLang}`}
-                </span>
-                <span
-                  dir="ltr"
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold font-mono-tabular ${
-                    bilingualStatus.urComplete
-                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                  }`}
-                >
-                  UR {bilingualStatus.urComplete ? '✓' : `${bilingualStatus.urCount}/${bilingualStatus.totalPerLang}`}
-                </span>
                 {aiCacheHit && (
                   <span
                     dir="ltr"
@@ -3505,36 +3431,13 @@ export const AiProductAssistantTab: React.FC<{
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={translatingMissing}
-                  onClick={handleTranslateMissingFields}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] disabled:opacity-50"
-                >
-                  <Languages className={`w-3.5 h-3.5 text-[#6366F1] ${translatingMissing ? 'animate-pulse' : ''}`} />
-                  <span>
-                    {translatingMissing
-                      ? language === 'ur'
-                        ? 'ترجمہ ہو رہا ہے...'
-                        : 'Translating...'
-                      : language === 'ur'
-                      ? 'گمشدہ ترجمہ تیار کریں'
-                      : 'Generate Missing Translation'}
-                  </span>
-                </button>
-                <button
-                  type="button"
                   disabled={regeneratingDesc}
                   onClick={handleRegenerateDescriptions}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1] disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${regeneratingDesc ? 'animate-spin' : ''}`} />
                   <span>
-                    {regeneratingDesc
-                      ? language === 'ur'
-                        ? 'تیاری جاری...'
-                        : 'Regenerating...'
-                      : language === 'ur'
-                      ? 'تفصیلات دوبارہ بنائیں'
-                      : 'Regenerate EN / اردو Copy'}
+                    {regeneratingDesc ? 'Regenerating...' : 'Regenerate Simple English Copy'}
                   </span>
                 </button>
               </div>
@@ -3542,77 +3445,59 @@ export const AiProductAssistantTab: React.FC<{
 
             {inlineEditing ? (
               <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Short Description (EN)</label>
-                    <textarea
-                      rows={2}
-                      value={form.shortDescriptionEn}
-                      onChange={(e) => setForm({ ...form, shortDescriptionEn: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Short Description (اردو)</label>
-                    <textarea
-                      rows={2}
-                      dir="rtl"
-                      value={form.shortDescriptionUr}
-                      onChange={(e) => setForm({ ...form, shortDescriptionUr: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
+                <div>
+                  <label className="text-[11px] text-[#64748B] block mb-1">
+                    Short Description (Simple English)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={form.shortDescriptionEn}
+                    onChange={(e) => setForm({ ...form, shortDescriptionEn: e.target.value })}
+                    className={inputCls}
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Full Description (EN)</label>
-                    <textarea
-                      rows={4}
-                      value={form.descriptionEn}
-                      onChange={(e) => setForm({ ...form, descriptionEn: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Full Description (اردو)</label>
-                    <textarea
-                      rows={4}
-                      dir="rtl"
-                      value={form.descriptionUr}
-                      onChange={(e) => setForm({ ...form, descriptionUr: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
+                <div>
+                  <label className="text-[11px] text-[#64748B] block mb-1">
+                    Product Description (Simple English)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={form.descriptionEn}
+                    onChange={(e) => setForm({ ...form, descriptionEn: e.target.value })}
+                    className={inputCls}
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Social Marketing Copy (EN)</label>
-                    <textarea
-                      rows={2}
-                      value={form.marketingDescriptionEn}
-                      onChange={(e) => setForm({ ...form, marketingDescriptionEn: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Social Marketing Copy (اردو)</label>
-                    <textarea
-                      rows={2}
-                      dir="rtl"
-                      value={form.marketingDescriptionUr}
-                      onChange={(e) => setForm({ ...form, marketingDescriptionUr: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
+                <div>
+                  <label className="text-[11px] text-[#64748B] block mb-1">
+                    Product Features (one bullet point per line)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={form.featuresText}
+                    onChange={(e) => setForm({ ...form, featuresText: e.target.value })}
+                    placeholder="One feature per line..."
+                    className={inputCls}
+                  />
                 </div>
 
-                {/* SEO Title & Description (EN + UR) */}
+                <div>
+                  <label className="text-[11px] text-[#64748B] block mb-1">
+                    Social Media Marketing Caption
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={form.marketingDescriptionEn}
+                    onChange={(e) => setForm({ ...form, marketingDescriptionEn: e.target.value })}
+                    className={inputCls}
+                  />
+                </div>
+
                 <div className="pt-2 border-t border-[#E5E7EB] dark:border-white/10 space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Page Title (EN)</label>
+                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Title</label>
                       <input
                         value={form.seoTitleEn}
                         onChange={(e) => setForm({ ...form, seoTitleEn: e.target.value })}
@@ -3621,38 +3506,19 @@ export const AiProductAssistantTab: React.FC<{
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Page Title (اردو)</label>
-                      <input
-                        dir="rtl"
-                        value={form.seoTitleUr}
-                        onChange={(e) => setForm({ ...form, seoTitleUr: e.target.value })}
-                        placeholder="اردو SEO عنوان"
-                        className={inputCls}
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Meta Description (EN)</label>
+                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Description</label>
                       <input
                         value={form.seoDescriptionEn}
                         onChange={(e) => setForm({ ...form, seoDescriptionEn: e.target.value })}
                         className={inputCls}
                       />
                     </div>
-                    <div>
-                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Meta Description (اردو)</label>
-                      <input
-                        dir="rtl"
-                        value={form.seoDescriptionUr}
-                        onChange={(e) => setForm({ ...form, seoDescriptionUr: e.target.value })}
-                        className={inputCls}
-                      />
-                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Keywords (EN, comma separated)</label>
+                      <label className="text-[11px] text-[#64748B] block mb-1">
+                        SEO Keywords (comma separated)
+                      </label>
                       <input
                         value={form.seoKeywordsEn}
                         onChange={(e) => setForm({ ...form, seoKeywordsEn: e.target.value })}
@@ -3660,33 +3526,25 @@ export const AiProductAssistantTab: React.FC<{
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] text-[#64748B] block mb-1">SEO Keywords (اردو, comma separated)</label>
+                      <label className="text-[11px] text-[#64748B] block mb-1">
+                        Product Colors (comma separated)
+                      </label>
                       <input
-                        dir="rtl"
-                        value={form.seoKeywordsUr}
-                        onChange={(e) => setForm({ ...form, seoKeywordsUr: e.target.value })}
+                        value={form.colorsText}
+                        onChange={(e) => setForm({ ...form, colorsText: e.target.value })}
                         className={inputCls}
                       />
                     </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Colors (comma separated)</label>
-                    <input
-                      value={form.colorsText}
-                      onChange={(e) => setForm({ ...form, colorsText: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Catalog Search Tags (comma separated)</label>
-                    <input
-                      value={form.tagsText}
-                      onChange={(e) => setForm({ ...form, tagsText: e.target.value })}
-                      className={inputCls}
-                    />
+                    <div>
+                      <label className="text-[11px] text-[#64748B] block mb-1">
+                        Product Tags (comma separated)
+                      </label>
+                      <input
+                        value={form.tagsText}
+                        onChange={(e) => setForm({ ...form, tagsText: e.target.value })}
+                        className={inputCls}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3702,28 +3560,36 @@ export const AiProductAssistantTab: React.FC<{
                     {previewFull}
                   </p>
                 )}
+                {parsedFeatures.length > 0 && (
+                  <div className="p-3 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 space-y-1.5" dir="ltr">
+                    <p className="text-[11px] font-semibold text-[#1E242B] dark:text-white">
+                      Product Features
+                    </p>
+                    <ul className="list-disc list-inside space-y-1 text-[#475569] dark:text-[#94A3B8]">
+                      {parsedFeatures.map((feat, idx) => (
+                        <li key={idx}>{feat}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {previewMarketing && (
                   <div className="p-3 rounded-xl bg-[#FFF7ED] dark:bg-[#1E1B18] border border-[#F06A28]/25">
                     <p className="font-semibold text-[#F06A28] mb-1">
-                      {previewLang === 'ur' ? 'سوشل میڈیا مارکیٹنگ کیپشن' : 'Social Media Marketing Caption'}
+                      Social Media Marketing Caption
                     </p>
                     <p className="text-[#475569] dark:text-slate-300 whitespace-pre-line">
                       {previewMarketing}
                     </p>
                   </div>
                 )}
-                {(form.seoTitleEn || form.seoTitleUr || form.seoDescriptionEn || form.seoDescriptionUr) && (
-                  <div className="p-3 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 space-y-1">
-                    <p className="text-[11px] font-semibold text-[#6366F1]">
-                      SEO ({previewLang === 'ur' ? 'اردو' : 'EN'})
-                    </p>
+                {(form.seoTitleEn || form.seoDescriptionEn) && (
+                  <div className="p-3 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 space-y-1" dir="ltr">
+                    <p className="text-[11px] font-semibold text-[#6366F1]">SEO</p>
                     <p className="font-medium text-[#1E242B] dark:text-white">
-                      {previewLang === 'ur' ? form.seoTitleUr || form.nameUr : form.seoTitleEn || form.nameEn}
+                      {form.seoTitleEn || form.nameEn}
                     </p>
-                    {(previewLang === 'ur' ? form.seoDescriptionUr : form.seoDescriptionEn) && (
-                      <p className="text-[11px] text-[#64748B]">
-                        {previewLang === 'ur' ? form.seoDescriptionUr : form.seoDescriptionEn}
-                      </p>
+                    {form.seoDescriptionEn && (
+                      <p className="text-[11px] text-[#64748B]">{form.seoDescriptionEn}</p>
                     )}
                   </div>
                 )}
@@ -3739,6 +3605,26 @@ export const AiProductAssistantTab: React.FC<{
           </section>
         </div>
       </div>
+
+      {/* Save Error Banner (preserves all uploaded media & form edits) */}
+      {saveErrorBanner && (
+        <div className="rounded-xl border border-red-300 dark:border-red-700/60 bg-red-50/90 dark:bg-red-950/30 p-4 flex items-start justify-between gap-3 text-xs text-red-800 dark:text-red-200">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400 mt-0.5" />
+            <div>
+              <p className="font-semibold">Unable to Save Product</p>
+              <p className="mt-0.5">{saveErrorBanner}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveErrorBanner(null)}
+            className="text-red-600 hover:text-red-800 dark:text-red-300 font-semibold shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Bottom Final Admin Approval Bar */}
       <section className={`${panelCls} p-5 flex flex-wrap items-center justify-between gap-4`}>
@@ -3796,6 +3682,7 @@ export const AiProductAssistantTab: React.FC<{
           pieceType: form.pieceType,
           season: form.season,
           tags: parsedTags,
+          features: parsedFeatures,
           colors: parsedColors,
           variants: parsedVariants,
           retailPrice: Number(form.retailPrice) || 0,

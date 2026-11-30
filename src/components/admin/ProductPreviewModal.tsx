@@ -17,6 +17,7 @@ export interface ProductPreviewData {
   pieceType?: string;
   season?: string;
   tags: string[];
+  features?: string[];
   colors: string[];
   variants: string[];
   retailPrice: number;
@@ -249,6 +250,19 @@ export const ProductPreviewModal: React.FC<{
                   <p className="text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed whitespace-pre-line">
                     {displayFull}
                   </p>
+                </div>
+              )}
+
+              {Array.isArray(product.features) && product.features.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'اہم خصوصیات' : 'Product Features'}
+                  </p>
+                  <ul className="list-disc list-inside space-y-1 text-xs text-[#475569] dark:text-[#94A3B8]">
+                    {product.features.map((feat, idx) => (
+                      <li key={idx}>{feat}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
 

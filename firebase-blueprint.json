@@ -146,6 +146,7 @@
         "collectionName": { "type": "string", "maxLength": 120 },
         "productType": { "type": "string", "maxLength": 80 },
         "tags": { "type": "array" },
+        "features": { "type": "array" },
         "shortDescriptionEn": { "type": "string", "maxLength": 600 },
         "shortDescriptionUr": { "type": "string", "maxLength": 600 },
         "short_description": { "type": "object" },

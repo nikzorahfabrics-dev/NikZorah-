@@ -642,7 +642,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
-  // Free-tier Admin Bilingual Urdu Translation & SEO Copy Helper
+  // Simple English Admin Product Copy Helper
   app.post('/api/ai/product-copy', async (req: Request, res: Response) => {
     try {
       const body = req.body as {
@@ -665,7 +665,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
 
       const response = await generateWithFreeFallback({
         model: 'gemini-4-hydrogen',
-        contents: `Translate and refine ONLY the admin-provided product specs into graceful Pakistani Urdu (اردو) and concise storefront copy without inventing prices, stock counts, or unstated materials:\n${JSON.stringify({
+        contents: `Write a simple, clear English product description using ONLY the admin-provided fields below. Do not invent prices, stock, fabrics, colors, or exaggerated words. Do not generate Urdu text:\n${JSON.stringify({
           code: body.code || '',
           nameEn,
           fabric: body.fabric || '',
@@ -679,25 +679,25 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              nameUr: { type: Type.STRING },
               descriptionEn: { type: Type.STRING },
-              descriptionUr: { type: Type.STRING },
             },
-            required: ['nameUr', 'descriptionEn', 'descriptionUr'],
+            required: ['descriptionEn'],
           },
         },
       });
 
       const parsed = JSON.parse(response.text || '{}') as {
-        nameUr?: string;
         descriptionEn?: string;
-        descriptionUr?: string;
       };
-      res.json(parsed);
+      res.json({
+        nameUr: '',
+        descriptionEn: parsed.descriptionEn || '',
+        descriptionUr: '',
+      });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       console.error('AI Product Copy error:', detail);
-      res.status(500).json({ error: 'Unable to draft bilingual copy right now.', detail });
+      res.status(500).json({ error: 'Unable to draft product copy right now.', detail });
     }
   });
 

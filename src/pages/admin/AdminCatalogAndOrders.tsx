@@ -28,6 +28,7 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import {
   db,
+  formatFirestoreErrorMessage,
   handleFirestoreError,
   OperationType,
 } from '../../lib/firebase';
@@ -37,6 +38,7 @@ import {
   saveCategoryWithSubcategories,
   saveInventoryProduct,
 } from '../../lib/firestore';
+import { evaluateProductQuality } from '../../components/admin/ProductQualityChecker';
 import {
   DEFAULT_CATEGORIES,
   FUTURE_CATEGORY_TEMPLATES,
@@ -982,10 +984,46 @@ export const AdminProductsTab: React.FC<{
 
   const handleTogglePublish = async (p: ProductDoc) => {
     const nextPublished = !p.published;
+    if (nextPublished) {
+      const check = evaluateProductQuality(
+        {
+          id: p.id,
+          code: p.code || '',
+          nameEn: p.nameEn || '',
+          brand: p.brand || p.watchBrand,
+          categorySlug: p.categorySlug || '',
+          descriptionEn: p.descriptionEn || '',
+          shortDescriptionEn: p.shortDescriptionEn || '',
+          retailPrice: Number(p.retailPrice) || 0,
+          stockQuantity: Number(p.stockQuantity) || 0,
+          isPreOrder: p.isPreOrder,
+          images: p.images || [],
+          fabric: p.fabric,
+          shirtFabric: p.shirtFabric,
+          dupattaFabric: p.dupattaFabric,
+          trouserFabric: p.trouserFabric,
+          fabricDetails: p.fabricDetails,
+        },
+        allProducts
+      );
+      if (!check.canPublish) {
+        showToast(
+          `Cannot publish "${p.nameEn || p.code}": ${check.blockers[0]?.message || 'Complete required fields in Edit first.'}`,
+          'error'
+        );
+        return;
+      }
+    }
     try {
       await updateDoc(doc(db, 'products', p.id), {
         published: nextPublished,
         approvalStatus: nextPublished ? 'approved' : 'draft',
+        ...(nextPublished
+          ? {
+              approvedBy: (user?.uid || '').slice(0, 128),
+              approvedAt: new Date().toISOString().slice(0, 40),
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       onAudit(
@@ -998,19 +1036,19 @@ export const AdminProductsTab: React.FC<{
         'info'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `products/${p.id}`);
+      const msg = formatFirestoreErrorMessage(err);
+      console.error('Toggle publish error:', err);
+      showToast(`Failed to update publish status: ${msg}`, 'error');
     }
   };
 
   const handleSaveQuickRow = async (p: ProductDoc) => {
     const draft = quickEdits[p.id];
     if (!draft) return;
-    const nextPrice =
-      draft.retailPrice !== undefined ? Math.max(0, Number(draft.retailPrice) || 0) : p.retailPrice;
-    const nextStock =
-      draft.stockQuantity !== undefined
-        ? Math.max(0, Number(draft.stockQuantity) || 0)
-        : p.stockQuantity;
+    const rawPrice = draft.retailPrice !== undefined ? Number(draft.retailPrice) : p.retailPrice;
+    const rawStock = draft.stockQuantity !== undefined ? Number(draft.stockQuantity) : p.stockQuantity;
+    const nextPrice = Number.isFinite(rawPrice) ? Math.max(0, rawPrice) : p.retailPrice;
+    const nextStock = Number.isFinite(rawStock) ? Math.max(0, rawStock) : p.stockQuantity;
 
     setSavingRowId(p.id);
     try {
@@ -1031,7 +1069,9 @@ export const AdminProductsTab: React.FC<{
       });
       showToast(`Updated price & stock for ${p.code}.`, 'success');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `products/${p.id}`);
+      const msg = formatFirestoreErrorMessage(err);
+      console.error('Quick row save error:', err);
+      showToast(`Failed to save price & stock: ${msg}`, 'error');
     } finally {
       setSavingRowId(null);
     }
@@ -1067,7 +1107,9 @@ export const AdminProductsTab: React.FC<{
         void cleanupOrphanedProductMedia(user, orphanUrls);
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
+      const msg = formatFirestoreErrorMessage(err);
+      console.error('Delete product error:', err);
+      showToast(`Failed to delete product: ${msg}`, 'error');
     }
   };
 
@@ -1359,6 +1401,7 @@ export const AdminProductsTab: React.FC<{
                   'fabricQuality',
                   'fabricDetails',
                   'fabricMeasurements',
+                  'features',
                   'tags',
                 ];
                 for (const key of cleanKeys) {
@@ -1378,7 +1421,9 @@ export const AdminProductsTab: React.FC<{
                   showToast(`Saved AI updates to ${aiEditingProduct.code}.`, 'success');
                   setAiEditingProduct(null);
                 } catch (err) {
-                  handleFirestoreError(err, OperationType.UPDATE, `products/${aiEditingProduct.id}`);
+                  const msg = formatFirestoreErrorMessage(err);
+                  console.error('AI edit save error:', err);
+                  showToast(`Failed to save AI updates: ${msg}`, 'error');
                 }
               }}
             />

@@ -213,7 +213,7 @@ service cloud.firestore {
     function isValidProduct(data) {
       return data.keys().hasAll(['code', 'nameEn', 'categorySlug', 'retailPrice', 'stockQuantity', 'published', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags',
+          'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
           'shortDescriptionEn', 'shortDescriptionUr', 'short_description', 'descriptionEn', 'descriptionUr', 'full_description',
           'marketingDescriptionEn', 'marketingDescriptionUr', 'marketing_description',
           'categorySlug', 'subcategorySlug', 'collectionSlug',
@@ -237,6 +237,7 @@ service cloud.firestore {
         && optStr(data, 'nameUr', 160)
         && (!data.keys().hasAny(['title']) || data.title is map)
         && (!data.keys().hasAny(['tags']) || (data.tags is list && data.tags.size() <= 24 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!data.keys().hasAny(['features']) || (data.features is list && data.features.size() <= 24 && (data.features.size() == 0 || data.features[0] is string)))
         && optStr(data, 'shortDescriptionEn', 600)
         && optStr(data, 'shortDescriptionUr', 600)
         && (!data.keys().hasAny(['short_description']) || data.short_description is map)
@@ -603,7 +604,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && isValidProduct(incoming())
-        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().keys().hasAny(['createdAt']) && incoming().createdAt == existing().createdAt) ||
+          (!existing().keys().hasAny(['createdAt']) && incoming().createdAt == request.time)
+        )
         && incoming().updatedAt == request.time
         && (
           isProductStaff() ||
