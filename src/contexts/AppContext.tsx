@@ -433,7 +433,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isSuperAdmin = useMemo(() => {
     if (!user?.emailVerified) return false;
-    if (user.email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
+    if ((user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) return true;
     return Boolean(staffRole?.active && staffRole.role === 'super_admin');
   }, [user, staffRole]);
 
@@ -450,7 +450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const initializeCatalogSchema = async (force = false) => {
     const canWrite = Boolean(
       user?.emailVerified &&
-        (user.email === BOOTSTRAPPED_ADMIN_EMAIL ||
+        ((user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ||
           (staffRole?.active && (staffRole.role === 'super_admin' || staffRole.role === 'product_manager')))
     );
     await initializeCatalogCollections({ force, allowSeedWrites: canWrite });
@@ -460,7 +460,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // and seed structural categories/subcategories once verified owner signs in (with zero fake products).
   useEffect(() => {
     const isVerifiedOwner = Boolean(
-      user?.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL
+      user?.emailVerified && (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
     );
     initializeCatalogCollections({
       force: false,

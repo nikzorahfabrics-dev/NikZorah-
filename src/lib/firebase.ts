@@ -28,6 +28,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  errorCode?: string | null;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -43,13 +44,38 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function extractFirebaseErrorCode(error: unknown): string | null {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const rawCode = (error as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && rawCode.trim()) {
+      return rawCode.trim();
+    }
+  }
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  if (msg.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msg) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.errorCode === 'string' && parsed.errorCode.trim()) {
+        return parsed.errorCode.trim();
+      }
+    } catch {
+      // ignore JSON parse failure
+    }
+  }
+  const bracketMatch = msg.match(/^\[([a-z0-9\-]+)\]/i);
+  if (bracketMatch) return bracketMatch[1].toLowerCase();
+  return null;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  const errorCode = extractFirebaseErrorCode(error);
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    errorCode,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -71,6 +97,7 @@ export function handleFirestoreError(
 
 export function formatFirestoreErrorMessage(error: unknown): string {
   let raw = error instanceof Error ? error.message : String(error ?? 'Unknown database error');
+  let errorCode = extractFirebaseErrorCode(error);
   let operation = '';
   let path = '';
 
@@ -80,6 +107,9 @@ export function formatFirestoreErrorMessage(error: unknown): string {
       if (typeof parsed.error === 'string' && parsed.error) {
         raw = parsed.error;
       }
+      if (typeof parsed.errorCode === 'string' && parsed.errorCode) {
+        errorCode = parsed.errorCode;
+      }
       if (parsed.operationType) operation = parsed.operationType;
       if (parsed.path) path = parsed.path;
     } catch {
@@ -87,40 +117,54 @@ export function formatFirestoreErrorMessage(error: unknown): string {
     }
   }
 
+  // Preserve explicit client-side actionable error prefixes
+  if (
+    raw.startsWith('[missing-required-field]') ||
+    raw.startsWith('[invalid-product-payload]') ||
+    raw.startsWith('[storage-upload-failed]') ||
+    raw.startsWith('[email-not-verified]') ||
+    raw.startsWith('[unauthenticated]') ||
+    raw.startsWith('[permission-denied]')
+  ) {
+    return raw;
+  }
+
   const lower = raw.toLowerCase();
+  const codeLower = (errorCode || '').toLowerCase();
   const currentUser = auth.currentUser;
 
-  if (!currentUser) {
-    return 'Your admin session is not active. Please sign in again before saving.';
+  if (!currentUser || codeLower === 'unauthenticated' || lower.includes('unauthenticated')) {
+    return `[unauthenticated] Authentication session is missing or expired${path ? ` (${operation || 'write'} ${path})` : ''}. Please sign in again before saving.`;
   }
 
   if (
+    codeLower === 'permission-denied' ||
+    codeLower === 'firestore/permission-denied' ||
     lower.includes('permission-denied') ||
     lower.includes('missing or insufficient permissions')
   ) {
     if (!currentUser.emailVerified) {
-      return `Your account (${currentUser.email || 'admin'}) email is not verified. Verify your email or sign in with Google to save products.`;
+      return `[email-not-verified] Your account (${currentUser.email || currentUser.uid}) email is not verified. Verify your email or sign in with Google to save products.`;
     }
-    return `Permission denied${path ? ` on ${path}` : ''}. Ensure your account (${currentUser.email || currentUser.uid}) has Super Admin or Product Manager role and all fields match schema rules.`;
+    return `[permission-denied] Firestore rejected ${operation || 'write'}${path ? ` on ${path}` : ''} for ${currentUser.email || currentUser.uid}. Confirm an active Super Admin / Product Manager role in staffRoles and that all product fields match schema rules (${raw}).`;
   }
 
-  if (lower.includes('unauthenticated')) {
-    return 'Authentication expired. Please sign in again and retry.';
-  }
-
-  if (lower.includes('unsupported field value') || lower.includes('invalid data')) {
-    return `Invalid product field format (${raw}).`;
-  }
-
-  if (lower.includes('invalid-argument') || lower.includes('exceeds the maximum')) {
-    return `Field validation error${operation ? ` during ${operation}` : ''}: ${raw}`;
+  if (
+    codeLower === 'invalid-argument' ||
+    codeLower === 'firestore/invalid-argument' ||
+    lower.includes('unsupported field value') ||
+    lower.includes('invalid data') ||
+    lower.includes('invalid-argument') ||
+    lower.includes('exceeds the maximum')
+  ) {
+    return `[invalid-product-payload] ${operation ? `${operation} ` : ''}${path ? `${path}: ` : ''}${raw}`;
   }
 
   if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
-    return 'Firestore network unavailable. Check your internet connection and retry saving.';
+    return `[${errorCode || 'unavailable'}] Firestore network unavailable${path ? ` (${path})` : ''}. Check your internet connection and retry saving.`;
   }
 
-  return raw;
+  return errorCode ? `[${errorCode}] ${raw}` : raw;
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {

@@ -1015,7 +1015,7 @@ export const AdminProductsTab: React.FC<{
       }
     }
     try {
-      await updateDoc(doc(db, 'products', p.id), {
+      await saveInventoryProduct(p.id, {
         published: nextPublished,
         approvalStatus: nextPublished ? 'approved' : 'draft',
         ...(nextPublished
@@ -1024,7 +1024,6 @@ export const AdminProductsTab: React.FC<{
               approvedAt: new Date().toISOString().slice(0, 40),
             }
           : {}),
-        updatedAt: serverTimestamp(),
       });
       onAudit(
         nextPublished ? 'PUBLISH_PRODUCT' : 'UNPUBLISH_PRODUCT',
@@ -1052,10 +1051,9 @@ export const AdminProductsTab: React.FC<{
 
     setSavingRowId(p.id);
     try {
-      await updateDoc(doc(db, 'products', p.id), {
+      await saveInventoryProduct(p.id, {
         retailPrice: nextPrice,
         stockQuantity: nextStock,
-        updatedAt: serverTimestamp(),
       });
       onAudit(
         'QUICK_UPDATE_PRODUCT',
@@ -1407,7 +1405,7 @@ export const AdminProductsTab: React.FC<{
                 for (const key of cleanKeys) {
                   const val = updates[key];
                   if (val !== null && val !== undefined) {
-                    payload[key] = val;
+                    payload[key] = Array.isArray(val) ? val.slice(0, 24) : val;
                   }
                 }
                 if (Object.keys(payload).length === 0) return;

@@ -220,7 +220,7 @@ export const AiProductAssistantTab: React.FC<{
   onProductSaved,
   onAudit,
 }) => {
-  const { user, language, categories, collections, tierPricing, showToast, hasStaffPermission } = useApp();
+  const { user, staffRole, isSuperAdmin, language, categories, collections, tierPricing, showToast, hasStaffPermission } = useApp();
 
   const catOptions = useMemo(() => {
     if (allCategories.length > 0) return allCategories;
@@ -436,8 +436,8 @@ export const AiProductAssistantTab: React.FC<{
 
     setSaveErrorBanner(null);
     setForm({
-      code: editingProduct.code,
-      nameEn: editingProduct.title?.en || editingProduct.nameEn,
+      code: editingProduct.code || '',
+      nameEn: editingProduct.title?.en || editingProduct.nameEn || '',
       nameUr: editingProduct.title?.ur || editingProduct.nameUr || '',
       brand: editingProduct.brand || editingProduct.watchBrand || '',
       collectionName: editingProduct.collectionName || '',
@@ -447,10 +447,10 @@ export const AiProductAssistantTab: React.FC<{
       subcategorySlug: editingProduct.subcategorySlug || '',
       productType: editingProduct.productType || '',
       pieceType: editingProduct.pieceType || '',
-      tagsText: (editingProduct.tags || []).join(', '),
-      featuresText: (editingProduct.features || []).join('\n'),
-      colorsText: (editingProduct.colors || []).join(', '),
-      variantsText: (editingProduct.variants || []).join(', '),
+      tagsText: (Array.isArray(editingProduct.tags) ? editingProduct.tags : []).join(', '),
+      featuresText: (Array.isArray(editingProduct.features) ? editingProduct.features : []).join('\n'),
+      colorsText: (Array.isArray(editingProduct.colors) ? editingProduct.colors : []).join(', '),
+      variantsText: (Array.isArray(editingProduct.variants) ? editingProduct.variants : []).join(', '),
       fabric: editingProduct.fabric || '',
       shirtFabric: editingProduct.shirtFabric || '',
       dupattaFabric: editingProduct.dupattaFabric || '',
@@ -468,9 +468,9 @@ export const AiProductAssistantTab: React.FC<{
       dupattaDesign: editingProduct.dupattaDesign || '',
       trouserDesign: editingProduct.trouserDesign || '',
       wholesalePrice: tp?.wholesale?.price ? String(tp.wholesale.price) : '',
-      retailPrice: editingProduct.retailPrice > 0 ? String(editingProduct.retailPrice) : '',
+      retailPrice: Number(editingProduct.retailPrice) > 0 ? String(editingProduct.retailPrice) : '',
       resellerPrice: tp?.reseller?.price ? String(tp.reseller.price) : '',
-      salePrice: editingProduct.salePrice && editingProduct.salePrice > 0 ? String(editingProduct.salePrice) : '',
+      salePrice: Number(editingProduct.salePrice) > 0 ? String(editingProduct.salePrice) : '',
       stockQuantity: String(editingProduct.stockQuantity ?? ''),
       lowStockThreshold: String(editingProduct.lowStockThreshold ?? 5),
       isPreOrder: Boolean(editingProduct.isPreOrder),
@@ -488,8 +488,13 @@ export const AiProductAssistantTab: React.FC<{
       seoTitleUr: editingProduct.seo?.titleUr || '',
       seoDescriptionEn: editingProduct.seo?.descriptionEn || editingProduct.seoDescription || '',
       seoDescriptionUr: editingProduct.seo?.descriptionUr || '',
-      seoKeywordsEn: (editingProduct.seo?.keywordsEn || editingProduct.tags || []).join(', '),
-      seoKeywordsUr: (editingProduct.seo?.keywordsUr || []).join(', '),
+      seoKeywordsEn: (Array.isArray(editingProduct.seo?.keywordsEn)
+        ? editingProduct.seo.keywordsEn
+        : Array.isArray(editingProduct.tags)
+        ? editingProduct.tags
+        : []
+      ).join(', '),
+      seoKeywordsUr: (Array.isArray(editingProduct.seo?.keywordsUr) ? editingProduct.seo.keywordsUr : []).join(', '),
     });
     setInlineEditing(true);
     setStage('review');
@@ -1673,23 +1678,35 @@ export const AiProductAssistantTab: React.FC<{
   const handleSave = async (publishNow: boolean) => {
     setSaveErrorBanner(null);
 
+    const hasPerm = hasStaffPermission(['product_manager']);
+    console.info('[ProductSaveTrace]', {
+      stage: 'auth_permission_check',
+      mode: publishNow ? 'publish' : 'draft',
+      editingProductId: editingProductId || null,
+      uid: user?.uid || null,
+      email: user?.email || null,
+      emailVerified: Boolean(user?.emailVerified),
+      isSuperAdmin,
+      staffRole: staffRole ? { role: staffRole.role, active: staffRole.active } : null,
+      hasProductManagerPermission: hasPerm,
+    });
+
     if (!user) {
-      const msg = 'Your session expired. Sign in again as NikZorah admin to save products.';
+      const msg = '[unauthenticated] Your session expired. Sign in again as NikZorah admin to save products.';
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
     }
 
     if (!user.emailVerified) {
-      const msg = 'Admin email must be verified before saving or publishing products.';
+      const msg = `[email-not-verified] Admin email (${user.email || user.uid}) must be verified before saving or publishing products.`;
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
     }
 
-    if (!hasStaffPermission(['product_manager'])) {
-      const msg =
-        'Permission denied: your account requires an active product_manager or super_admin role in staffRoles.';
+    if (!hasPerm) {
+      const msg = `[permission-denied] Account (${user.email || user.uid}) requires Super Admin or an active product_manager role in staffRoles.`;
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
@@ -1699,7 +1716,7 @@ export const AiProductAssistantTab: React.FC<{
       (q) => q.status === 'waiting' || q.status === 'uploading' || q.status === 'processing'
     ).length;
     if (activeQueueCount > 0) {
-      const msg = 'Please wait for active image/video uploads to finish before saving.';
+      const msg = '[storage-upload-failed] Active image/video uploads are still running. Wait until uploads finish before saving.';
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
@@ -1714,7 +1731,7 @@ export const AiProductAssistantTab: React.FC<{
       );
     if (hasUnpersistedUrl) {
       const msg =
-        'One or more media URLs are temporary previews instead of uploaded URLs. Retry upload before saving.';
+        '[storage-upload-failed] One or more media items still have temporary preview URLs instead of uploaded URLs. Retry upload before saving.';
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
@@ -1724,13 +1741,13 @@ export const AiProductAssistantTab: React.FC<{
     const rawTitle = form.nameEn.trim();
     if (!publishNow) {
       if (rawCode.length === 1) {
-        const msg = 'SKU / Code must be at least 2 characters (or leave blank for an auto-draft code).';
+        const msg = '[missing-required-field] SKU / Code must be at least 2 characters (or leave blank for an auto-draft code).';
         setSaveErrorBanner(msg);
         showToast(msg, 'error');
         return;
       }
       if (rawTitle.length === 1) {
-        const msg = 'Product Title must be at least 2 characters.';
+        const msg = '[missing-required-field] Product Title must be at least 2 characters.';
         setSaveErrorBanner(msg);
         showToast(msg, 'error');
         return;
@@ -1742,24 +1759,23 @@ export const AiProductAssistantTab: React.FC<{
         qualityReport.blockers.map((b) => b.message).join(' ') ||
         'Confirm admin approval checkbox before publishing.';
       const msg = !adminApproved
-        ? 'Check the admin review & approval confirmation box before publishing.'
-        : blockerDetail;
+        ? '[missing-required-field] Check the admin review & approval confirmation box before publishing.'
+        : `[missing-required-field] ${blockerDetail}`;
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
     }
 
+    const parseMoney = (raw: string): number => {
+      const cleaned = Number(String(raw ?? '').replace(/,/g, '').trim());
+      return Number.isFinite(cleaned) ? Math.max(0, cleaned) : 0;
+    };
+
     const cleanCode = (rawCode || `DRAFT-${Date.now().toString().slice(-6)}`).slice(0, 40);
     const cleanTitle = (rawTitle || 'Untitled Draft Product').slice(0, 160);
-    const retailNum = Number.isFinite(Number(form.retailPrice))
-      ? Math.max(0, Number(form.retailPrice))
-      : 0;
-    const saleNum = Number.isFinite(Number(form.salePrice))
-      ? Math.max(0, Number(form.salePrice))
-      : 0;
-    const stockNum = Number.isFinite(Number(form.stockQuantity))
-      ? Math.max(0, Math.floor(Number(form.stockQuantity)))
-      : 0;
+    const retailNum = parseMoney(form.retailPrice);
+    const saleNum = parseMoney(form.salePrice);
+    const stockNum = Math.floor(parseMoney(form.stockQuantity));
     const videoUrls = videoItems.map((v) => v.url).filter(Boolean).slice(0, 4);
 
     setSavingProduct(true);
@@ -1836,7 +1852,7 @@ export const AiProductAssistantTab: React.FC<{
         marketingDescriptionEn: cleanMktEn,
         marketingDescriptionUr: cleanMktUr,
         marketing_description: { en: cleanMktEn, ur: cleanMktUr },
-        categorySlug: (form.categorySlug || catOptions[0]?.slug || 'fabrics').slice(0, 80),
+        categorySlug: (form.categorySlug.trim() || catOptions[0]?.slug || 'fabrics').slice(0, 80),
         subcategorySlug: form.subcategorySlug.trim().slice(0, 80),
         fabric: (form.fabric || form.shirtFabric).trim().slice(0, 80),
         shirtFabric: form.shirtFabric.trim().slice(0, 120),
@@ -1895,23 +1911,28 @@ export const AiProductAssistantTab: React.FC<{
         },
       };
 
+      const wholesaleNum = parseMoney(form.wholesalePrice);
+      const resellerNum = parseMoney(form.resellerPrice);
+
       const savedId = await saveInventoryProduct(
         editingProductId,
         payload,
         undefined,
         {
-          wholesalePrice:
-            Number.isFinite(Number(form.wholesalePrice)) && Number(form.wholesalePrice) > 0
-              ? Number(form.wholesalePrice)
-              : undefined,
-          resellerPrice:
-            Number.isFinite(Number(form.resellerPrice)) && Number(form.resellerPrice) > 0
-              ? Number(form.resellerPrice)
-              : undefined,
+          wholesalePrice: wholesaleNum > 0 ? wholesaleNum : undefined,
+          resellerPrice: resellerNum > 0 ? resellerNum : undefined,
         },
         {
           onProductDocSaved: (persistedId) => {
             setEditingProductId(persistedId);
+          },
+          diagnosticContext: {
+            uid: user.uid,
+            email: user.email || null,
+            emailVerified: user.emailVerified,
+            isSuperAdmin,
+            staffRole: staffRole ? `${staffRole.role}(active=${staffRole.active})` : null,
+            hasProductManagerPermission: hasPerm,
           },
         }
       );
@@ -1931,8 +1952,16 @@ export const AiProductAssistantTab: React.FC<{
       resetWorkspace();
       onProductSaved?.();
     } catch (err) {
-      console.error('[ProductSaveError]', err);
       const exactMsg = formatFirestoreErrorMessage(err);
+      console.error('[ProductSaveError]', {
+        stage: 'handleSave_catch',
+        editingProductId: editingProductId || null,
+        uid: user?.uid || null,
+        emailVerified: Boolean(user?.emailVerified),
+        hasPerm,
+        exactMsg,
+        rawErr: err instanceof Error ? err.message : String(err),
+      });
       setSaveErrorBanner(exactMsg);
       showToast(exactMsg, 'error');
     } finally {

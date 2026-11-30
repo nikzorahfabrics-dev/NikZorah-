@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'nikzorahfabrics@gmail.com';
+      return isVerified() && request.auth.token.email.lower() == 'nikzorahfabrics@gmail.com';
     }
 
     function hasStaffRole(allowedRoles) {
@@ -605,8 +605,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && isValidProduct(incoming())
         && (
-          (existing().keys().hasAny(['createdAt']) && incoming().createdAt == existing().createdAt) ||
-          (!existing().keys().hasAny(['createdAt']) && incoming().createdAt == request.time)
+          (existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+          (!(existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp) && incoming().createdAt == request.time)
         )
         && incoming().updatedAt == request.time
         && (

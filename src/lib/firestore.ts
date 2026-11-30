@@ -15,7 +15,13 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, formatFirestoreErrorMessage, handleFirestoreError, OperationType } from './firebase';
+import {
+  db,
+  extractFirebaseErrorCode,
+  formatFirestoreErrorMessage,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
 import { DEFAULT_CATEGORIES } from '../i18n/translations';
 import type { CategoryDoc, ProductDoc, SubcategoryDoc } from '../types/nikzorah';
 
@@ -260,37 +266,333 @@ export function sanitizeFirestorePayload(payload: Record<string, unknown>): Reco
   return isPlainObject(sanitized) ? sanitized : {};
 }
 
+export interface ProductRuleValidationResult {
+  valid: boolean;
+  code?: 'missing-required-field' | 'invalid-product-payload';
+  failedField?: string;
+  failedRule?: string;
+  message?: string;
+}
+
+export interface SaveInventoryDiagnostics {
+  uid?: string | null;
+  email?: string | null;
+  emailVerified?: boolean;
+  isSuperAdmin?: boolean;
+  staffRole?: string | null;
+  hasProductManagerPermission?: boolean;
+}
+
+function isFirestoreTimestampLike(val: unknown): boolean {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      ('toMillis' in val || '_methodName' in val || ('seconds' in val && 'nanoseconds' in val))
+  );
+}
+
+export function validateProductPayloadForRules(
+  data: Record<string, unknown>,
+  options?: { requireAllRequiredFields?: boolean }
+): ProductRuleValidationResult {
+  const requireAll = options?.requireAllRequiredFields !== false;
+
+  for (const key of Object.keys(data)) {
+    if (!PRODUCT_ALLOWED_FIELDS.has(key)) {
+      return {
+        valid: false,
+        code: 'invalid-product-payload',
+        failedField: key,
+        failedRule: 'isValidProduct.keys.hasOnly',
+        message: `[invalid-product-payload] Unexpected field "${key}" is not allowed by Firestore product schema rules.`,
+      };
+    }
+  }
+
+  if (requireAll) {
+    const required = ['code', 'nameEn', 'categorySlug', 'retailPrice', 'stockQuantity', 'published'];
+    for (const reqKey of required) {
+      if (!(reqKey in data) || data[reqKey] === undefined || data[reqKey] === null) {
+        return {
+          valid: false,
+          code: 'missing-required-field',
+          failedField: reqKey,
+          failedRule: 'isValidProduct.keys.hasAll',
+          message: `[missing-required-field] Required field "${reqKey}" is missing.`,
+        };
+      }
+    }
+  }
+
+  if ('code' in data) {
+    if (typeof data.code !== 'string' || data.code.length < 2 || data.code.length > 40) {
+      return {
+        valid: false,
+        code: 'invalid-product-payload',
+        failedField: 'code',
+        failedRule: 'code is string && size 2..40',
+        message: '[invalid-product-payload] SKU / Code must be a string between 2 and 40 characters.',
+      };
+    }
+  }
+
+  if ('nameEn' in data) {
+    if (typeof data.nameEn !== 'string' || data.nameEn.length < 2 || data.nameEn.length > 160) {
+      return {
+        valid: false,
+        code: 'invalid-product-payload',
+        failedField: 'nameEn',
+        failedRule: 'nameEn is string && size 2..160',
+        message: '[invalid-product-payload] Product Title (English) must be between 2 and 160 characters.',
+      };
+    }
+  }
+
+  if ('categorySlug' in data) {
+    if (
+      typeof data.categorySlug !== 'string' ||
+      data.categorySlug.length < 1 ||
+      data.categorySlug.length > 80
+    ) {
+      return {
+        valid: false,
+        code: 'missing-required-field',
+        failedField: 'categorySlug',
+        failedRule: 'categorySlug is string && size 1..80',
+        message: '[missing-required-field] Category slug must be between 1 and 80 characters.',
+      };
+    }
+  }
+
+  const strLimits: Array<[string, number]> = [
+    ['nameUr', 160],
+    ['shortDescriptionEn', 600],
+    ['shortDescriptionUr', 600],
+    ['descriptionEn', 3500],
+    ['descriptionUr', 3500],
+    ['marketingDescriptionEn', 2500],
+    ['marketingDescriptionUr', 2500],
+    ['subcategorySlug', 80],
+    ['collectionSlug', 80],
+    ['videoUrl', 512],
+    ['originalSupplierDetails', 5000],
+    ['seoTitle', 120],
+    ['seoDescription', 320],
+  ];
+  for (const [field, maxLen] of strLimits) {
+    if (field in data) {
+      const val = data[field];
+      if (typeof val !== 'string' || val.length > maxLen) {
+        return {
+          valid: false,
+          code: 'invalid-product-payload',
+          failedField: field,
+          failedRule: `${field} is string && size <= ${maxLen}`,
+          message: `[invalid-product-payload] Field "${field}" must be a string <= ${maxLen} characters.`,
+        };
+      }
+    }
+  }
+
+  const numFields = ['retailPrice', 'originalPrice', 'salePrice', 'stockQuantity', 'lowStockThreshold'];
+  for (const field of numFields) {
+    if (field in data) {
+      const val = data[field];
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+        return {
+          valid: false,
+          code: 'invalid-product-payload',
+          failedField: field,
+          failedRule: `${field} is number >= 0`,
+          message: `[invalid-product-payload] Field "${field}" must be a non-negative number.`,
+        };
+      }
+    }
+  }
+
+  const boolFields = ['published', 'isPreOrder', 'featured', 'isNewArrival'];
+  for (const field of boolFields) {
+    if (field in data && typeof data[field] !== 'boolean') {
+      return {
+        valid: false,
+        code: 'invalid-product-payload',
+        failedField: field,
+        failedRule: `${field} is bool`,
+        message: `[invalid-product-payload] Field "${field}" must be a boolean.`,
+      };
+    }
+  }
+
+  if (
+    'approvalStatus' in data &&
+    data.approvalStatus !== 'draft' &&
+    data.approvalStatus !== 'approved'
+  ) {
+    return {
+      valid: false,
+      code: 'invalid-product-payload',
+      failedField: 'approvalStatus',
+      failedRule: "approvalStatus in ['draft', 'approved']",
+      message: '[invalid-product-payload] Field "approvalStatus" must be "draft" or "approved".',
+    };
+  }
+
+  const mapFields = [
+    'title',
+    'short_description',
+    'full_description',
+    'marketing_description',
+    'aiVisualAnalysis',
+    'aiGeneratedDescriptions',
+    'seo',
+  ];
+  for (const field of mapFields) {
+    if (field in data && !isPlainObject(data[field])) {
+      return {
+        valid: false,
+        code: 'invalid-product-payload',
+        failedField: field,
+        failedRule: `${field} is map`,
+        message: `[invalid-product-payload] Field "${field}" must be an object map.`,
+      };
+    }
+  }
+
+  const listRules: Array<[string, number, 'string' | 'map']> = [
+    ['tags', 24, 'string'],
+    ['features', 24, 'string'],
+    ['images', 12, 'string'],
+    ['organizedImages', 12, 'map'],
+    ['mediaMetadata', 16, 'map'],
+    ['productVideos', 4, 'string'],
+    ['view360Frames', 36, 'string'],
+    ['colors', 16, 'string'],
+    ['variants', 24, 'string'],
+  ];
+  for (const [field, maxSize, itemKind] of listRules) {
+    if (field in data) {
+      const val = data[field];
+      if (!Array.isArray(val) || val.length > maxSize) {
+        return {
+          valid: false,
+          code: 'invalid-product-payload',
+          failedField: field,
+          failedRule: `${field} is list && size <= ${maxSize}`,
+          message: `[invalid-product-payload] Field "${field}" must be an array with at most ${maxSize} items.`,
+        };
+      }
+      if (val.length > 0) {
+        const firstOk =
+          itemKind === 'string' ? typeof val[0] === 'string' : isPlainObject(val[0]);
+        if (!firstOk) {
+          return {
+            valid: false,
+            code: 'invalid-product-payload',
+            failedField: field,
+            failedRule: `${field}[0] is ${itemKind}`,
+            message: `[invalid-product-payload] First item of "${field}" must be a ${itemKind}.`,
+          };
+        }
+      }
+    }
+  }
+
+  return { valid: true };
+}
+
 export async function saveInventoryProduct(
   productId: string | null,
   payload: Record<string, unknown>,
   costPrice?: number,
   tierPrices?: { wholesalePrice?: number; resellerPrice?: number },
-  options?: { onProductDocSaved?: (savedId: string) => void }
+  options?: {
+    onProductDocSaved?: (savedId: string) => void;
+    diagnosticContext?: SaveInventoryDiagnostics;
+  }
 ): Promise<string> {
   const cleanPayload = sanitizeFirestorePayload(payload);
   let savedId = productId;
+  const op = productId ? OperationType.UPDATE : OperationType.CREATE;
+  const docPath = productId ? `${PRODUCTS_COLLECTION}/${productId}` : PRODUCTS_COLLECTION;
+  const diag = options?.diagnosticContext;
 
   try {
     if (productId) {
       const docRef = doc(db, PRODUCTS_COLLECTION, productId);
       const legacyCleanup: Record<string, unknown> = {};
+      const cleanedLegacyKeys: string[] = [];
+      const cleanedNullKeys: string[] = [];
       let needsCreatedAtBackfill = false;
+      let existingData: Record<string, unknown> | null = null;
 
       try {
         const existingSnap = await getDoc(docRef);
         if (existingSnap.exists()) {
-          const existingData = existingSnap.data() as Record<string, unknown>;
-          if (!existingData.createdAt) {
+          existingData = existingSnap.data() as Record<string, unknown>;
+          if (!isFirestoreTimestampLike(existingData.createdAt)) {
             needsCreatedAtBackfill = true;
           }
           for (const existingKey of Object.keys(existingData)) {
             if (!PRODUCT_ALLOWED_FIELDS.has(existingKey)) {
               legacyCleanup[existingKey] = deleteField();
+              cleanedLegacyKeys.push(existingKey);
+            } else if (existingData[existingKey] === null && !(existingKey in cleanPayload)) {
+              legacyCleanup[existingKey] = deleteField();
+              cleanedNullKeys.push(existingKey);
             }
           }
         }
-      } catch {
-        // Proceed with standard update if pre-read is unavailable
+      } catch (preReadErr) {
+        console.warn('[ProductSaveTrace] update_preread_skipped', {
+          docPath,
+          errorCode: extractFirebaseErrorCode(preReadErr),
+          error: preReadErr instanceof Error ? preReadErr.message : String(preReadErr),
+        });
+      }
+
+      if (existingData) {
+        const mergedCandidate: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(existingData)) {
+          if (
+            PRODUCT_ALLOWED_FIELDS.has(k) &&
+            v !== null &&
+            k !== 'createdAt' &&
+            k !== 'updatedAt'
+          ) {
+            mergedCandidate[k] = v;
+          }
+        }
+        Object.assign(mergedCandidate, cleanPayload);
+        const validation = validateProductPayloadForRules(mergedCandidate, {
+          requireAllRequiredFields: true,
+        });
+        console.info('[ProductSaveTrace]', {
+          stage: 'payload_validation',
+          operation: op,
+          docPath,
+          needsCreatedAtBackfill,
+          cleanedLegacyKeys,
+          cleanedNullKeys,
+          payloadKeys: Object.keys(cleanPayload),
+          validation,
+        });
+        if (!validation.valid) {
+          throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
+        }
+      } else {
+        const validation = validateProductPayloadForRules(cleanPayload, {
+          requireAllRequiredFields: false,
+        });
+        console.info('[ProductSaveTrace]', {
+          stage: 'payload_validation',
+          operation: op,
+          docPath,
+          payloadKeys: Object.keys(cleanPayload),
+          validation,
+        });
+        if (!validation.valid) {
+          throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
+        }
       }
 
       await updateDoc(docRef, {
@@ -299,8 +601,36 @@ export async function saveInventoryProduct(
         ...(needsCreatedAtBackfill ? { createdAt: serverTimestamp() } : {}),
         updatedAt: serverTimestamp(),
       });
+      console.info('[ProductSaveTrace]', {
+        stage: 'firestore_write_success',
+        operation: op,
+        docPath,
+        savedId: productId,
+      });
       options?.onProductDocSaved?.(productId);
     } else {
+      const validation = validateProductPayloadForRules(cleanPayload, {
+        requireAllRequiredFields: true,
+      });
+      console.info('[ProductSaveTrace]', {
+        stage: 'payload_validation',
+        operation: op,
+        docPath,
+        payloadKeys: Object.keys(cleanPayload),
+        code: cleanPayload.code,
+        categorySlug: cleanPayload.categorySlug,
+        retailPrice: cleanPayload.retailPrice,
+        stockQuantity: cleanPayload.stockQuantity,
+        published: cleanPayload.published,
+        approvalStatus: cleanPayload.approvalStatus,
+        imagesCount: Array.isArray(cleanPayload.images) ? cleanPayload.images.length : 0,
+        featuresCount: Array.isArray(cleanPayload.features) ? cleanPayload.features.length : 0,
+        validation,
+      });
+      if (!validation.valid) {
+        throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
+      }
+
       const refDoc = await addDoc(collection(db, PRODUCTS_COLLECTION), {
         ...cleanPayload,
         salesCount: 0,
@@ -309,14 +639,37 @@ export async function saveInventoryProduct(
         updatedAt: serverTimestamp(),
       });
       savedId = refDoc.id;
+      console.info('[ProductSaveTrace]', {
+        stage: 'firestore_write_success',
+        operation: op,
+        docPath: `${PRODUCTS_COLLECTION}/${savedId}`,
+        savedId,
+      });
       options?.onProductDocSaved?.(savedId);
     }
   } catch (err) {
-    handleFirestoreError(
-      err,
-      productId ? OperationType.UPDATE : OperationType.CREATE,
-      productId ? `${PRODUCTS_COLLECTION}/${productId}` : PRODUCTS_COLLECTION
-    );
+    const firebaseCode = extractFirebaseErrorCode(err);
+    const firebaseMessage = err instanceof Error ? err.message : String(err);
+    console.error('[ProductSaveError]', {
+      stage: 'firestore_write_failed',
+      firebaseCode,
+      firebaseMessage,
+      operation: op,
+      path: docPath,
+      uid: diag?.uid ?? null,
+      email: diag?.email ?? null,
+      emailVerified: diag?.emailVerified ?? null,
+      isSuperAdmin: diag?.isSuperAdmin ?? null,
+      staffRole: diag?.staffRole ?? null,
+      hasProductManagerPermission: diag?.hasProductManagerPermission ?? null,
+    });
+    if (
+      firebaseMessage.startsWith('[invalid-product-payload]') ||
+      firebaseMessage.startsWith('[missing-required-field]')
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, op, docPath);
   }
 
   const wholesalePrice =
@@ -354,6 +707,12 @@ export async function saveInventoryProduct(
       });
     }
   } catch (tierErr) {
+    console.error('[ProductSaveError]', {
+      stage: 'tier_pricing_write_failed',
+      savedId,
+      firebaseCode: extractFirebaseErrorCode(tierErr),
+      firebaseMessage: tierErr instanceof Error ? tierErr.message : String(tierErr),
+    });
     throw new Error(
       `Product saved (ID: ${savedId}), but wholesale/reseller trade pricing failed to save: ${formatFirestoreErrorMessage(
         tierErr
