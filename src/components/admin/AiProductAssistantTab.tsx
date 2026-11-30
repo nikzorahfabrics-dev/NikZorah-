@@ -738,6 +738,7 @@ export const AiProductAssistantTab: React.FC<{
   useEffect(() => {
     if (!user || !activeJobId || !analyzingAi) return;
     let cancelled = false;
+    let consecutiveFailures = 0;
     const startedAt = Date.now();
 
     const timer = window.setInterval(async () => {
@@ -745,6 +746,7 @@ export const AiProductAssistantTab: React.FC<{
       try {
         const statusRes = await getAiProductJobStatus(user, activeJobId);
         if (cancelled) return;
+        consecutiveFailures = 0;
 
         setActiveJobStatus(statusRes.status);
         setAiStageIndex(statusRes.stageIndex);
@@ -790,8 +792,25 @@ export const AiProductAssistantTab: React.FC<{
             showToast('AI job cancelled.', 'info');
           }
         }
-      } catch {
-        // Keep polling transiently if network blips
+      } catch (err) {
+        consecutiveFailures += 1;
+        const status = (err as { status?: number })?.status;
+        if (status === 404 || status === 401 || status === 403 || consecutiveFailures >= 5) {
+          window.clearInterval(timer);
+          setAnalyzingAi(false);
+          setAiStatusStep('');
+          setActiveJobId(null);
+          try {
+            localStorage.removeItem('nz_active_ai_job_id');
+          } catch {}
+          setAiErrorBanner(
+            status === 404
+              ? 'Previous AI job session expired. Your uploaded media & supplier details are preserved — click Generate with AI to continue.'
+              : err instanceof Error
+              ? err.message
+              : 'AI job status check stopped due to connection errors.'
+          );
+        }
       }
     }, 1100);
 
@@ -1439,6 +1458,14 @@ export const AiProductAssistantTab: React.FC<{
         return;
       }
 
+      if (jobStart.status === 'Failed') {
+        setAnalyzingAi(false);
+        setAiStatusStep('');
+        setAiErrorBanner(jobStart.errorMessage || 'AI generation failed.');
+        showToast('AI generation paused — all uploaded media & supplier text are preserved.', 'error');
+        return;
+      }
+
       setActiveJobId(jobStart.jobId);
       setActiveJobStatus(jobStart.status);
       setAiStageIndex(jobStart.stageIndex);
@@ -1477,6 +1504,18 @@ export const AiProductAssistantTab: React.FC<{
         setAnalyzingAi(true);
         setAiErrorBanner(null);
         const res = await retryAiProductJob(user, activeJobId);
+        if (res.status === 'Completed' && res.result) {
+          setAnalyzingAi(false);
+          setAiStatusStep('');
+          applyFullAiResponse(res.result, true);
+          return;
+        }
+        if (res.status === 'Failed') {
+          setAnalyzingAi(false);
+          setAiStatusStep('');
+          setAiErrorBanner(res.errorMessage || 'AI generation failed.');
+          return;
+        }
         setActiveJobStatus(res.status);
         setAiStageIndex(res.stageIndex);
         setAiStatusStep(res.stageLabel);

@@ -53,6 +53,7 @@ export interface BackgroundJobStartResponse {
   stageLabel: string;
   cacheHit?: boolean;
   durationMs?: number;
+  errorMessage?: string;
   result?: FullProductAnalysisResponse;
   partial?: {
     visionResult?: AiVisualAnalysisResult;
@@ -166,14 +167,17 @@ async function fetchAuthenticatedAi<T>(
     rawResponseSnippet: rawText,
   });
 
-  let parsed: { error?: string | { details?: string }; message?: string } = {};
+  let parsed: { error?: string | { details?: string; code?: string }; errorCode?: string; code?: string; message?: string } = {};
   try {
     parsed = rawText ? (JSON.parse(rawText) as typeof parsed) : {};
   } catch {
-    if (!resp.ok) {
-      throw new Error(entry.diagnosis || `AI endpoint returned invalid JSON (HTTP ${resp.status}).`);
-    }
-    throw new Error('AI server returned an invalid JSON response.');
+    const err = new Error(
+      !resp.ok
+        ? entry.diagnosis || `AI endpoint returned invalid JSON (HTTP ${resp.status}).`
+        : 'AI server returned an invalid JSON response.'
+    ) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
   }
 
   if (!resp.ok) {
@@ -182,7 +186,13 @@ async function fetchAuthenticatedAi<T>(
       (typeof parsed.error === 'object' && parsed.error?.details) ||
       parsed.message ||
       `AI request failed (${resp.status}).`;
-    throw new Error(errMsg);
+    const err = new Error(errMsg) as Error & { status?: number; errorCode?: string };
+    err.status = resp.status;
+    err.errorCode =
+      parsed.errorCode ||
+      parsed.code ||
+      (typeof parsed.error === 'object' ? parsed.error?.code : undefined);
+    throw err;
   }
   return parsed as T;
 }

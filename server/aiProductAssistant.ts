@@ -340,6 +340,58 @@ async function persistAiJobToFirestore(
   }
 }
 
+function fromFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('nullValue' in v) return null;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('timestampValue' in v) return String(v.timestampValue ?? '');
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] })?.values;
+    return Array.isArray(arr) ? arr.map((item) => fromFirestoreValue(item)) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function readAiJobFromFirestore(
+  jobId: string,
+  idToken: string
+): Promise<Record<string, unknown> | null> {
+  if (!firebaseConfig.projectId || !/^[a-zA-Z0-9_-]{1,128}$/.test(jobId)) {
+    return null;
+  }
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents/aiProductJobs/${encodeURIComponent(jobId)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return null;
+    const doc = (await resp.json()) as { fields?: Record<string, unknown> };
+    if (!doc.fields) return null;
+    const parsed: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(doc.fields)) {
+      parsed[k] = fromFirestoreValue(fv);
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 interface BackgroundJobPayloadInput {
   supplierDetails: string;
   images: VisionImageInput[];
@@ -635,7 +687,27 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
     true
   );
 
-  // Fire async without blocking HTTP response
+  // On Vercel serverless, background promises after res.json() are frozen immediately;
+  // complete inline within maxDuration=60 so the client receives the final payload directly.
+  if (process.env.VERCEL) {
+    await runBackgroundAiJob(job, caller);
+    res.status(200).json({
+      deduplicated: false,
+      jobId: job.jobId,
+      inputHash: job.inputHash,
+      status: job.status,
+      stageIndex: job.stageIndex,
+      stageLabel: job.stageLabel,
+      cacheHit: job.cacheHit,
+      durationMs: job.durationMs,
+      errorMessage: job.errorMessage,
+      partial: job.partial,
+      result: job.result,
+    });
+    return;
+  }
+
+  // Fire async without blocking HTTP response in persistent Node dev/prod server
   void runBackgroundAiJob(job, caller);
 
   res.status(202).json({
@@ -652,24 +724,72 @@ export async function handleGetAiProductJob(req: Request, res: Response): Promis
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
 
-  const jobId = String(req.params.jobId || '');
+  const jobId = String(req.params.jobId || '').trim();
   const job = backgroundJobs.get(jobId);
-  if (!job) {
-    res.status(404).json({ error: 'Background AI job not found in active memory.' });
+  if (job) {
+    res.json({
+      jobId: job.jobId,
+      inputHash: job.inputHash,
+      status: job.status,
+      stageIndex: job.stageIndex,
+      stageLabel: job.stageLabel,
+      cacheHit: job.cacheHit,
+      durationMs: job.durationMs,
+      errorMessage: job.errorMessage,
+      partial: job.partial,
+      result: job.result,
+    });
     return;
   }
 
-  res.json({
-    jobId: job.jobId,
-    inputHash: job.inputHash,
-    status: job.status,
-    stageIndex: job.stageIndex,
-    stageLabel: job.stageLabel,
-    cacheHit: job.cacheHit,
-    durationMs: job.durationMs,
-    errorMessage: job.errorMessage,
-    partial: job.partial,
-    result: job.result,
+  // Fallback to persistent Firestore job snapshot (handles server restarts & multi-instance routing)
+  const stored = await readAiJobFromFirestore(jobId, caller.idToken);
+  if (stored) {
+    const status = (stored.status as AiProductJobStatus) || 'Failed';
+    const generatedCopy = (stored.generatedCopy || {}) as {
+      descriptions?: StagedFullProductOutput['descriptions'];
+      seo?: StagedFullProductOutput['seo'];
+      imageAssignments?: StagedFullProductOutput['imageAssignments'];
+    };
+    const visualObservations = stored.visionResult as StagedFullProductOutput['visualObservations'] | undefined;
+    const extractedFields = (stored.parsedResult || {}) as Record<string, unknown>;
+
+    const result: StagedFullProductOutput | undefined =
+      status === 'Completed'
+        ? {
+            cacheHit: Boolean(stored.cacheHit),
+            visualObservations,
+            extractedFields,
+            descriptions: generatedCopy.descriptions,
+            seo: generatedCopy.seo,
+            imageAssignments: Array.isArray(generatedCopy.imageAssignments)
+              ? generatedCopy.imageAssignments
+              : [],
+          }
+        : undefined;
+
+    res.json({
+      jobId: String(stored.jobId || jobId),
+      inputHash: String(stored.inputHash || ''),
+      status,
+      stageIndex: Number(stored.stageIndex ?? 1),
+      stageLabel: String(stored.stageLabel || 'Processing'),
+      cacheHit: Boolean(stored.cacheHit),
+      durationMs: Number(stored.durationMs ?? 0),
+      errorMessage: typeof stored.errorMessage === 'string' ? stored.errorMessage : undefined,
+      partial: {
+        visionResult: visualObservations,
+        parsedResult: extractedFields,
+        generatedCopy,
+      },
+      result,
+    });
+    return;
+  }
+
+  res.status(404).json({
+    error: 'Background AI job not found or expired.',
+    errorCode: 'AI_JOB_NOT_FOUND',
   });
 }
 
@@ -677,10 +797,20 @@ export async function handleCancelAiProductJob(req: Request, res: Response): Pro
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
 
-  const jobId = String(req.params.jobId || '');
+  const jobId = String(req.params.jobId || '').trim();
   const job = backgroundJobs.get(jobId);
   if (!job) {
-    res.status(404).json({ error: 'AI job not found.' });
+    await persistAiJobToFirestore(
+      jobId,
+      caller.idToken,
+      {
+        status: 'Cancelled',
+        stageIndex: 1,
+        stageLabel: 'Cancelled by Admin',
+      },
+      false
+    );
+    res.json({ jobId, status: 'Cancelled', stageLabel: 'Cancelled by Admin' });
     return;
   }
 
@@ -707,10 +837,13 @@ export async function handleRetryAiProductJob(req: Request, res: Response): Prom
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
 
-  const jobId = String(req.params.jobId || '');
+  const jobId = String(req.params.jobId || '').trim();
   const job = backgroundJobs.get(jobId);
   if (!job) {
-    res.status(404).json({ error: 'AI job snapshot not found. Please start generation again.' });
+    res.status(404).json({
+      error: 'AI job snapshot not found. Please start generation again.',
+      errorCode: 'AI_JOB_NOT_FOUND',
+    });
     return;
   }
 
@@ -720,6 +853,24 @@ export async function handleRetryAiProductJob(req: Request, res: Response): Prom
   job.stageLabel = 'Retrying AI Analysis';
   job.errorMessage = undefined;
   job.updatedAtIso = new Date().toISOString();
+
+  if (process.env.VERCEL) {
+    await runBackgroundAiJob(job, caller);
+    res.status(200).json({
+      deduplicated: false,
+      jobId: job.jobId,
+      inputHash: job.inputHash,
+      status: job.status,
+      stageIndex: job.stageIndex,
+      stageLabel: job.stageLabel,
+      cacheHit: job.cacheHit,
+      durationMs: job.durationMs,
+      errorMessage: job.errorMessage,
+      partial: job.partial,
+      result: job.result,
+    });
+    return;
+  }
 
   void runBackgroundAiJob(job, caller);
 
