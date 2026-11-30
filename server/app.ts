@@ -220,9 +220,16 @@ async function generateWithFreeFallback(
     const msg = err instanceof Error ? err.message : String(err);
     const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429');
     if (isTransient && params.model === 'gemini-4-hydrogen') {
+      const adjustedConfig = params.config
+        ? {
+            ...params.config,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          }
+        : params.config;
       return await aiClient.models.generateContent({
         ...params,
         model: 'gemini-3.1-flash-lite',
+        config: adjustedConfig,
       });
     }
     throw err;

@@ -6,12 +6,14 @@ import type { Request, Response } from 'express';
 import {
   analyzeProductImagesAndSupplierText,
   analyzeUploadedImagesWithVision,
+  classifyGeminiApiError,
   createGeminiVisionClient,
   editProductWithAiInstruction,
   generateMissingProductTranslations,
   getAiCacheStats,
+  ProductAiError,
   regenerateBilingualDescriptions,
-  validateVisionImages,
+  resolveVisionImages,
   validateVisionVideos,
   type CategoryHint,
   type StagedFullProductOutput,
@@ -421,6 +423,7 @@ interface BackgroundAiJobRecord {
   cacheHit: boolean;
   durationMs: number;
   errorMessage?: string;
+  errorCode?: string;
   partial?: {
     visionResult?: unknown;
     parsedResult?: unknown;
@@ -451,7 +454,8 @@ async function runBackgroundAiJob(job: BackgroundAiJobRecord, caller: VerifiedFi
   const ai = createGeminiVisionClient();
   if (!ai) {
     job.status = 'Failed';
-    job.errorMessage = 'GEMINI_API_KEY is not configured in Settings > Secrets.';
+    job.errorCode = 'GEMINI_KEY_MISSING';
+    job.errorMessage = 'AI configuration is incomplete. Please contact the administrator.';
     job.updatedAtIso = new Date().toISOString();
     await persistAiJobToFirestore(
       job.jobId,
@@ -474,8 +478,24 @@ async function runBackgroundAiJob(job: BackgroundAiJobRecord, caller: VerifiedFi
     job.stageLabel = 'Uploading & Preparing Media';
     job.updatedAtIso = new Date().toISOString();
 
-    const validImageParts = validateVisionImages(job.inputSnapshot.images);
+    const { images: validImageParts, invalidCount } = await resolveVisionImages(job.inputSnapshot.images);
     const validVideoParts = validateVisionVideos(job.inputSnapshot.videos);
+
+    if (
+      invalidCount > 0 &&
+      validImageParts.length === 0 &&
+      !job.inputSnapshot.supplierDetails &&
+      validVideoParts.length === 0 &&
+      job.inputSnapshot.videoKeyframes.length === 0
+    ) {
+      throw new ProductAiError({
+        httpStatus: 400,
+        errorCode: 'AI_INVALID_IMAGE',
+        userMessage: 'One or more uploaded images could not be processed.',
+        retryable: false,
+        rawMessage: 'No valid image payload could be decoded for Vision AI.',
+      });
+    }
 
     if (job.cancelled) return;
 
@@ -546,9 +566,17 @@ async function runBackgroundAiJob(job: BackgroundAiJobRecord, caller: VerifiedFi
     );
   } catch (err) {
     if (job.cancelled) return;
+    const classified = classifyGeminiApiError(err);
+    console.error('[AIProductJob] Background job failed', {
+      jobId: job.jobId,
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
+      detail: classified.rawMessage.slice(0, 320),
+    });
     job.status = 'Failed';
     job.durationMs = Date.now() - startedAt;
-    job.errorMessage = err instanceof Error ? err.message : 'AI analysis job failed.';
+    job.errorCode = classified.errorCode;
+    job.errorMessage = classified.userMessage;
     job.updatedAtIso = new Date().toISOString();
     await persistAiJobToFirestore(
       job.jobId,
@@ -598,6 +626,42 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
     });
     return;
   }
+
+  const ai = createGeminiVisionClient();
+  if (!ai) {
+    console.error('[AIProductJob] GEMINI_API_KEY is missing in environment variables.');
+    res.status(503).json({
+      configured: false,
+      error: 'AI configuration is incomplete. Please contact the administrator.',
+      errorCode: 'GEMINI_KEY_MISSING',
+    });
+    return;
+  }
+
+  const { images: resolvedImages, invalidCount } = await resolveVisionImages(images);
+  if (
+    images.length > 0 &&
+    resolvedImages.length === 0 &&
+    invalidCount > 0 &&
+    !supplierDetails &&
+    videos.length === 0 &&
+    videoKeyframes.length === 0
+  ) {
+    res.status(400).json({
+      error: 'One or more uploaded images could not be processed.',
+      errorCode: 'AI_INVALID_IMAGE',
+    });
+    return;
+  }
+
+  const hydratedSnapshotImages: VisionImageInput[] =
+    resolvedImages.length > 0
+      ? resolvedImages.map((v) => ({
+          index: v.index,
+          hash: v.hash,
+          dataUrl: `data:${v.inlineData.mimeType};base64,${v.inlineData.data}`,
+        }))
+      : images;
 
   const inputHash =
     typeof body.inputHash === 'string' && body.inputHash.trim().length >= 8
@@ -655,7 +719,7 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
     durationMs: 0,
     inputSnapshot: {
       supplierDetails,
-      images,
+      images: hydratedSnapshotImages,
       videos,
       videoKeyframes,
       availableCategories,
@@ -700,6 +764,7 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
       stageLabel: job.stageLabel,
       cacheHit: job.cacheHit,
       durationMs: job.durationMs,
+      errorCode: job.errorCode,
       errorMessage: job.errorMessage,
       partial: job.partial,
       result: job.result,
@@ -735,6 +800,7 @@ export async function handleGetAiProductJob(req: Request, res: Response): Promis
       stageLabel: job.stageLabel,
       cacheHit: job.cacheHit,
       durationMs: job.durationMs,
+      errorCode: job.errorCode,
       errorMessage: job.errorMessage,
       partial: job.partial,
       result: job.result,
@@ -851,6 +917,7 @@ export async function handleRetryAiProductJob(req: Request, res: Response): Prom
   job.status = 'Queued';
   job.stageIndex = 1;
   job.stageLabel = 'Retrying AI Analysis';
+  job.errorCode = undefined;
   job.errorMessage = undefined;
   job.updatedAtIso = new Date().toISOString();
 
@@ -865,6 +932,7 @@ export async function handleRetryAiProductJob(req: Request, res: Response): Prom
       stageLabel: job.stageLabel,
       cacheHit: job.cacheHit,
       durationMs: job.durationMs,
+      errorCode: job.errorCode,
       errorMessage: job.errorMessage,
       partial: job.partial,
       result: job.result,
@@ -901,7 +969,8 @@ export async function handleTranslateMissingFields(req: Request, res: Response):
   if (!ai) {
     res.status(503).json({
       configured: false,
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+      error: 'AI configuration is incomplete. Please contact the administrator.',
+      errorCode: 'GEMINI_KEY_MISSING',
     });
     return;
   }
@@ -911,9 +980,13 @@ export async function handleTranslateMissingFields(req: Request, res: Response):
     const translations = await generateMissingProductTranslations(ai, body || {});
     res.json({ configured: true, translations });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error('AI Translate Missing Fields error:', detail);
-    res.status(500).json({ error: 'Failed to generate missing translations.', detail });
+    const classified = classifyGeminiApiError(error);
+    console.error('AI Translate Missing Fields error:', {
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
+      detail: classified.rawMessage.slice(0, 320),
+    });
+    res.status(classified.httpStatus).json({ error: classified.userMessage, errorCode: classified.errorCode });
   }
 }
 
@@ -925,7 +998,8 @@ export async function handleAnalyzeImagesOnly(req: Request, res: Response): Prom
   if (!ai) {
     res.status(503).json({
       configured: false,
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets. Add your Gemini API key to enable Vision AI.',
+      error: 'AI configuration is incomplete. Please contact the administrator.',
+      errorCode: 'GEMINI_KEY_MISSING',
     });
     return;
   }
@@ -935,10 +1009,13 @@ export async function handleAnalyzeImagesOnly(req: Request, res: Response): Prom
       images?: VisionImageInput[];
       availableCategories?: CategoryHint[];
     };
-    const validImageParts = validateVisionImages(Array.isArray(body.images) ? body.images : []);
+    const { images: validImageParts } = await resolveVisionImages(
+      Array.isArray(body.images) ? body.images : []
+    );
     if (validImageParts.length === 0) {
       res.status(400).json({
-        error: 'Upload at least one JPEG, PNG, or WebP product image to run Vision AI analysis.',
+        error: 'One or more uploaded images could not be processed.',
+        errorCode: 'AI_INVALID_IMAGE',
       });
       return;
     }
@@ -951,9 +1028,13 @@ export async function handleAnalyzeImagesOnly(req: Request, res: Response): Prom
       ...result,
     });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error('Vision AI Image Analyze error:', detail);
-    res.status(500).json({ error: 'Failed to inspect product images with Vision AI.', detail });
+    const classified = classifyGeminiApiError(error);
+    console.error('Vision AI Image Analyze error:', {
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
+      detail: classified.rawMessage.slice(0, 320),
+    });
+    res.status(classified.httpStatus).json({ error: classified.userMessage, errorCode: classified.errorCode });
   }
 }
 
@@ -965,7 +1046,8 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
   if (!ai) {
     res.status(503).json({
       configured: false,
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets. Add your Gemini API key to enable AI analysis.',
+      error: 'AI configuration is incomplete. Please contact the administrator.',
+      errorCode: 'GEMINI_KEY_MISSING',
     });
     return;
   }
@@ -983,14 +1065,19 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
     const supplierDetails =
       typeof body.supplierDetails === 'string' ? body.supplierDetails.trim().slice(0, 5000) : '';
     const availableCats = Array.isArray(body.availableCategories) ? body.availableCategories : [];
-    const validImageParts = validateVisionImages(Array.isArray(body.images) ? body.images : []);
+    const rawImages = Array.isArray(body.images) ? body.images : [];
+    const { images: validImageParts, invalidCount } = await resolveVisionImages(rawImages);
     const validVideoParts = validateVisionVideos(Array.isArray(body.videos) ? body.videos : []);
     const videoKeyframes = Array.isArray(body.videoKeyframes) ? body.videoKeyframes : [];
     const existingSkus = Array.isArray(body.existingSkus) ? body.existingSkus.map(String) : [];
 
     if (!supplierDetails && validImageParts.length === 0 && validVideoParts.length === 0 && videoKeyframes.length === 0) {
       res.status(400).json({
-        error: 'Please upload at least one product photo/video or enter supplier details for AI analysis.',
+        error:
+          rawImages.length > 0 && invalidCount > 0
+            ? 'One or more uploaded images could not be processed.'
+            : 'Please upload at least one product photo/video or enter supplier details for AI analysis.',
+        errorCode: rawImages.length > 0 && invalidCount > 0 ? 'AI_INVALID_IMAGE' : 'AI_EMPTY_INPUT',
       });
       return;
     }
@@ -1009,9 +1096,13 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
       ...result,
     });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error('AI Product Analyze error:', detail);
-    res.status(500).json({ error: 'Failed to analyze product with AI.', detail });
+    const classified = classifyGeminiApiError(error);
+    console.error('AI Product Analyze error:', {
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
+      detail: classified.rawMessage.slice(0, 320),
+    });
+    res.status(classified.httpStatus).json({ error: classified.userMessage, errorCode: classified.errorCode });
   }
 }
 
@@ -1023,7 +1114,8 @@ export async function handleEditProductWithAi(req: Request, res: Response): Prom
   if (!ai) {
     res.status(503).json({
       configured: false,
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+      error: 'AI configuration is incomplete. Please contact the administrator.',
+      errorCode: 'GEMINI_KEY_MISSING',
     });
     return;
   }
@@ -1049,9 +1141,13 @@ export async function handleEditProductWithAi(req: Request, res: Response): Prom
 
     res.json({ configured: true, updates });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error('AI Product Editor error:', detail);
-    res.status(500).json({ error: 'Unable to apply AI edit right now.', detail });
+    const classified = classifyGeminiApiError(error);
+    console.error('AI Product Editor error:', {
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
+      detail: classified.rawMessage.slice(0, 320),
+    });
+    res.status(classified.httpStatus).json({ error: classified.userMessage, errorCode: classified.errorCode });
   }
 }
 
@@ -1063,7 +1159,8 @@ export async function handleRegenerateDescriptions(req: Request, res: Response):
   if (!ai) {
     res.status(503).json({
       configured: false,
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+      error: 'AI configuration is incomplete. Please contact the administrator.',
+      errorCode: 'GEMINI_KEY_MISSING',
     });
     return;
   }
@@ -1081,8 +1178,12 @@ export async function handleRegenerateDescriptions(req: Request, res: Response):
 
     res.json({ configured: true, descriptions });
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error('AI Regenerate Descriptions error:', detail);
-    res.status(500).json({ error: 'Unable to regenerate descriptions.', detail });
+    const classified = classifyGeminiApiError(error);
+    console.error('AI Regenerate Descriptions error:', {
+      httpStatus: classified.httpStatus,
+      errorCode: classified.errorCode,
+      detail: classified.rawMessage.slice(0, 320),
+    });
+    res.status(classified.httpStatus).json({ error: classified.userMessage, errorCode: classified.errorCode });
   }
 }

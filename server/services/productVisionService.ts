@@ -22,6 +22,7 @@ export const IMAGE_ROLES: readonly ProductImageRole[] = [
 export interface VisionImageInput {
   index: number;
   dataUrl?: string;
+  url?: string;
   name?: string;
   hash?: string;
 }
@@ -119,13 +120,229 @@ export function createGeminiVisionClient(): GoogleGenAI | null {
   });
 }
 
+export interface ClassifiedGeminiError {
+  httpStatus: number;
+  errorCode: string;
+  userMessage: string;
+  retryable: boolean;
+  rawMessage: string;
+}
+
+export class ProductAiError extends Error {
+  httpStatus: number;
+  errorCode: string;
+  userMessage: string;
+  retryable: boolean;
+
+  constructor(classified: ClassifiedGeminiError) {
+    super(classified.userMessage);
+    this.name = 'ProductAiError';
+    this.httpStatus = classified.httpStatus;
+    this.errorCode = classified.errorCode;
+    this.userMessage = classified.userMessage;
+    this.retryable = classified.retryable;
+  }
+}
+
+export function classifyGeminiApiError(err: unknown): ClassifiedGeminiError {
+  if (err instanceof ProductAiError) {
+    return {
+      httpStatus: err.httpStatus,
+      errorCode: err.errorCode,
+      userMessage: err.userMessage,
+      retryable: err.retryable,
+      rawMessage: err.message,
+    };
+  }
+
+  const anyErr = err as { status?: number; code?: number | string; message?: string } | null;
+  const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown AI error');
+  const lower = rawMessage.toLowerCase();
+
+  let statusCode =
+    typeof anyErr?.status === 'number'
+      ? anyErr.status
+      : typeof anyErr?.code === 'number'
+      ? anyErr.code
+      : 0;
+
+  if (!statusCode) {
+    const match = rawMessage.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+    if (match) statusCode = Number(match[1]);
+  }
+
+  if (lower.includes('gemini_api_key') || lower.includes('api_key_missing')) {
+    return {
+      httpStatus: 503,
+      errorCode: 'GEMINI_KEY_MISSING',
+      userMessage: 'AI configuration is incomplete. Please contact the administrator.',
+      retryable: false,
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    lower.includes('unauthenticated') ||
+    lower.includes('permission_denied') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid')
+  ) {
+    return {
+      httpStatus: statusCode === 401 ? 401 : 403,
+      errorCode: 'GEMINI_AUTH_ERROR',
+      userMessage: 'AI configuration is incomplete. Please contact the administrator.',
+      retryable: false,
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return {
+      httpStatus: 429,
+      errorCode: 'GEMINI_QUOTA_EXCEEDED',
+      userMessage: 'AI request limit reached. Please try again later.',
+      retryable: true,
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 404 ||
+    lower.includes('model_not_found') ||
+    (lower.includes('not_found') && lower.includes('model'))
+  ) {
+    return {
+      httpStatus: 502,
+      errorCode: 'GEMINI_MODEL_UNAVAILABLE',
+      userMessage: 'Selected AI model is temporarily unavailable. Please try again later.',
+      retryable: false,
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 400 ||
+    lower.includes('invalid_argument') ||
+    lower.includes('invalid_image')
+  ) {
+    const isImageIssue =
+      lower.includes('image') ||
+      lower.includes('mime') ||
+      lower.includes('inlinedata') ||
+      lower.includes('decode') ||
+      lower.includes('pixel') ||
+      lower.includes('corrupt');
+    return {
+      httpStatus: 400,
+      errorCode: isImageIssue ? 'AI_INVALID_IMAGE' : 'GEMINI_INVALID_ARGUMENT',
+      userMessage: isImageIssue
+        ? 'One or more uploaded images could not be processed.'
+        : 'Submitted product text or media format could not be processed by AI. Please check and retry.',
+      retryable: false,
+      rawMessage,
+    };
+  }
+
+  if (lower.includes('ai_invalid_json_response') || err instanceof SyntaxError) {
+    return {
+      httpStatus: 502,
+      errorCode: 'AI_INVALID_JSON_RESPONSE',
+      userMessage: 'AI returned an unexpected response format. Please retry.',
+      retryable: true,
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 500 ||
+    statusCode === 502 ||
+    statusCode === 503 ||
+    statusCode === 504 ||
+    lower.includes('unavailable') ||
+    lower.includes('internal') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('eai_again') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  ) {
+    return {
+      httpStatus: 503,
+      errorCode: 'GEMINI_SERVICE_UNAVAILABLE',
+      userMessage: 'AI service is temporarily unavailable. Your product data is preserved (محفوظ).',
+      retryable: true,
+      rawMessage,
+    };
+  }
+
+  return {
+    httpStatus: 500,
+    errorCode: 'GEMINI_GENERATION_FAILED',
+    userMessage: 'AI service is temporarily unavailable. Your product data is preserved (محفوظ).',
+    retryable: false,
+    rawMessage,
+  };
+}
+
+function safeParseGeminiJson<T>(rawText: string | undefined, contextLabel: string): T {
+  let cleaned = (rawText || '').trim();
+  if (!cleaned) {
+    throw new ProductAiError({
+      httpStatus: 502,
+      errorCode: 'AI_INVALID_JSON_RESPONSE',
+      userMessage: 'AI returned an empty response. Please retry.',
+      retryable: true,
+      rawMessage: `AI_INVALID_JSON_RESPONSE: Empty response in ${contextLabel}`,
+    });
+  }
+
+  // Strip optional markdown ```json fences
+  const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) {
+    cleaned = fenceMatch[1].trim();
+  }
+
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
+      } catch {
+        // Fall through to structured error
+      }
+    }
+    throw new ProductAiError({
+      httpStatus: 502,
+      errorCode: 'AI_INVALID_JSON_RESPONSE',
+      userMessage: 'AI returned an unexpected response format. Please retry.',
+      retryable: true,
+      rawMessage: `AI_INVALID_JSON_RESPONSE: Malformed JSON in ${contextLabel}: ${cleaned.slice(0, 180)}`,
+    });
+  }
+}
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`)), timeoutMs);
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`)),
+          timeoutMs
+        );
       }),
     ]);
   } finally {
@@ -136,54 +353,114 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 export async function generateContentWithVisionFallback(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
-  timeoutMs = 55_000
+  timeoutMs = 52_000
 ) {
-  const delays = [0, 900, 2200];
-  let lastErr: unknown;
+  // Exponential backoff schedule: immediate, ~1s, ~2.5s
+  const baseDelays = [0, 1000, 2500];
+  let lastClassified: ClassifiedGeminiError | null = null;
 
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    if (delays[attempt] > 0) {
-      await new Promise((r) => setTimeout(r, delays[attempt]));
+  for (let attempt = 0; attempt < baseDelays.length; attempt++) {
+    if (baseDelays[attempt] > 0) {
+      const jitter = Math.floor(Math.random() * 250);
+      await new Promise((r) => setTimeout(r, baseDelays[attempt] + jitter));
     }
-    const useModel =
-      attempt >= 1 && params.model === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : params.model;
+
+    const switchingToLite = attempt >= 1 && params.model === 'gemini-4-hydrogen';
+    const useModel = switchingToLite ? 'gemini-3.1-flash-lite' : params.model;
+    const adjustedConfig =
+      useModel === 'gemini-3.1-flash-lite' && params.config
+        ? {
+            ...params.config,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          }
+        : params.config;
+
     try {
       return await withTimeout(
         ai.models.generateContent({
           ...params,
           model: useModel,
+          config: adjustedConfig,
         }),
         timeoutMs,
         'Gemini AI call'
       );
     } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient =
-        msg.includes('503') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('429') ||
-        msg.includes('timed out') ||
-        msg.includes('ECONNRESET');
-      if (!isTransient || attempt === delays.length - 1) {
+      const classified = classifyGeminiApiError(err);
+      lastClassified = classified;
+
+      console.error('[GeminiVision] API call failed', {
+        attempt: attempt + 1,
+        model: useModel,
+        httpStatus: classified.httpStatus,
+        errorCode: classified.errorCode,
+        retryable: classified.retryable,
+        detail: classified.rawMessage.slice(0, 320),
+      });
+
+      const canFallbackOn404 =
+        classified.errorCode === 'GEMINI_MODEL_UNAVAILABLE' &&
+        params.model === 'gemini-4-hydrogen' &&
+        attempt === 0;
+
+      if ((!classified.retryable && !canFallbackOn404) || attempt === baseDelays.length - 1) {
         aiRuntimeMetrics.apiErrors += 1;
-        aiRuntimeMetrics.lastError = msg.slice(0, 220);
+        aiRuntimeMetrics.lastError = `[${classified.errorCode}] ${classified.rawMessage}`.slice(0, 220);
         aiRuntimeMetrics.lastErrorAt = new Date().toISOString();
-        throw err;
+        throw new ProductAiError(classified);
       }
     }
   }
-  throw lastErr;
+
+  throw new ProductAiError(
+    lastClassified || {
+      httpStatus: 503,
+      errorCode: 'GEMINI_SERVICE_UNAVAILABLE',
+      userMessage: 'AI service is temporarily unavailable. Your product data is preserved (محفوظ).',
+      retryable: true,
+      rawMessage: 'Exhausted Gemini retries',
+    }
+  );
+}
+
+function detectMagicImageMimeFromBuffer(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
 }
 
 export function parseDataUrlImage(dataUrl: string): { mimeType: string; data: string } | null {
   if (typeof dataUrl !== 'string') return null;
   const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i);
   if (!match) return null;
-  const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
   const base64Data = match[2];
-  if (base64Data.length > 5_500_000) return null;
-  return { mimeType, data: base64Data };
+  if (!base64Data || base64Data.length > 5_500_000) return null;
+  const headerBytes = Buffer.from(base64Data.slice(0, 48), 'base64');
+  const verifiedMime = detectMagicImageMimeFromBuffer(headerBytes);
+  if (!verifiedMime) return null;
+  return { mimeType: verifiedMime, data: base64Data };
+}
+
+function isTrustedMediaUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return (
+      host.endsWith('.blob.vercel-storage.com') ||
+      host === 'res.cloudinary.com' ||
+      host.endsWith('.cloudinary.com')
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function validateVisionImages(rawImages: VisionImageInput[] = []): ValidatedVisionImage[] {
@@ -203,6 +480,62 @@ export function validateVisionImages(rawImages: VisionImageInput[] = []): Valida
     }
   }
   return validImageParts;
+}
+
+export async function resolveVisionImages(
+  rawImages: VisionImageInput[] = []
+): Promise<{ images: ValidatedVisionImage[]; invalidCount: number }> {
+  const capped = rawImages.slice(0, 8);
+  const validImageParts: ValidatedVisionImage[] = [];
+  let invalidCount = 0;
+
+  for (let i = 0; i < capped.length; i++) {
+    const item = capped[i];
+    const idx = typeof item?.index === 'number' ? item.index : i;
+
+    if (item?.dataUrl) {
+      const parsed = parseDataUrlImage(item.dataUrl);
+      if (parsed) {
+        validImageParts.push({
+          index: idx,
+          hash: item.hash || hashPayload(parsed.data.slice(0, 4096)),
+          inlineData: parsed,
+        });
+        continue;
+      }
+      invalidCount += 1;
+    }
+
+    if (item?.url && isTrustedMediaUrl(item.url)) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const resp = await fetch(item.url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const arrBuf = await resp.arrayBuffer();
+          if (arrBuf.byteLength > 0 && arrBuf.byteLength <= 4 * 1024 * 1024) {
+            const buf = Buffer.from(arrBuf);
+            const verifiedMime = detectMagicImageMimeFromBuffer(buf);
+            if (verifiedMime) {
+              const base64Data = buf.toString('base64');
+              validImageParts.push({
+                index: idx,
+                hash: item.hash || hashPayload(base64Data.slice(0, 4096)),
+                inlineData: { mimeType: verifiedMime, data: base64Data },
+              });
+              continue;
+            }
+          }
+        }
+      } catch {
+        // Count as invalid/unreachable below
+      }
+      invalidCount += 1;
+    }
+  }
+
+  return { images: validImageParts, invalidCount };
 }
 
 function sanitizeImageAssignments(
@@ -341,7 +674,10 @@ STRICT VISUAL EVIDENCE & MATERIAL HONESTY RULES (NON-NEGOTIABLE):
     },
   });
 
-  const parsed = JSON.parse(response.text || '{}') as ImageOnlyVisionAnalysisOutput;
+  const parsed = safeParseGeminiJson<ImageOnlyVisionAnalysisOutput>(
+    response.text,
+    'analyzeUploadedImagesWithVision'
+  );
   const normalized: ImageOnlyVisionAnalysisOutput = {
     visualObservations: parsed.visualObservations,
     imageAssignments: sanitizeImageAssignments(parsed.imageAssignments),
@@ -533,7 +869,7 @@ ${supplierDetails}`;
     },
   });
 
-  return JSON.parse(response.text || '{}') as Record<string, unknown>;
+  return safeParseGeminiJson<Record<string, unknown>>(response.text, 'parseSupplierDetailsStage');
 }
 
 async function generateBilingualCopySeoAndAuditStage(
@@ -614,14 +950,14 @@ ${params.supplierDetails.slice(0, 3000)}`;
     },
   });
 
-  return JSON.parse(response.text || '{}') as {
+  return safeParseGeminiJson<{
     descriptions: AiGeneratedDescriptions;
     seo: ProductSeoMeta;
     conflicts: string[];
     missingEssentialInfo: string[];
     titleEn?: string;
     titleUr?: string;
-  };
+  }>(response.text, 'generateBilingualCopySeoAndAuditStage');
 }
 
 /**
@@ -828,7 +1164,10 @@ ${JSON.stringify(params)}`;
     },
   });
 
-  const translated = JSON.parse(response.text || '{}') as Record<string, string>;
+  const translated = safeParseGeminiJson<Record<string, string>>(
+    response.text,
+    'generateMissingProductTranslations'
+  );
   return {
     titleEn: params.titleEn?.trim() || translated.titleEn || '',
     titleUr: params.titleUr?.trim() || translated.titleUr || '',
@@ -902,7 +1241,7 @@ ${JSON.stringify(params.productDraft || {})}
     },
   });
 
-  return JSON.parse(response.text || '{}') as Record<string, unknown>;
+  return safeParseGeminiJson<Record<string, unknown>>(response.text, 'editProductWithAiInstruction');
 }
 
 export async function regenerateBilingualDescriptions(
@@ -943,5 +1282,8 @@ ${params.originalSupplierDetails.slice(0, 3000)}
     },
   });
 
-  return JSON.parse(response.text || '{}') as AiGeneratedDescriptions;
+  return safeParseGeminiJson<AiGeneratedDescriptions>(
+    response.text,
+    'regenerateBilingualDescriptions'
+  );
 }

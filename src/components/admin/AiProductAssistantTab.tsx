@@ -778,14 +778,17 @@ export const AiProductAssistantTab: React.FC<{
           setAnalyzingAi(false);
           setAiStatusStep('');
           if (statusRes.status === 'Failed') {
-            setAiErrorBanner(statusRes.errorMessage || 'AI background job failed.');
-            showToast('AI generation paused — all uploaded media & supplier text are preserved.', 'error');
+            const errMsg =
+              statusRes.errorMessage ||
+              'AI service is temporarily unavailable. Your product data is preserved (محفوظ).';
+            setAiErrorBanner(errMsg);
+            showToast(errMsg, 'error');
             void recordPerformanceMetric({
               metricType: 'ai_job',
               durationMs: statusRes.durationMs || Date.now() - startedAt,
               success: false,
-              errorCode: 'AI_JOB_FAILED',
-              errorMessage: statusRes.errorMessage || 'AI background job failed.',
+              errorCode: statusRes.errorCode || 'AI_JOB_FAILED',
+              errorMessage: errMsg,
               actorUid: user.uid,
             });
           } else {
@@ -1396,14 +1399,17 @@ export const AiProductAssistantTab: React.FC<{
     setActiveJobStatus('Queued');
 
     try {
-      const hydratedImages = await Promise.all(
+      const imagePayload = await Promise.all(
         mediaItems.slice(0, 8).map(async (item, idx) => {
-          const dataUrl = item.aiDataUrl || (await createImageVisionDataUrlFromUrl(item.url));
-          return dataUrl ? { index: idx, dataUrl, hash: item.hash } : null;
+          const dataUrl =
+            item.aiDataUrl || (item.url ? await createImageVisionDataUrlFromUrl(item.url) : '');
+          return {
+            index: idx,
+            ...(dataUrl ? { dataUrl } : {}),
+            ...(item.url ? { url: item.url } : {}),
+            hash: item.hash,
+          };
         })
-      );
-      const imagePayload = hydratedImages.filter(
-        (v): v is { index: number; dataUrl: string; hash: string | undefined } => v !== null
       );
 
       const videoPayload = videoItems
@@ -1461,8 +1467,11 @@ export const AiProductAssistantTab: React.FC<{
       if (jobStart.status === 'Failed') {
         setAnalyzingAi(false);
         setAiStatusStep('');
-        setAiErrorBanner(jobStart.errorMessage || 'AI generation failed.');
-        showToast('AI generation paused — all uploaded media & supplier text are preserved.', 'error');
+        const errMsg =
+          jobStart.errorMessage ||
+          'AI service is temporarily unavailable. Your product data is preserved (محفوظ).';
+        setAiErrorBanner(errMsg);
+        showToast(errMsg, 'error');
         return;
       }
 
@@ -1479,7 +1488,7 @@ export const AiProductAssistantTab: React.FC<{
       setAiErrorBanner(msg);
       setAnalyzingAi(false);
       setAiStatusStep('');
-      showToast('AI generation paused — all uploaded media & supplier text are preserved.', 'error');
+      showToast(msg, 'error');
     }
   };
 
@@ -1513,7 +1522,11 @@ export const AiProductAssistantTab: React.FC<{
         if (res.status === 'Failed') {
           setAnalyzingAi(false);
           setAiStatusStep('');
-          setAiErrorBanner(res.errorMessage || 'AI generation failed.');
+          const errMsg =
+            res.errorMessage ||
+            'AI service is temporarily unavailable. Your product data is preserved (محفوظ).';
+          setAiErrorBanner(errMsg);
+          showToast(errMsg, 'error');
           return;
         }
         setActiveJobStatus(res.status);

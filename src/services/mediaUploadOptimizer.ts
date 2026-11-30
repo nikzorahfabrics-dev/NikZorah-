@@ -182,6 +182,29 @@ async function generateImageDerivatives(file: File): Promise<ImageDerivatives> {
 }
 
 export async function createImageVisionDataUrlFromUrl(imageUrl: string): Promise<string> {
+  if (!imageUrl || typeof imageUrl !== 'string') return '';
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(imageUrl, { mode: 'cors', signal: controller.signal });
+    window.clearTimeout(timer);
+    if (resp.ok) {
+      const blob = await resp.blob();
+      if (blob.size > 0) {
+        const tempFile = new File([blob], 'vision-source.jpg', {
+          type: blob.type || 'image/jpeg',
+        });
+        const derivatives = await generateImageDerivatives(tempFile);
+        if (derivatives.visionDataUrl) {
+          return derivatives.visionDataUrl;
+        }
+      }
+    }
+  } catch {
+    // Fall back to direct crossOrigin Image canvas draw below
+  }
+
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';

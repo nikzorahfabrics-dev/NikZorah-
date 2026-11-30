@@ -53,6 +53,7 @@ export interface BackgroundJobStartResponse {
   stageLabel: string;
   cacheHit?: boolean;
   durationMs?: number;
+  errorCode?: string;
   errorMessage?: string;
   result?: FullProductAnalysisResponse;
   partial?: {
@@ -74,6 +75,7 @@ export interface BackgroundJobStatusResponse {
   stageLabel: string;
   cacheHit?: boolean;
   durationMs?: number;
+  errorCode?: string;
   errorMessage?: string;
   partial?: BackgroundJobStartResponse['partial'];
   result?: FullProductAnalysisResponse;
@@ -199,7 +201,7 @@ async function fetchAuthenticatedAi<T>(
 
 export async function analyzeUploadedProductImages(params: {
   user: User;
-  images: Array<{ index: number; dataUrl: string; hash?: string }>;
+  images: Array<{ index: number; dataUrl?: string; url?: string; hash?: string }>;
   availableCategories: CategoryDoc[];
 }): Promise<VisionOnlyAnalysisResponse> {
   return fetchAuthenticatedAi<VisionOnlyAnalysisResponse>(
@@ -216,7 +218,7 @@ export async function analyzeUploadedProductImages(params: {
 export async function analyzeFullProductListing(params: {
   user: User;
   supplierDetails: string;
-  images: Array<{ index: number; dataUrl: string; hash?: string }>;
+  images: Array<{ index: number; dataUrl?: string; url?: string; hash?: string }>;
   videos?: Array<{ index: number; dataUrl: string; name?: string; hash?: string }>;
   videoKeyframes?: Array<{ index: number; dataUrl: string }>;
   availableCategories: CategoryDoc[];
@@ -242,7 +244,7 @@ export async function startAiProductBackgroundJob(params: {
   inputHash?: string;
   forceRerun?: boolean;
   supplierDetails: string;
-  images: Array<{ index: number; dataUrl: string; hash?: string }>;
+  images: Array<{ index: number; dataUrl?: string; url?: string; hash?: string }>;
   videos?: Array<{ index: number; dataUrl: string; name?: string; hash?: string }>;
   videoKeyframes?: Array<{ index: number; dataUrl: string }>;
   availableCategories: CategoryDoc[];
