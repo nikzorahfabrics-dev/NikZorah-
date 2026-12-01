@@ -136,7 +136,7 @@ const panelCls =
 const inputCls =
   'w-full px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]';
 
-function emptyForm(defaultCategorySlug: string, defaultCollectionSlug: string) {
+function emptyForm(defaultCollectionSlug = '') {
   return {
     code: '',
     nameEn: '',
@@ -145,7 +145,7 @@ function emptyForm(defaultCategorySlug: string, defaultCollectionSlug: string) {
     collectionName: '',
     collectionSlug: defaultCollectionSlug,
     season: '',
-    categorySlug: defaultCategorySlug,
+    categorySlug: '',
     subcategorySlug: '',
     productType: '',
     pieceType: '',
@@ -233,7 +233,8 @@ export const AiProductAssistantTab: React.FC<{
 
   const [stage, setStage] = useState<'intake' | 'review'>('intake');
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
-  const [supplierDetails, setSupplierDetails] = useState('');
+  const [productTitle, setProductTitle] = useState('');
+  const [productDescription, setProductDescription] = useState('');
   const [mediaItems, setMediaItems] = useState<WorkingMediaItem[]>([]);
   const [videoItems, setVideoItems] = useState<WorkingVideoItem[]>([]);
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
@@ -258,10 +259,16 @@ export const AiProductAssistantTab: React.FC<{
   const [savingProduct, setSavingProduct] = useState(false);
 
   const [inlineEditing, setInlineEditing] = useState(false);
+  const [showOptionalDetails, setShowOptionalDetails] = useState(false);
   const [previewLang, setPreviewLang] = useState<'en' | 'ur'>(language === 'ur' ? 'ur' : 'en');
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [showAiEditor, setShowAiEditor] = useState(false);
-  const [adminApproved, setAdminApproved] = useState(false);
+
+  const buildCombinedAdminInput = (title = productTitle, desc = productDescription): string => {
+    const t = title.trim();
+    const d = desc.trim();
+    return [t ? `Product Title: ${t}` : '', d].filter(Boolean).join('\n\n');
+  };
 
   const [visualAnalysis, setVisualAnalysis] = useState<AiVisualAnalysisResult | null>(null);
   const [aiDescriptionsSnapshot, setAiDescriptionsSnapshot] =
@@ -296,12 +303,10 @@ export const AiProductAssistantTab: React.FC<{
     };
   }, []);
 
-  const [form, setForm] = useState(() =>
-    emptyForm(catOptions[0]?.slug || 'fabrics', colOptions[0]?.slug || '')
-  );
+  const [form, setForm] = useState(() => emptyForm(colOptions[0]?.slug || ''));
   const draftRestoredRef = useRef<string | null>(null);
 
-  // Restore saved intake media & supplier draft across page refreshes
+  // Restore saved intake media & 2-field draft across page refreshes
   useEffect(() => {
     if (!user || editingProduct) return;
     const draftKey = `nz_intake_draft_${user.uid}`;
@@ -311,12 +316,19 @@ export const AiProductAssistantTab: React.FC<{
       const raw = localStorage.getItem(draftKey);
       if (!raw) return;
       const parsed = JSON.parse(raw) as {
+        productTitle?: string;
+        productDescription?: string;
         supplierDetails?: string;
         mediaItems?: WorkingMediaItem[];
         videoItems?: WorkingVideoItem[];
       };
-      if (typeof parsed.supplierDetails === 'string' && !supplierDetails) {
-        setSupplierDetails(parsed.supplierDetails);
+      if (typeof parsed.productTitle === 'string' && !productTitle) {
+        setProductTitle(parsed.productTitle);
+      }
+      if (typeof parsed.productDescription === 'string' && !productDescription) {
+        setProductDescription(parsed.productDescription);
+      } else if (typeof parsed.supplierDetails === 'string' && !productDescription) {
+        setProductDescription(parsed.supplierDetails);
       }
       if (Array.isArray(parsed.mediaItems) && parsed.mediaItems.length > 0 && mediaItems.length === 0) {
         setMediaItems(parsed.mediaItems.filter((m) => Boolean(m && m.url)));
@@ -333,12 +345,17 @@ export const AiProductAssistantTab: React.FC<{
     }
   }, [user, editingProduct]);
 
-  // Persist intake media URLs & supplier text cleanly to localStorage so refresh retains uploaded files
+  // Persist intake media URLs & 2-field input cleanly to localStorage so refresh retains uploaded files
   useEffect(() => {
     if (!user || editingProduct || editingProductId || stage !== 'intake') return;
     const draftKey = `nz_intake_draft_${user.uid}`;
     try {
-      if (mediaItems.length === 0 && videoItems.length === 0 && !supplierDetails.trim()) {
+      if (
+        mediaItems.length === 0 &&
+        videoItems.length === 0 &&
+        !productTitle.trim() &&
+        !productDescription.trim()
+      ) {
         localStorage.removeItem(draftKey);
         return;
       }
@@ -350,7 +367,8 @@ export const AiProductAssistantTab: React.FC<{
       localStorage.setItem(
         draftKey,
         JSON.stringify({
-          supplierDetails,
+          productTitle,
+          productDescription,
           mediaItems: slimMedia,
           videoItems: slimVideos,
         })
@@ -358,16 +376,21 @@ export const AiProductAssistantTab: React.FC<{
     } catch {
       // Non-fatal if storage quota full
     }
-  }, [user, editingProduct, editingProductId, stage, supplierDetails, mediaItems, videoItems]);
+  }, [user, editingProduct, editingProductId, stage, productTitle, productDescription, mediaItems, videoItems]);
 
   // Sync external editingProduct prop (from Catalog "Edit") into Review workspace
   useEffect(() => {
     if (!editingProduct) return;
     setEditingProductId(editingProduct.id);
-    setSupplierDetails(editingProduct.originalSupplierDetails || '');
+    setProductTitle(editingProduct.title?.en || editingProduct.nameEn || '');
+    setProductDescription(
+      editingProduct.full_description?.en ||
+        editingProduct.descriptionEn ||
+        editingProduct.originalSupplierDetails ||
+        ''
+    );
     setVisualAnalysis(editingProduct.aiVisualAnalysis || null);
     setAiDescriptionsSnapshot(editingProduct.aiGeneratedDescriptions || null);
-    setAdminApproved(Boolean(editingProduct.approvalStatus === 'approved' && editingProduct.published));
     setAiErrorBanner(null);
 
     const metaByUrl = new Map(
@@ -440,7 +463,7 @@ export const AiProductAssistantTab: React.FC<{
       collectionName: editingProduct.collectionName || '',
       collectionSlug: editingProduct.collectionSlug || '',
       season: editingProduct.season || '',
-      categorySlug: editingProduct.categorySlug || catOptions[0]?.slug || 'fabrics',
+      categorySlug: editingProduct.categorySlug || '',
       subcategorySlug: editingProduct.subcategorySlug || '',
       productType: editingProduct.productType || '',
       pieceType: editingProduct.pieceType || '',
@@ -464,9 +487,16 @@ export const AiProductAssistantTab: React.FC<{
       backDesign: editingProduct.backDesign || '',
       dupattaDesign: editingProduct.dupattaDesign || '',
       trouserDesign: editingProduct.trouserDesign || '',
-      retailPrice: Number(editingProduct.retailPrice) > 0 ? String(editingProduct.retailPrice) : '',
-      salePrice: Number(editingProduct.salePrice) > 0 ? String(editingProduct.salePrice) : '',
-      stockQuantity: String(editingProduct.stockQuantity ?? ''),
+      retailPrice:
+        typeof editingProduct.retailPrice === 'number' && editingProduct.retailPrice > 0
+          ? String(editingProduct.retailPrice)
+          : '',
+      salePrice:
+        typeof editingProduct.salePrice === 'number' && editingProduct.salePrice > 0
+          ? String(editingProduct.salePrice)
+          : '',
+      stockQuantity:
+        typeof editingProduct.stockQuantity === 'number' ? String(editingProduct.stockQuantity) : '',
       lowStockThreshold: String(editingProduct.lowStockThreshold ?? 5),
       isPreOrder: Boolean(editingProduct.isPreOrder),
       featured: Boolean(editingProduct.featured),
@@ -555,8 +585,8 @@ export const AiProductAssistantTab: React.FC<{
           categorySlug: form.categorySlug,
           descriptionEn: form.descriptionEn,
           shortDescriptionEn: form.shortDescriptionEn,
-          retailPrice: Number(form.retailPrice) || 0,
-          stockQuantity: Number(form.stockQuantity) || 0,
+          retailPrice: form.retailPrice.trim() !== '' ? Number(form.retailPrice) || 0 : undefined,
+          stockQuantity: form.stockQuantity.trim() !== '' ? Number(form.stockQuantity) || 0 : undefined,
           isPreOrder: form.isPreOrder,
           images: orderedMediaItems.map((m) => m.url),
           fabric: form.fabric,
@@ -599,12 +629,15 @@ export const AiProductAssistantTab: React.FC<{
           String(ext.collectionName).toLowerCase().includes(c.nameEn.toLowerCase()))
     );
 
+    const fallbackTitle = productTitle.trim();
+    const fallbackDesc = productDescription.trim();
+
     setSaveErrorBanner(null);
     setForm((prev) => ({
       ...prev,
       code: ext.sku || prev.code,
-      nameEn: ext.titleEn || prev.nameEn,
-      nameUr: prev.nameUr,
+      nameEn: ext.titleEn || fallbackTitle || prev.nameEn,
+      nameUr: ext.titleUr || prev.nameUr,
       brand: ext.brand || prev.brand,
       collectionName: ext.collectionName || prev.collectionName,
       collectionSlug: matchedCollection?.slug || prev.collectionSlug,
@@ -656,20 +689,23 @@ export const AiProductAssistantTab: React.FC<{
           ? String(ext.stockQuantity)
           : prev.stockQuantity,
       shortDescriptionEn: desc.shortEn || prev.shortDescriptionEn,
-      shortDescriptionUr: prev.shortDescriptionUr,
-      descriptionEn: desc.fullEn || prev.descriptionEn,
-      descriptionUr: prev.descriptionUr,
+      shortDescriptionUr: desc.shortUr || prev.shortDescriptionUr,
+      descriptionEn: desc.fullEn || fallbackDesc || prev.descriptionEn,
+      descriptionUr: desc.fullUr || prev.descriptionUr,
       marketingDescriptionEn: desc.marketingEn || prev.marketingDescriptionEn,
-      marketingDescriptionUr: prev.marketingDescriptionUr,
-      seoTitleEn: seo.titleEn || ext.titleEn || prev.seoTitleEn,
-      seoTitleUr: prev.seoTitleUr,
+      marketingDescriptionUr: desc.marketingUr || prev.marketingDescriptionUr,
+      seoTitleEn: seo.titleEn || ext.titleEn || fallbackTitle || prev.seoTitleEn,
+      seoTitleUr: seo.titleUr || ext.titleUr || prev.seoTitleUr,
       seoDescriptionEn: seo.descriptionEn || desc.shortEn || prev.seoDescriptionEn,
-      seoDescriptionUr: prev.seoDescriptionUr,
+      seoDescriptionUr: seo.descriptionUr || desc.shortUr || prev.seoDescriptionUr,
       seoKeywordsEn:
         Array.isArray(seo.keywordsEn) && seo.keywordsEn.length > 0
           ? seo.keywordsEn.join(', ')
           : prev.seoKeywordsEn,
-      seoKeywordsUr: prev.seoKeywordsUr,
+      seoKeywordsUr:
+        Array.isArray(seo.keywordsUr) && seo.keywordsUr.length > 0
+          ? seo.keywordsUr.join(', ')
+          : prev.seoKeywordsUr,
     }));
 
     if (Array.isArray(data.imageAssignments) && data.imageAssignments.length > 0) {
@@ -692,14 +728,13 @@ export const AiProductAssistantTab: React.FC<{
       );
     }
 
-    setAdminApproved(false);
     setInlineEditing(false);
     setStage('review');
     if (showSuccessToast) {
       showToast(
         data.cacheHit
-          ? 'Loaded cached AI product listing. Review & save below.'
-          : 'AI prepared your product listing in simple English. Review & approve below.',
+          ? 'Loaded cached AI product listing. Preview, save, or publish below.'
+          : 'AI prepared your bilingual (English & Urdu) product listing. Preview, save, or publish below.',
         'success'
       );
     }
@@ -1367,7 +1402,8 @@ export const AiProductAssistantTab: React.FC<{
     }
     setStage('intake');
     setEditingProductId(null);
-    setSupplierDetails('');
+    setProductTitle('');
+    setProductDescription('');
     setMediaItems([]);
     setVideoItems([]);
     setUploadQueue([]);
@@ -1382,15 +1418,39 @@ export const AiProductAssistantTab: React.FC<{
     setActiveJobStatus(null);
     setResumedJobDoc(null);
     setInlineEditing(false);
-    setAdminApproved(false);
+    setShowOptionalDetails(false);
     try {
       localStorage.removeItem('nz_active_ai_job_id');
       if (user) {
         localStorage.removeItem(`nz_intake_draft_${user.uid}`);
       }
     } catch {}
-    setForm(emptyForm(catOptions[0]?.slug || 'fabrics', colOptions[0]?.slug || ''));
+    setForm(emptyForm(colOptions[0]?.slug || ''));
     onClearEditingProduct?.();
+  };
+
+  const handleProceedDirectlyToReview = (openModal = false) => {
+    const cleanT = productTitle.trim();
+    const cleanD = productDescription.trim();
+    if (!cleanT && !cleanD && mediaItems.length === 0 && videoItems.length === 0) {
+      showToast('Enter a Product Title or upload media to continue.', 'error');
+      return;
+    }
+    setSaveErrorBanner(null);
+    setForm((prev) => ({
+      ...prev,
+      nameEn: cleanT || prev.nameEn || 'Untitled Product',
+      descriptionEn: cleanD || prev.descriptionEn,
+      shortDescriptionEn:
+        prev.shortDescriptionEn || (cleanD ? cleanD.slice(0, 220) : ''),
+      seoTitleEn: cleanT || prev.seoTitleEn,
+      seoDescriptionEn: prev.seoDescriptionEn || (cleanD ? cleanD.slice(0, 220) : ''),
+    }));
+    setInlineEditing(false);
+    setStage('review');
+    if (openModal) {
+      setPreviewModalOpen(true);
+    }
   };
 
   const handleGenerateWithAi = async (forceRerun = false) => {
@@ -1398,9 +1458,14 @@ export const AiProductAssistantTab: React.FC<{
       showToast('Sign in as NikZorah admin first.', 'error');
       return;
     }
-    if (mediaItems.length === 0 && videoItems.length === 0 && !supplierDetails.trim()) {
+    if (
+      mediaItems.length === 0 &&
+      videoItems.length === 0 &&
+      !productTitle.trim() &&
+      !productDescription.trim()
+    ) {
       showToast(
-        'Upload at least one photo/video or enter supplier details to generate the listing.',
+        'Enter a Product Title, Description, or upload media to generate the listing.',
         'error'
       );
       return;
@@ -1462,12 +1527,14 @@ export const AiProductAssistantTab: React.FC<{
       const jobStart = await startAiProductBackgroundJob({
         user,
         forceRerun,
-        supplierDetails: supplierDetails.trim(),
+        productTitle: productTitle.trim(),
+        productDescription: productDescription.trim(),
+        supplierDetails: buildCombinedAdminInput(),
         images: imagePayload,
         videos: videoPayload,
         videoKeyframes,
         availableCategories: catOptions,
-        existingSkus: allProducts.map((p) => p.code),
+        existingSkus: allProducts.map((p) => p.code || '').filter(Boolean),
         mediaItemsSummary,
       });
 
@@ -1483,7 +1550,7 @@ export const AiProductAssistantTab: React.FC<{
         setAiStatusStep('');
         const errMsg =
           jobStart.errorMessage ||
-          'AI service is temporarily unavailable. Your product data is preserved (محفوظ).';
+          'AI service is temporarily unavailable. Your product title, description, and media are preserved (محفوظ).';
         setAiErrorBanner(errMsg);
         showToast(errMsg, 'error');
         return;
@@ -1514,7 +1581,7 @@ export const AiProductAssistantTab: React.FC<{
       setActiveJobStatus('Cancelled');
       setActiveJobId(null);
       localStorage.removeItem('nz_active_ai_job_id');
-      showToast('AI job cancelled. Media and supplier text preserved.', 'info');
+      showToast('AI job cancelled. Media and input text preserved.', 'info');
     } catch {
       setAnalyzingAi(false);
     }
@@ -1556,7 +1623,11 @@ export const AiProductAssistantTab: React.FC<{
 
   const handleRestoreResumedJob = () => {
     if (!resumedJobDoc) return;
-    setSupplierDetails(resumedJobDoc.supplierDetails || '');
+    const restoredTitle =
+      (resumedJobDoc.parsedResult?.titleEn as string | undefined) || '';
+    const restoredDesc = resumedJobDoc.supplierDetails || '';
+    if (restoredTitle && !productTitle) setProductTitle(restoredTitle);
+    setProductDescription(restoredDesc);
     const restoredImgs: WorkingMediaItem[] = (resumedJobDoc.mediaItems || [])
       .filter((m) => m.kind === 'image')
       .map((m, idx) => ({
@@ -1619,17 +1690,20 @@ export const AiProductAssistantTab: React.FC<{
       const data = await regenerateProductCopyWithAi({
         user,
         productDraft: form,
-        originalSupplierDetails: supplierDetails,
+        originalSupplierDetails: buildCombinedAdminInput(),
       });
       const d = (data.descriptions || {}) as AiGeneratedDescriptions;
       setAiDescriptionsSnapshot(d);
       setForm((prev) => ({
         ...prev,
         shortDescriptionEn: d.shortEn || prev.shortDescriptionEn,
+        shortDescriptionUr: d.shortUr || prev.shortDescriptionUr,
         descriptionEn: d.fullEn || prev.descriptionEn,
+        descriptionUr: d.fullUr || prev.descriptionUr,
         marketingDescriptionEn: d.marketingEn || prev.marketingDescriptionEn,
+        marketingDescriptionUr: d.marketingUr || prev.marketingDescriptionUr,
       }));
-      showToast('Product descriptions regenerated in simple English.', 'success');
+      showToast('Product descriptions regenerated in English & Urdu.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not regenerate descriptions.';
       showToast(msg, 'error');
@@ -1733,44 +1807,34 @@ export const AiProductAssistantTab: React.FC<{
     }
 
     const rawCode = form.code.trim();
-    const rawTitle = form.nameEn.trim();
-    if (!publishNow) {
-      if (rawCode.length === 1) {
-        const msg = '[missing-required-field] SKU / Code must be at least 2 characters (or leave blank for an auto-draft code).';
-        setSaveErrorBanner(msg);
-        showToast(msg, 'error');
-        return;
-      }
-      if (rawTitle.length === 1) {
-        const msg = '[missing-required-field] Product Title must be at least 2 characters.';
-        setSaveErrorBanner(msg);
-        showToast(msg, 'error');
-        return;
-      }
-    }
-
-    if (publishNow && (!qualityReport.canPublish || !adminApproved)) {
-      const blockerDetail =
-        qualityReport.blockers.map((b) => b.message).join(' ') ||
-        'Confirm admin approval checkbox before publishing.';
-      const msg = !adminApproved
-        ? '[missing-required-field] Check the admin review & approval confirmation box before publishing.'
-        : `[missing-required-field] ${blockerDetail}`;
+    const rawTitle = (form.nameEn || productTitle).trim();
+    if (rawTitle.length < 2) {
+      const msg = '[missing-required-field] Product Title must be at least 2 characters.';
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
     }
 
-    const parseMoney = (raw: string): number => {
-      const cleaned = Number(String(raw ?? '').replace(/,/g, '').trim());
-      return Number.isFinite(cleaned) ? Math.max(0, cleaned) : 0;
+    const parseOptionalMoney = (raw: string): number | undefined => {
+      const trimmed = String(raw ?? '').replace(/,/g, '').trim();
+      if (!trimmed) return undefined;
+      const cleaned = Number(trimmed);
+      return Number.isFinite(cleaned) ? Math.max(0, cleaned) : undefined;
     };
 
-    const cleanCode = (rawCode || `DRAFT-${Date.now().toString().slice(-6)}`).slice(0, 40);
-    const cleanTitle = (rawTitle || 'Untitled Draft Product').slice(0, 160);
-    const retailNum = parseMoney(form.retailPrice);
-    const saleNum = parseMoney(form.salePrice);
-    const stockNum = Math.floor(parseMoney(form.stockQuantity));
+    const parseOptionalInt = (raw: string): number | undefined => {
+      const trimmed = String(raw ?? '').replace(/,/g, '').trim();
+      if (!trimmed) return undefined;
+      const cleaned = Number(trimmed);
+      return Number.isFinite(cleaned) ? Math.max(0, Math.floor(cleaned)) : undefined;
+    };
+
+    const cleanCode = rawCode.slice(0, 40);
+    const cleanTitle = rawTitle.slice(0, 160);
+    const retailNum = parseOptionalMoney(form.retailPrice);
+    const saleNum = parseOptionalMoney(form.salePrice);
+    const stockNum = parseOptionalInt(form.stockQuantity);
+    const cleanCategory = form.categorySlug.trim().slice(0, 80);
     const videoUrls = videoItems.map((v) => v.url).filter(Boolean).slice(0, 4);
 
     setSavingProduct(true);
@@ -1822,13 +1886,14 @@ export const AiProductAssistantTab: React.FC<{
       const cleanTitleUr = form.nameUr.trim().slice(0, 160);
       const cleanShortEn = form.shortDescriptionEn.trim().slice(0, 600);
       const cleanShortUr = form.shortDescriptionUr.trim().slice(0, 600);
-      const cleanFullEn = form.descriptionEn.trim().slice(0, 3500);
+      const cleanFullEn = (form.descriptionEn || productDescription).trim().slice(0, 3500);
       const cleanFullUr = form.descriptionUr.trim().slice(0, 3500);
       const cleanMktEn = form.marketingDescriptionEn.trim().slice(0, 2500);
       const cleanMktUr = form.marketingDescriptionUr.trim().slice(0, 2500);
+      const combinedOriginalInput = buildCombinedAdminInput(cleanTitle, productDescription || cleanFullEn);
 
       const payload: Record<string, unknown> = {
-        code: cleanCode,
+        ...(cleanCode ? { code: cleanCode } : {}),
         nameEn: cleanTitle,
         nameUr: cleanTitleUr,
         title: { en: cleanTitle, ur: cleanTitleUr },
@@ -1847,7 +1912,7 @@ export const AiProductAssistantTab: React.FC<{
         marketingDescriptionEn: cleanMktEn,
         marketingDescriptionUr: cleanMktUr,
         marketing_description: { en: cleanMktEn, ur: cleanMktUr },
-        categorySlug: (form.categorySlug.trim() || catOptions[0]?.slug || 'fabrics').slice(0, 80),
+        ...(cleanCategory ? { categorySlug: cleanCategory } : {}),
         subcategorySlug: form.subcategorySlug.trim().slice(0, 80),
         fabric: (form.fabric || form.shirtFabric).trim().slice(0, 80),
         shirtFabric: form.shirtFabric.trim().slice(0, 120),
@@ -1868,10 +1933,12 @@ export const AiProductAssistantTab: React.FC<{
         trouserDesign: form.trouserDesign.trim().slice(0, 300),
         components: form.components.trim().slice(0, 240),
         careInstructions: form.careInstructions.trim().slice(0, 500),
-        retailPrice: retailNum,
-        salePrice: saleNum,
-        stockQuantity: stockNum,
-        lowStockThreshold: Math.max(1, Number(form.lowStockThreshold) || 5),
+        ...(retailNum !== undefined ? { retailPrice: retailNum } : {}),
+        ...(saleNum !== undefined && saleNum > 0 ? { salePrice: saleNum } : {}),
+        ...(stockNum !== undefined ? { stockQuantity: stockNum } : {}),
+        ...(stockNum !== undefined
+          ? { lowStockThreshold: Math.max(1, Number(form.lowStockThreshold) || 5) }
+          : {}),
         isPreOrder: Boolean(form.isPreOrder),
         images: orderedMediaItems.map((m) => m.url).slice(0, 12),
         organizedImages: organizedClean.slice(0, 12),
@@ -1880,7 +1947,7 @@ export const AiProductAssistantTab: React.FC<{
         productVideos: videoUrls,
         colors: parsedColors,
         variants: parsedVariants,
-        originalSupplierDetails: supplierDetails.trim().slice(0, 5000),
+        originalSupplierDetails: combinedOriginalInput.slice(0, 5000),
         ...(visualAnalysis ? { aiVisualAnalysis: visualAnalysis } : {}),
         ...(aiDescriptionsSnapshot ? { aiGeneratedDescriptions: aiDescriptionsSnapshot } : {}),
         approvalStatus: publishNow ? 'approved' : 'draft',
@@ -1929,12 +1996,12 @@ export const AiProductAssistantTab: React.FC<{
       onAudit(
         publishNow ? 'AI_APPROVE_PUBLISH_PRODUCT' : 'AI_SAVE_DRAFT',
         `products/${savedId}`,
-        `${publishNow ? 'Approved & published' : 'Saved draft'} ${cleanCode} (${cleanTitle})`
+        `${publishNow ? 'Published' : 'Saved'} ${cleanCode ? `${cleanCode} ` : ''}(${cleanTitle})`
       );
       showToast(
         publishNow
-          ? `"${cleanTitle}" approved & added to NikZorah catalog!`
-          : `"${cleanTitle}" saved as Draft.`,
+          ? `"${cleanTitle}" published to NikZorah catalog!`
+          : `"${cleanTitle}" saved successfully.`,
         'success'
       );
       setPreviewModalOpen(false);
@@ -1992,10 +2059,8 @@ export const AiProductAssistantTab: React.FC<{
     </>
   );
 
-  const conflicts = visualAnalysis?.conflicts || [];
-
   // =========================================================================
-  // STAGE 1: CLEAN TWO-BOX AI PRODUCT MANAGER INTAKE VIEW
+  // STAGE 1: SIMPLE 2-FIELD AI PRODUCT MANAGER INTAKE VIEW
   // =========================================================================
   if (stage === 'intake') {
     const isUr = language === 'ur';
@@ -2019,11 +2084,14 @@ export const AiProductAssistantTab: React.FC<{
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
               {isUr
-                ? 'پروڈکٹ کی تصاویر یا ویڈیوز اپلوڈ کریں، سپلائر کی تفصیلات درج کریں اور AI سے مکمل لسٹنگ تیار کروائیں۔'
-                : 'Upload product media, provide supplier details, and let AI prepare your complete product listing.'}
+                ? 'تصاویر یا ویڈیوز اپلوڈ کریں، صرف پروڈکٹ کا عنوان اور تفصیل درج کریں، اور AI یا براہ راست پیش نظارہ سے محفوظ کریں۔'
+                : 'Upload product media, enter Product Title and Product Description, then generate with AI or preview & save directly.'}
             </p>
           </div>
-          {(mediaItems.length > 0 || videoItems.length > 0 || supplierDetails.trim()) && (
+          {(mediaItems.length > 0 ||
+            videoItems.length > 0 ||
+            productTitle.trim() ||
+            productDescription.trim()) && (
             <button
               type="button"
               onClick={resetWorkspace}
@@ -2078,8 +2146,8 @@ export const AiProductAssistantTab: React.FC<{
               <div>
                 <p className="font-semibold">
                   {isUr
-                    ? 'AI تجزیہ عارضی طور پر رُک گیا — آپ کی اپلوڈ کردہ تصاویر اور سپلائر نوٹس محفوظ ہیں'
-                    : 'AI Analysis Interrupted — Your Uploaded Media & Supplier Notes Are Safe'}
+                    ? 'AI تجزیہ عارضی طور پر رُک گیا — آپ کی اپلوڈ کردہ تصاویر اور تفصیلات محفوظ ہیں'
+                    : 'AI Analysis Interrupted — Your Uploaded Media & Product Details Are Safe'}
                 </p>
                 <p className="text-[11px] opacity-90 mt-0.5">{aiErrorBanner}</p>
               </div>
@@ -2504,31 +2572,68 @@ export const AiProductAssistantTab: React.FC<{
             )}
           </section>
 
-          {/* BOX 2: Enter Complete Supplier Details */}
+          {/* BOX 2: ONLY TWO SIMPLE INPUT FIELDS (PRODUCT TITLE & PRODUCT DESCRIPTION) */}
           <section className={`${panelCls} p-5 sm:p-6 flex flex-col gap-4`}>
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white">
-                  {isUr ? 'سپلائر کی مکمل تفصیلات درج کریں' : 'Enter Complete Supplier Details'}
+                  {isUr ? 'پروڈکٹ کی معلومات' : 'Product Information'}
                 </h3>
                 <p className="text-[11px] text-[#64748B] mt-0.5">
                   {isUr
-                    ? 'انگریزی یا اردو میں سپلائر واٹس ایپ میسجز پیسٹ کریں'
-                    : 'Paste WhatsApp supplier messages in English or Urdu (optional if unavailable)'}
+                    ? 'انگریزی یا اردو میں عنوان اور دستیاب تفصیلات اپنے الفاظ میں لکھیں'
+                    : 'Enter Product Title and write all available details in your own words (English or اردو)'}
                 </p>
               </div>
               <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0" dir="ltr">
-                {supplierDetails.length} chars
+                {productDescription.length} chars
               </span>
             </div>
 
-            <textarea
-              value={supplierDetails}
-              onChange={(e) => setSupplierDetails(e.target.value)}
-              rows={13}
-              placeholder={`Paste supplier details in any format (English or اردو)...\n\nExample:\nHussain Rehar Velvet Collection 2026\n03 Pieces Unstitched Suit\nShirt: Velvet Micro 9000\nDupatta: Velvet Shawl\nTrouser: Velvet\nNeck: Sequence Embroidered\nFront: Embroidered · Back: Plain · Sleeves: Embroidered\nPrice: Rs. 6,850 · Stock: 20 Pieces`}
-              className="flex-1 w-full min-h-[270px] p-4 text-xs leading-relaxed rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1] resize-y"
-            />
+            <div className="space-y-4 flex-1 flex flex-col">
+              <div>
+                <label
+                  htmlFor="nz-product-title-input"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#1E242B] dark:text-slate-200 mb-1.5"
+                >
+                  {isUr ? 'پروڈکٹ کا عنوان' : 'PRODUCT TITLE'}
+                </label>
+                <input
+                  id="nz-product-title-input"
+                  type="text"
+                  value={productTitle}
+                  onChange={(e) => setProductTitle(e.target.value)}
+                  maxLength={160}
+                  placeholder={
+                    isUr
+                      ? 'مثلاً حسین ریہر ویلوٹ کلیکشن یا کڑھائی والا لان سوٹ...'
+                      : 'Enter product title (e.g. Velvet Embroidered 3-Piece Suit)'
+                  }
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]"
+                />
+              </div>
+
+              <div className="flex-1 flex flex-col">
+                <label
+                  htmlFor="nz-product-description-input"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#1E242B] dark:text-slate-200 mb-1.5"
+                >
+                  {isUr ? 'پروڈکٹ کی تفصیل' : 'PRODUCT DESCRIPTION'}
+                </label>
+                <textarea
+                  id="nz-product-description-input"
+                  value={productDescription}
+                  onChange={(e) => setProductDescription(e.target.value)}
+                  rows={10}
+                  placeholder={
+                    isUr
+                      ? 'اپنے الفاظ میں پروڈکٹ کی تمام دستیاب تفصیلات لکھیں (انگریزی یا اردو)...'
+                      : 'Describe all available product details in your own words (fabric, design, price, notes, or any message — English or اردو)...'
+                  }
+                  className="flex-1 w-full min-h-[210px] p-3.5 text-xs leading-relaxed rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1] resize-y"
+                />
+              </div>
+            </div>
           </section>
         </div>
 
@@ -2553,13 +2658,10 @@ export const AiProductAssistantTab: React.FC<{
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setInlineEditing(true);
-                    setStage('review');
-                  }}
+                  onClick={() => handleProceedDirectlyToReview(false)}
                   className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 text-xs font-medium text-[#1E242B] dark:text-white hover:border-[#6366F1]"
                 >
-                  {isUr ? 'ڈرافٹ کھولیں' : 'Save / Edit Draft Now'}
+                  {isUr ? 'پیش نظارہ / محفوظ کریں' : 'Preview & Save Now'}
                 </button>
                 <button
                   type="button"
@@ -2599,31 +2701,43 @@ export const AiProductAssistantTab: React.FC<{
           </section>
         )}
 
-        {/* ONE MAIN AI PROCESSING BUTTON */}
-        <div className="flex flex-col items-center gap-2 pt-1">
-          <button
-            type="button"
-            disabled={analyzingAi || activeUploadsCount > 0}
-            onClick={() => handleGenerateWithAi(false)}
-            className="w-full sm:w-auto min-w-[280px] inline-flex items-center justify-center gap-2.5 px-7 py-3.5 text-sm font-semibold rounded-xl bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm disabled:opacity-55 transition-colors whitespace-nowrap"
-          >
-            {analyzingAi ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            <span>
-              {analyzingAi
-                ? aiStatusStep || (isUr ? 'AI لسٹنگ تیار ہو رہی ہے...' : 'Generating Product Listing...')
-                : activeUploadsCount > 0
-                ? isUr
-                  ? `اپلوڈ مکمل ہو رہا ہے (${activeUploadsCount})...`
-                  : `Finishing Media Upload (${activeUploadsCount})...`
-                : isUr
-                ? 'AI سے پروڈکٹ تیار کریں'
-                : 'GENERATE PRODUCT WITH AI'}
-            </span>
-          </button>
+        {/* PRIMARY AI ACTION + DIRECT PREVIEW/SAVE WITHOUT AI */}
+        <div className="flex flex-col items-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-3 w-full">
+            <button
+              type="button"
+              disabled={analyzingAi || activeUploadsCount > 0}
+              onClick={() => handleGenerateWithAi(false)}
+              className="w-full sm:w-auto min-w-[260px] inline-flex items-center justify-center gap-2.5 px-7 py-3.5 text-sm font-semibold rounded-xl bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm disabled:opacity-55 transition-colors whitespace-nowrap"
+            >
+              {analyzingAi ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>
+                {analyzingAi
+                  ? aiStatusStep || (isUr ? 'AI لسٹنگ تیار ہو رہی ہے...' : 'Generating Product Listing...')
+                  : activeUploadsCount > 0
+                  ? isUr
+                    ? `اپلوڈ مکمل ہو رہا ہے (${activeUploadsCount})...`
+                    : `Finishing Media Upload (${activeUploadsCount})...`
+                  : isUr
+                  ? 'AI سے پروڈکٹ تیار کریں'
+                  : 'GENERATE / PROCESS WITH AI'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={analyzingAi || activeUploadsCount > 0}
+              onClick={() => handleProceedDirectlyToReview(true)}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 text-xs font-semibold rounded-xl border border-[#E5E7EB] dark:border-white/15 bg-white dark:bg-[#161B22] text-[#1E242B] dark:text-white hover:border-[#6366F1] disabled:opacity-55 transition-colors whitespace-nowrap"
+            >
+              <Eye className="w-4 h-4 text-[#6366F1]" />
+              <span>{isUr ? 'پیش نظارہ اور محفوظ کریں' : 'Preview & Save Directly'}</span>
+            </button>
+          </div>
           {hasFailedUploads && (
             <p className="text-[11px] text-red-600 dark:text-red-400">
               {isUr
@@ -2634,8 +2748,8 @@ export const AiProductAssistantTab: React.FC<{
           {!geminiConfigured && (
             <p className="text-[11px] text-amber-700 dark:text-amber-300">
               {isUr
-                ? 'سرور پر GEMINI_API_KEY سیٹ نہیں ہے، لیکن آپ میڈیا اپلوڈ کر کے ڈرافٹ محفوظ کر سکتے ہیں۔'
-                : 'GEMINI_API_KEY is not configured in server secrets yet. You can still upload media and recover as a draft if AI is unavailable.'}
+                ? 'سرور پر GEMINI_API_KEY سیٹ نہیں ہے، لیکن آپ پیش نظارہ کر کے پروڈکٹ محفوظ اور شائع کر سکتے ہیں۔'
+                : 'GEMINI_API_KEY is not configured in server secrets yet. You can still preview, save, and publish your product directly.'}
             </p>
           )}
         </div>
@@ -2682,10 +2796,10 @@ export const AiProductAssistantTab: React.FC<{
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#1E242B] dark:hover:text-white mb-1"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{editingProductId ? 'Back to New AI Product Manager' : 'Back to Media & Supplier Input'}</span>
+            <span>{editingProductId ? 'Back to New AI Product Manager' : 'Back to Media & Product Input'}</span>
           </button>
           <h2 className="text-xl font-semibold text-[#1E242B] dark:text-white">
-            {editingProductId ? `Edit Listing (${form.code})` : 'AI PRODUCT MANAGER — Review & Approve'}
+            {editingProductId ? `Edit Listing${form.code ? ` (${form.code})` : ''}` : 'AI PRODUCT MANAGER — Preview & Publish'}
           </h2>
         </div>
 
@@ -2743,61 +2857,41 @@ export const AiProductAssistantTab: React.FC<{
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white hover:border-[#F06A28] whitespace-nowrap shrink-0"
           >
             <Eye className="w-3.5 h-3.5 text-[#F06A28]" />
-            <span>Storefront Preview</span>
+            <span>Preview Product</span>
           </button>
         </div>
       </div>
 
-      {/* Publish Readiness Checklist (Factual field validation only — zero AI questions) */}
-      {(conflicts.length > 0 || qualityReport.blockers.length > 0) && (
-        <div className="space-y-3">
-          {conflicts.length > 0 && (
-            <div className="rounded-xl border border-red-300 dark:border-red-700/60 bg-red-50/70 dark:bg-red-950/25 p-4 text-xs space-y-1.5">
-              <p className="font-semibold text-red-800 dark:text-red-300 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>Supplier Detail Notice ({conflicts.length})</span>
-              </p>
-              {conflicts.map((c, i) => (
-                <p key={i} className="text-red-700 dark:text-red-200">
-                  • {c}
-                </p>
-              ))}
-            </div>
-          )}
-
-          {qualityReport.blockers.length > 0 && (
-            <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25 p-4 text-xs space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>
-                    Required Before Publishing ({qualityReport.blockers.length} items — you can still Save as Draft now)
-                  </span>
-                </p>
-                {!inlineEditing && (
-                  <button
-                    type="button"
-                    onClick={() => setInlineEditing(true)}
-                    className="text-xs font-semibold text-[#F06A28] hover:underline"
-                  >
-                    Edit Fields
-                  </button>
-                )}
-              </div>
-              {qualityReport.blockers.map((b) => (
-                <p key={b.id} className="text-red-700 dark:text-red-300">
-                  • {b.field}: {b.message}
-                </p>
-              ))}
-            </div>
-          )}
+      {/* Minimal Title Check Only (zero missing-specification blockers or questions) */}
+      {qualityReport.blockers.length > 0 && (
+        <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25 p-4 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Product Title Required</span>
+            </p>
+            {!inlineEditing && (
+              <button
+                type="button"
+                onClick={() => setInlineEditing(true)}
+                className="text-xs font-semibold text-[#F06A28] hover:underline"
+              >
+                Edit Title
+              </button>
+            )}
+          </div>
+          {qualityReport.blockers.map((b) => (
+            <p key={b.id} className="text-red-700 dark:text-red-300">
+              • {b.message}
+            </p>
+          ))}
         </div>
       )}
 
       {showAiEditor && (
         <AiProductEditorPanel
           productDraft={form}
-          originalSupplierDetails={supplierDetails}
+          originalSupplierDetails={buildCombinedAdminInput()}
           onApplyUpdates={handleApplyAiEdit}
           onClose={() => setShowAiEditor(false)}
         />
@@ -3042,21 +3136,28 @@ export const AiProductAssistantTab: React.FC<{
 
         {/* Right Column: Organized Listing Preview & Inline Editing */}
         <div className="lg:col-span-7 space-y-5">
-          {/* Identity, Category, SKU & Pricing */}
+          {/* Core Bilingual Product Title & Optional Details Drawer */}
           <section className={`${panelCls} p-5 sm:p-6 space-y-5`}>
             {inlineEditing ? (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white">
-                    Edit Identity, Categorization &amp; Pricing
+                    Product Title (English &amp; اردو)
                   </h3>
-                  <span className="font-mono-tabular text-[11px] text-[#64748B]">
-                    SKU: {form.code || 'Auto'}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalDetails((v) => !v)}
+                    className="text-[11px] font-semibold text-[#6366F1] hover:underline"
+                  >
+                    {showOptionalDetails
+                      ? 'Hide Optional Storefront Details'
+                      : 'Show Optional Storefront Details (Category, Price, Stock, SKU)'}
+                  </button>
                 </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Product Title (EN) *</label>
+                    <label className="text-[11px] text-[#64748B] block mb-1">Product Title (English)</label>
                     <input
                       value={form.nameEn}
                       onChange={(e) => setForm({ ...form, nameEn: e.target.value })}
@@ -3072,184 +3173,115 @@ export const AiProductAssistantTab: React.FC<{
                       className={inputCls}
                     />
                   </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Confirmed Brand</label>
-                    <input
-                      value={form.brand}
-                      onChange={(e) => setForm({ ...form, brand: e.target.value })}
-                      placeholder="Not Provided"
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Collection Name</label>
-                    <input
-                      value={form.collectionName}
-                      onChange={(e) => setForm({ ...form, collectionName: e.target.value })}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Category *</label>
-                    <select
-                      value={form.categorySlug}
-                      onChange={(e) =>
-                        setForm({ ...form, categorySlug: e.target.value, subcategorySlug: '' })
-                      }
-                      className={inputCls}
-                    >
-                      {catOptions.map((c) => (
-                        <option key={c.slug} value={c.slug}>
-                          {c.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Subcategory</label>
-                    <select
-                      value={form.subcategorySlug}
-                      onChange={(e) => setForm({ ...form, subcategorySlug: e.target.value })}
-                      className={inputCls}
-                    >
-                      <option value="">Select Subcategory</option>
-                      {activeSubOptions.map((s) => (
-                        <option key={s.slug} value={s.slug}>
-                          {s.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Store Collection Placement</label>
-                    <select
-                      value={form.collectionSlug}
-                      onChange={(e) => setForm({ ...form, collectionSlug: e.target.value })}
-                      className={inputCls}
-                    >
-                      <option value="">None</option>
-                      {colOptions.map((c) => (
-                        <option key={c.slug} value={c.slug}>
-                          {c.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Unique SKU *</label>
-                    <input
-                      value={form.code}
-                      onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
-                      className={`${inputCls} font-mono-tabular`}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Product Type / Pieces</label>
-                    <input
-                      value={form.pieceType || form.productType}
-                      onChange={(e) =>
-                        setForm({ ...form, pieceType: e.target.value, productType: e.target.value })
-                      }
-                      placeholder="e.g. 03 Pieces Unstitched"
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Season</label>
-                    <input
-                      value={form.season}
-                      onChange={(e) => setForm({ ...form, season: e.target.value })}
-                      placeholder="Winter / Summer / Festive"
-                      className={inputCls}
-                    />
-                  </div>
                 </div>
 
-                {/* Commercial Pricing & Stock */}
-                <div className="pt-3 border-t border-[#E5E7EB] dark:border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Retail Price (PKR) *</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.retailPrice}
-                      onChange={(e) => setForm({ ...form, retailPrice: e.target.value })}
-                      placeholder="Required"
-                      className={`${inputCls} font-mono-tabular`}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Discount Price</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.salePrice}
-                      onChange={(e) => setForm({ ...form, salePrice: e.target.value })}
-                      placeholder="Optional"
-                      className={`${inputCls} font-mono-tabular`}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Stock Qty *</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.stockQuantity}
-                      onChange={(e) => setForm({ ...form, stockQuantity: e.target.value })}
-                      placeholder="Required"
-                      className={`${inputCls} font-mono-tabular`}
-                    />
-                  </div>
-                </div>
+                {showOptionalDetails && (
+                  <div className="pt-3 border-t border-[#E5E7EB] dark:border-white/10 space-y-4 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">Category (Optional)</label>
+                        <select
+                          value={form.categorySlug}
+                          onChange={(e) =>
+                            setForm({ ...form, categorySlug: e.target.value, subcategorySlug: '' })
+                          }
+                          className={inputCls}
+                        >
+                          <option value="">Unspecified / General</option>
+                          {catOptions.map((c) => (
+                            <option key={c.slug} value={c.slug}>
+                              {c.nameEn}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">Subcategory (Optional)</label>
+                        <select
+                          value={form.subcategorySlug}
+                          onChange={(e) => setForm({ ...form, subcategorySlug: e.target.value })}
+                          className={inputCls}
+                        >
+                          <option value="">None</option>
+                          {activeSubOptions.map((s) => (
+                            <option key={s.slug} value={s.slug}>
+                              {s.nameEn}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">SKU / Code (Optional)</label>
+                        <input
+                          value={form.code}
+                          onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
+                          placeholder="Optional"
+                          className={`${inputCls} font-mono-tabular`}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">Brand (Optional)</label>
+                        <input
+                          value={form.brand}
+                          onChange={(e) => setForm({ ...form, brand: e.target.value })}
+                          placeholder="Optional"
+                          className={inputCls}
+                        />
+                      </div>
+                    </div>
 
-                <div className="flex flex-wrap items-center gap-5 pt-2 text-xs">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.isNewArrival}
-                      onChange={(e) => setForm({ ...form, isNewArrival: e.target.checked })}
-                      className="accent-[#6366F1]"
-                    />
-                    <span>New Arrival</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.featured}
-                      onChange={(e) => setForm({ ...form, featured: e.target.checked })}
-                      className="accent-[#6366F1]"
-                    />
-                    <span>Featured Collection Pick</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.isPreOrder}
-                      onChange={(e) => setForm({ ...form, isPreOrder: e.target.checked })}
-                      className="accent-[#6366F1]"
-                    />
-                    <span>Pre-Order</span>
-                  </label>
-                </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">Retail Price PKR (Optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.retailPrice}
+                          onChange={(e) => setForm({ ...form, retailPrice: e.target.value })}
+                          placeholder="Optional"
+                          className={`${inputCls} font-mono-tabular`}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">Sale Price PKR (Optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.salePrice}
+                          onChange={(e) => setForm({ ...form, salePrice: e.target.value })}
+                          placeholder="Optional"
+                          className={`${inputCls} font-mono-tabular`}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#64748B] block mb-1">Stock Qty (Optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.stockQuantity}
+                          onChange={(e) => setForm({ ...form, stockQuantity: e.target.value })}
+                          placeholder="Optional"
+                          className={`${inputCls} font-mono-tabular`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4" dir={previewLang === 'ur' ? 'rtl' : 'ltr'}>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-[#64748B]">
-                  <span>
-                    {[
-                      form.code || 'SKU-PENDING',
-                      form.brand || 'Brand: Not Provided',
-                      form.collectionName || null,
-                      form.categorySlug,
-                      form.subcategorySlug || null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                  <span>
-                    {[form.pieceType || form.productType, form.season].filter(Boolean).join(' · ')}
-                  </span>
-                </div>
+                {[form.code, form.brand, form.collectionName, form.categorySlug, form.subcategorySlug].some(Boolean) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-[#64748B]">
+                    <span>
+                      {[form.code, form.brand, form.collectionName, form.categorySlug, form.subcategorySlug]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    <span>
+                      {[form.pieceType || form.productType, form.season].filter(Boolean).join(' · ')}
+                    </span>
+                  </div>
+                )}
 
                 <div>
                   <h3 className="font-display text-2xl font-semibold text-[#1E242B] dark:text-white">
@@ -3262,153 +3294,165 @@ export const AiProductAssistantTab: React.FC<{
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E5E7EB] dark:border-white/10 text-xs" dir="ltr">
-                  <div>
-                    <p className="text-[11px] text-[#64748B]">Retail Price</p>
-                    <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
-                      {Number(form.retailPrice) > 0
-                        ? `PKR ${Number(form.retailPrice).toLocaleString()}`
-                        : 'Not Provided'}
-                    </p>
+                {(Number(form.retailPrice) > 0 || form.stockQuantity !== '') && (
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E5E7EB] dark:border-white/10 text-xs" dir="ltr">
+                    <div>
+                      <p className="text-[11px] text-[#64748B]">Retail Price</p>
+                      <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                        {Number(form.retailPrice) > 0
+                          ? `PKR ${Number(form.retailPrice).toLocaleString()}`
+                          : 'Price on Request'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[#64748B]">Stock</p>
+                      <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                        {form.stockQuantity !== '' ? `${form.stockQuantity} pcs` : 'Available'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-[11px] text-[#64748B]">Stock Available</p>
-                    <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
-                      {form.stockQuantity !== '' ? `${form.stockQuantity} pcs` : 'Not Provided'}
-                    </p>
-                  </div>
-                </div>
+                )}
               </div>
             )}
           </section>
 
-          {/* Strict Separation: Supplier-Confirmed Specifications VS AI Visual Observations */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Supplier-Confirmed Specs */}
-            <section className={`${panelCls} p-5 space-y-3`}>
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                Supplier-Confirmed Specifications
-              </h4>
-              {inlineEditing ? (
-                <div className="space-y-2.5 text-xs">
-                  <input
-                    value={form.shirtFabric}
-                    onChange={(e) => setForm({ ...form, shirtFabric: e.target.value })}
-                    placeholder="Shirt Fabric (only if confirmed)"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.dupattaFabric}
-                    onChange={(e) => setForm({ ...form, dupattaFabric: e.target.value })}
-                    placeholder="Dupatta Fabric (only if confirmed)"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.trouserFabric}
-                    onChange={(e) => setForm({ ...form, trouserFabric: e.target.value })}
-                    placeholder="Trouser Fabric (only if confirmed)"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.fabricQuality}
-                    onChange={(e) => setForm({ ...form, fabricQuality: e.target.value })}
-                    placeholder="Fabric Quality (e.g. Velvet Micro 9000)"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.fabricMeasurements}
-                    onChange={(e) => setForm({ ...form, fabricMeasurements: e.target.value })}
-                    placeholder="Measurements (if supplied)"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.neckDesign}
-                    onChange={(e) => setForm({ ...form, neckDesign: e.target.value })}
-                    placeholder="Neck Design"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.embroideryDetails}
-                    onChange={(e) => setForm({ ...form, embroideryDetails: e.target.value })}
-                    placeholder="Embroidery Details"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.sleevesDetails}
-                    onChange={(e) => setForm({ ...form, sleevesDetails: e.target.value })}
-                    placeholder="Sleeves / Front / Back Notes"
-                    className={inputCls}
-                  />
-                  <input
-                    value={form.components}
-                    onChange={(e) => setForm({ ...form, components: e.target.value })}
-                    placeholder="Product Components (if supplied)"
-                    className={inputCls}
-                  />
-                </div>
-              ) : (
-                <dl className="space-y-2 text-xs">
-                  {[
-                    ['Shirt Fabric', form.shirtFabric || form.fabric],
-                    ['Dupatta Fabric', form.dupattaFabric],
-                    ['Trouser Fabric', form.trouserFabric],
-                    ['Fabric Quality', form.fabricQuality],
-                    ['Measurements', form.fabricMeasurements],
-                    ['Neckline', form.neckDesign],
-                    ['Embroidery', form.embroideryDetails],
-                    ['Sleeves / Back', [form.sleevesDetails, form.backDesign].filter(Boolean).join(' · ')],
-                    ['Components', form.components],
-                  ].map(([label, val]) => (
-                    <div key={label} className="flex justify-between gap-2 border-b border-[#E5E7EB]/60 dark:border-white/5 pb-1.5">
-                      <dt className="text-[#64748B] shrink-0">{label}</dt>
-                      <dd className="font-medium text-right text-[#1E242B] dark:text-white">
-                        {displayOrNotProvided(val)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-            </section>
+          {/* Confirmed Specs & Visual Traits (only rendered when populated or editing) */}
+          {(() => {
+            const specRows = [
+              ['Shirt Fabric', form.shirtFabric || form.fabric],
+              ['Dupatta Fabric', form.dupattaFabric],
+              ['Trouser Fabric', form.trouserFabric],
+              ['Fabric Quality', form.fabricQuality],
+              ['Measurements', form.fabricMeasurements],
+              ['Neckline', form.neckDesign],
+              ['Embroidery', form.embroideryDetails],
+              ['Sleeves / Back', [form.sleevesDetails, form.backDesign].filter(Boolean).join(' · ')],
+              ['Components', form.components],
+            ].filter(([, val]) => Boolean(val && String(val).trim()));
 
-            {/* AI Visual Observations (Strictly Visually Observed) */}
-            <section className={`${panelCls} p-5 space-y-3`}>
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6366F1]">
-                AI-Observed Visual Traits (From Media)
-              </h4>
-              {visualAnalysis ? (
-                <dl className="space-y-2 text-xs">
-                  {[
-                    ['Presentation', visualAnalysis.clothingType],
-                    ['Surface Texture', visualAnalysis.visibleFabricAppearance],
-                    ['Visible Colors', (visualAnalysis.colors || []).join(', ')],
-                    ['Visible Embroidery', visualAnalysis.visibleEmbroidery],
-                    ['Printed Patterns', visualAnalysis.printedPatterns],
-                    ['Design Style', visualAnalysis.designStyle],
-                    ['Dupatta Appearance', visualAnalysis.dupattaAppearance],
-                    ['Trouser Appearance', visualAnalysis.trouserAppearance],
-                  ].map(([label, val]) => (
-                    <div key={String(label)} className="flex justify-between gap-2 border-b border-[#E5E7EB]/60 dark:border-white/5 pb-1.5">
-                      <dt className="text-[#64748B] shrink-0">{label}</dt>
-                      <dd className="font-medium text-right text-[#1E242B] dark:text-white">
-                        {displayOrNotProvided(val)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : (
-                <p className="text-xs text-[#64748B]">
-                  No media visual observations recorded yet.
-                </p>
-              )}
-            </section>
-          </div>
+            const visualRows = visualAnalysis
+              ? [
+                  ['Presentation', visualAnalysis.clothingType],
+                  ['Surface Texture', visualAnalysis.visibleFabricAppearance],
+                  ['Visible Colors', (visualAnalysis.colors || []).join(', ')],
+                  ['Visible Embroidery', visualAnalysis.visibleEmbroidery],
+                  ['Printed Patterns', visualAnalysis.printedPatterns],
+                  ['Design Style', visualAnalysis.designStyle],
+                  ['Dupatta Appearance', visualAnalysis.dupattaAppearance],
+                  ['Trouser Appearance', visualAnalysis.trouserAppearance],
+                ].filter(([, val]) => Boolean(val && String(val).trim()))
+              : [];
 
-          {/* Simple English Descriptions, Product Features & SEO Metadata */}
+            if (!inlineEditing && specRows.length === 0 && visualRows.length === 0) {
+              return null;
+            }
+
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(inlineEditing || specRows.length > 0) && (
+                  <section className={`${panelCls} p-5 space-y-3`}>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      Provided Specifications
+                    </h4>
+                    {inlineEditing ? (
+                      <div className="space-y-2.5 text-xs">
+                        <input
+                          value={form.shirtFabric}
+                          onChange={(e) => setForm({ ...form, shirtFabric: e.target.value })}
+                          placeholder="Shirt Fabric (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.dupattaFabric}
+                          onChange={(e) => setForm({ ...form, dupattaFabric: e.target.value })}
+                          placeholder="Dupatta Fabric (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.trouserFabric}
+                          onChange={(e) => setForm({ ...form, trouserFabric: e.target.value })}
+                          placeholder="Trouser Fabric (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.fabricQuality}
+                          onChange={(e) => setForm({ ...form, fabricQuality: e.target.value })}
+                          placeholder="Fabric Quality (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.fabricMeasurements}
+                          onChange={(e) => setForm({ ...form, fabricMeasurements: e.target.value })}
+                          placeholder="Measurements (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.neckDesign}
+                          onChange={(e) => setForm({ ...form, neckDesign: e.target.value })}
+                          placeholder="Neck Design (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.embroideryDetails}
+                          onChange={(e) => setForm({ ...form, embroideryDetails: e.target.value })}
+                          placeholder="Embroidery Details (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.sleevesDetails}
+                          onChange={(e) => setForm({ ...form, sleevesDetails: e.target.value })}
+                          placeholder="Sleeves / Front / Back Notes (optional)"
+                          className={inputCls}
+                        />
+                        <input
+                          value={form.components}
+                          onChange={(e) => setForm({ ...form, components: e.target.value })}
+                          placeholder="Product Components (optional)"
+                          className={inputCls}
+                        />
+                      </div>
+                    ) : (
+                      <dl className="space-y-2 text-xs">
+                        {specRows.map(([label, val]) => (
+                          <div key={String(label)} className="flex justify-between gap-2 border-b border-[#E5E7EB]/60 dark:border-white/5 pb-1.5">
+                            <dt className="text-[#64748B] shrink-0">{label}</dt>
+                            <dd className="font-medium text-right text-[#1E242B] dark:text-white">
+                              {val}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                  </section>
+                )}
+
+                {visualRows.length > 0 && (
+                  <section className={`${panelCls} p-5 space-y-3`}>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6366F1]">
+                      AI-Observed Visual Traits (From Media)
+                    </h4>
+                    <dl className="space-y-2 text-xs">
+                      {visualRows.map(([label, val]) => (
+                        <div key={String(label)} className="flex justify-between gap-2 border-b border-[#E5E7EB]/60 dark:border-white/5 pb-1.5">
+                          <dt className="text-[#64748B] shrink-0">{label}</dt>
+                          <dd className="font-medium text-right text-[#1E242B] dark:text-white">
+                            {val}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Bilingual Descriptions, Product Features & SEO Metadata */}
           <section className={`${panelCls} p-5 sm:p-6 space-y-4`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-[#1E242B] dark:text-white">
-                  Product Descriptions, Features &amp; SEO Metadata
+                  Product Descriptions (EN &amp; اردو), Features &amp; SEO
                 </h4>
                 {aiCacheHit && (
                   <span
@@ -3429,7 +3473,7 @@ export const AiProductAssistantTab: React.FC<{
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${regeneratingDesc ? 'animate-spin' : ''}`} />
                   <span>
-                    {regeneratingDesc ? 'Regenerating...' : 'Regenerate Simple English Copy'}
+                    {regeneratingDesc ? 'Regenerating...' : 'Regenerate Bilingual Copy'}
                   </span>
                 </button>
               </div>
@@ -3437,28 +3481,56 @@ export const AiProductAssistantTab: React.FC<{
 
             {inlineEditing ? (
               <div className="space-y-3 text-xs">
-                <div>
-                  <label className="text-[11px] text-[#64748B] block mb-1">
-                    Short Description (Simple English)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.shortDescriptionEn}
-                    onChange={(e) => setForm({ ...form, shortDescriptionEn: e.target.value })}
-                    className={inputCls}
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] text-[#64748B] block mb-1">
+                      Short Description (English)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.shortDescriptionEn}
+                      onChange={(e) => setForm({ ...form, shortDescriptionEn: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#64748B] block mb-1">
+                      Short Description (اردو)
+                    </label>
+                    <textarea
+                      dir="rtl"
+                      rows={2}
+                      value={form.shortDescriptionUr}
+                      onChange={(e) => setForm({ ...form, shortDescriptionUr: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="text-[11px] text-[#64748B] block mb-1">
-                    Product Description (Simple English)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={form.descriptionEn}
-                    onChange={(e) => setForm({ ...form, descriptionEn: e.target.value })}
-                    className={inputCls}
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] text-[#64748B] block mb-1">
+                      Product Description (English)
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={form.descriptionEn}
+                      onChange={(e) => setForm({ ...form, descriptionEn: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-[#64748B] block mb-1">
+                      Product Description (اردو)
+                    </label>
+                    <textarea
+                      dir="rtl"
+                      rows={4}
+                      value={form.descriptionUr}
+                      onChange={(e) => setForm({ ...form, descriptionUr: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -3618,34 +3690,26 @@ export const AiProductAssistantTab: React.FC<{
         </div>
       )}
 
-      {/* Bottom Final Admin Approval Bar */}
+      {/* Bottom Save & Publish Action Bar (No mandatory extra confirmations) */}
       <section className={`${panelCls} p-5 flex flex-wrap items-center justify-between gap-4`}>
-        <label className="flex items-start sm:items-center gap-2.5 text-xs font-medium text-[#1E242B] dark:text-white cursor-pointer max-w-2xl">
-          <input
-            type="checkbox"
-            checked={adminApproved}
-            onChange={(e) => setAdminApproved(e.target.checked)}
-            className="w-4 h-4 accent-[#F06A28] mt-0.5 sm:mt-0 shrink-0"
-          />
-          <span>
-            I have reviewed and approved this product information, images, prices and available stock.
-          </span>
-        </label>
+        <p className="text-xs text-[#64748B]">
+          Save your product draft anytime or publish directly to the NikZorah storefront.
+        </p>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={savingProduct}
+            disabled={savingProduct || !qualityReport.canPublish}
             onClick={() => handleSave(false)}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 bg-white dark:bg-[#0D1117] text-[#1E242B] dark:text-white hover:border-[#6366F1] disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>SAVE AS DRAFT</span>
+            <span>SAVE PRODUCT</span>
           </button>
 
           <button
             type="button"
-            disabled={savingProduct || !qualityReport.canPublish || !adminApproved}
+            disabled={savingProduct || !qualityReport.canPublish}
             onClick={() => handleSave(true)}
             className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
           >
@@ -3654,7 +3718,7 @@ export const AiProductAssistantTab: React.FC<{
             ) : (
               <CheckCircle2 className="w-3.5 h-3.5" />
             )}
-            <span>APPROVE &amp; ADD PRODUCT</span>
+            <span>PUBLISH PRODUCT</span>
           </button>
         </div>
       </section>
@@ -3677,9 +3741,10 @@ export const AiProductAssistantTab: React.FC<{
           features: parsedFeatures,
           colors: parsedColors,
           variants: parsedVariants,
-          retailPrice: Number(form.retailPrice) || 0,
-          salePrice: Number(form.salePrice) || 0,
-          stockQuantity: Number(form.stockQuantity) || 0,
+          retailPrice: form.retailPrice.trim() !== '' ? Number(form.retailPrice) || 0 : undefined,
+          salePrice: form.salePrice.trim() !== '' ? Number(form.salePrice) || 0 : undefined,
+          stockQuantity:
+            form.stockQuantity.trim() !== '' ? Math.floor(Number(form.stockQuantity) || 0) : undefined,
           shortDescriptionEn: form.shortDescriptionEn,
           shortDescriptionUr: form.shortDescriptionUr,
           descriptionEn: form.descriptionEn,
@@ -3704,7 +3769,7 @@ export const AiProductAssistantTab: React.FC<{
           productVideos: videoItems.map((v) => v.url),
         }}
         quality={qualityReport}
-        approved={adminApproved}
+        approved={true}
         saving={savingProduct}
         onSaveDraft={() => handleSave(false)}
         onPublish={() => handleSave(true)}

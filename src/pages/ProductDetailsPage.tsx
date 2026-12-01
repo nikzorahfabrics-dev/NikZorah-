@@ -186,7 +186,9 @@ export const ProductDetailsPage: React.FC = () => {
   const description = getLocalizedProductFullDesc(product, language);
   const marketingDesc = getLocalizedProductMarketingDesc(product, language);
   const categoryObj = activeCategories.find((c) => c.slug === product.categorySlug);
-  const categoryLabel = getLocalizedCategoryName(categoryObj, language, product.categorySlug);
+  const categoryLabel = product.categorySlug
+    ? getLocalizedCategoryName(categoryObj, language, product.categorySlug)
+    : '';
   const images = product.images && product.images.length > 0 ? product.images : [];
   const videos =
     product.productVideos && product.productVideos.length > 0
@@ -195,8 +197,10 @@ export const ProductDetailsPage: React.FC = () => {
       ? [product.videoUrl]
       : [];
   const frames360 = product.view360Frames && product.view360Frames.length > 1 ? product.view360Frames : [];
-  const isOutOfStock = product.stockQuantity <= 0 && !product.isPreOrder;
-  const isLowStock = !isOutOfStock && product.stockQuantity <= (product.lowStockThreshold || 5);
+  const hasStockCount = typeof product.stockQuantity === 'number';
+  const stockCount = hasStockCount ? (product.stockQuantity as number) : 0;
+  const isOutOfStock = hasStockCount && stockCount <= 0 && !product.isPreOrder;
+  const isLowStock = hasStockCount && !isOutOfStock && stockCount <= (product.lowStockThreshold || 5);
   const isWishlisted = wishlistIds.includes(product.id);
   const isWatch = product.categorySlug === 'watches';
 
@@ -204,10 +208,17 @@ export const ProductDetailsPage: React.FC = () => {
     ? 60
     : isOutOfStock
     ? 0
-    : Math.min(100, Math.max(12, Math.round((product.stockQuantity / 20) * 100)));
+    : hasStockCount
+    ? Math.min(100, Math.max(12, Math.round((stockCount / 20) * 100)))
+    : 85;
 
   const similarProducts = products
-    .filter((p) => p.id !== product.id && (p.categorySlug === product.categorySlug || p.collectionSlug === product.collectionSlug))
+    .filter(
+      (p) =>
+        p.id !== product.id &&
+        ((product.categorySlug && p.categorySlug === product.categorySlug) ||
+          (product.collectionSlug && p.collectionSlug === product.collectionSlug))
+    )
     .slice(0, 4);
 
   const recentProducts = recentlyViewedIds
@@ -300,13 +311,21 @@ export const ProductDetailsPage: React.FC = () => {
           <Link to="/shop" className="hover:text-[#1E242B] dark:hover:text-white">
             {isUr ? 'دکان' : 'Shop'}
           </Link>
-          <span>/</span>
-          <Link
-            to={product.categorySlug === 'fabrics' || product.categorySlug === 'watches' ? `/${product.categorySlug}` : `/categories/${product.categorySlug}`}
-            className="capitalize hover:text-[#1E242B] dark:hover:text-white"
-          >
-            {categoryLabel}
-          </Link>
+          {product.categorySlug && categoryLabel && (
+            <>
+              <span>/</span>
+              <Link
+                to={
+                  product.categorySlug === 'fabrics' || product.categorySlug === 'watches'
+                    ? `/${product.categorySlug}`
+                    : `/categories/${product.categorySlug}`
+                }
+                className="capitalize hover:text-[#1E242B] dark:hover:text-white"
+              >
+                {categoryLabel}
+              </Link>
+            </>
+          )}
           <span>/</span>
           <span className="text-[#1E242B] dark:text-white font-medium truncate">{title}</span>
         </nav>
@@ -379,7 +398,7 @@ export const ProductDetailsPage: React.FC = () => {
                   </div>
                 )}
               </div>
-            ) : (
+            ) : images.length > 0 || videos.length === 0 ? (
               <button
                 type="button"
                 onClick={() => images[0] && setLightboxImage(images[0])}
@@ -387,7 +406,7 @@ export const ProductDetailsPage: React.FC = () => {
               >
                 <SafeImage src={images[0]} alt={title} eager className="w-full h-full object-cover" />
               </button>
-            )}
+            ) : null}
 
             {(frames360.length > 1 || videos.length > 0) && (
               <div className="space-y-3">
@@ -464,7 +483,9 @@ export const ProductDetailsPage: React.FC = () => {
                       : '(0 reviews)'}
                   </span>
                 </div>
-                <span dir="ltr" className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
+                {product.code && (
+                  <span dir="ltr" className="font-mono-tabular text-xs text-[#64748B]">{product.code}</span>
+                )}
               </div>
 
               {(product.brand || product.collectionName) && (
@@ -485,7 +506,11 @@ export const ProductDetailsPage: React.FC = () => {
 
               <div className="flex items-baseline gap-3">
                 <span dir="ltr" className="font-mono-tabular text-xl font-medium text-[#1E242B] dark:text-white">
-                  {t('pkr')} {pricing.price.toLocaleString()}
+                  {pricing.price > 0
+                    ? `${t('pkr')} ${pricing.price.toLocaleString()}`
+                    : isUr
+                    ? 'قیمت کے لیے رابطہ کریں'
+                    : 'Price on Request'}
                 </span>
                 {pricing.originalPrice && pricing.originalPrice > pricing.price && (
                   <span dir="ltr" className="font-mono-tabular text-sm line-through text-[#94A3B8]">
@@ -580,13 +605,17 @@ export const ProductDetailsPage: React.FC = () => {
                         : `Pre-Order (${product.expectedAvailability || 'Upcoming'})`
                       : isOutOfStock
                       ? t('outOfStock')
+                      : !hasStockCount
+                      ? isUr
+                        ? 'دستیاب'
+                        : 'Available'
                       : isLowStock
                       ? isUr
-                        ? `محدود تعداد باقی (${product.stockQuantity})`
-                        : `Limited quantities left (${product.stockQuantity})`
+                        ? `محدود تعداد باقی (${stockCount})`
+                        : `Limited quantities left (${stockCount})`
                       : isUr
-                      ? `اسٹاک میں دستیاب (${product.stockQuantity} عدد)`
-                      : `In Stock (${product.stockQuantity} available)`}
+                      ? `اسٹاک میں دستیاب (${stockCount} عدد)`
+                      : `In Stock (${stockCount} available)`}
                   </span>
                 </div>
                 <div className="inline-flex items-center border border-[#E5E7EB] dark:border-[#26313E] rounded-md">
@@ -695,8 +724,8 @@ export const ProductDetailsPage: React.FC = () => {
                 onClick={() =>
                   openAiWithPrompt(
                     isUr
-                      ? `برائے مہربانی ${title} (${product.code}) کے کپڑے، کڑھائی، قیمت اور تفصیلات بتائیں۔`
-                      : `Please tell me full details about ${product.nameEn} (${product.code}) including fabric, design, and delivery.`
+                      ? `برائے مہربانی ${title}${product.code ? ` (${product.code})` : ''} کے کپڑے، کڑھائی، قیمت اور تفصیلات بتائیں۔`
+                      : `Please tell me full details about ${product.nameEn}${product.code ? ` (${product.code})` : ''} including fabric, design, and delivery.`
                   )
                 }
                 className="inline-flex items-center gap-1.5 text-[#1E242B] dark:text-white font-medium hover:text-[#F06A28] transition-colors"
@@ -706,7 +735,7 @@ export const ProductDetailsPage: React.FC = () => {
               </button>
 
               <a
-                href={`https://wa.me/923065257564?text=${encodeURIComponent(`Assalam-o-Alaikum, I want details about ${product.nameEn} (${product.code})`)}`}
+                href={`https://wa.me/923065257564?text=${encodeURIComponent(`Assalam-o-Alaikum, I want details about ${product.nameEn}${product.code ? ` (${product.code})` : ''}`)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-[#F06A28] font-medium hover:underline"
@@ -751,49 +780,87 @@ export const ProductDetailsPage: React.FC = () => {
               </div>
             )}
 
-            {/* Structured Product Specs */}
-            <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
-              {isWatch ? (
-                <>
-                  {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.watchBrand || product.brand}</strong></div>}
-                  {product.watchGender && <div><span className="text-[#64748B]">{isUr ? 'صنف:' : 'Gender:'}</span> <strong>{product.watchGender}</strong></div>}
-                  {product.movementType && <div><span className="text-[#64748B]">{isUr ? 'موومنٹ:' : 'Movement:'}</span> <strong>{product.movementType}</strong></div>}
-                  {product.strapMaterial && <div><span className="text-[#64748B]">{isUr ? 'اسٹریپ:' : 'Strap:'}</span> <strong>{product.strapMaterial}</strong></div>}
-                  {product.dialColor && <div><span className="text-[#64748B]">{isUr ? 'ڈائل رنگ:' : 'Dial:'}</span> <strong>{product.dialColor}</strong></div>}
-                  {product.waterResistance && <div><span className="text-[#64748B]">{isUr ? 'واٹر ریزسٹنس:' : 'Water Resistance:'}</span> <strong>{product.waterResistance}</strong></div>}
-                  {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'وارنٹی:' : 'Warranty:'}</span> <strong>{product.warranty}</strong></div>}
-                </>
-              ) : (
-                <>
-                  {product.brand && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.brand}</strong></div>}
-                  {product.collectionName && <div><span className="text-[#64748B]">{isUr ? 'کلیکشن:' : 'Collection:'}</span> <strong>{product.collectionName}</strong></div>}
-                  {product.fabric && <div><span className="text-[#64748B]">{isUr ? 'فیبرک:' : 'Fabric:'}</span> <strong>{product.fabric}</strong></div>}
-                  {product.pieceType && <div><span className="text-[#64748B]">{isUr ? 'قسم:' : 'Type:'}</span> <strong>{product.pieceType}</strong></div>}
-                  {product.season && <div><span className="text-[#64748B]">{isUr ? 'موسم:' : 'Season:'}</span> <strong>{product.season}</strong></div>}
-                  {product.shirtFabric && <div><span className="text-[#64748B]">{isUr ? 'قمیض کا کپڑا:' : 'Shirt Fabric:'}</span> <strong>{product.shirtFabric}</strong></div>}
-                  {product.dupattaFabric && <div><span className="text-[#64748B]">{isUr ? 'دوپٹہ کا کپڑا:' : 'Dupatta Fabric:'}</span> <strong>{product.dupattaFabric}</strong></div>}
-                  {product.trouserFabric && <div><span className="text-[#64748B]">{isUr ? 'شلوار / ٹراؤزر:' : 'Trouser Fabric:'}</span> <strong>{product.trouserFabric}</strong></div>}
-                  {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کپڑے کا معیار:' : 'Fabric Quality:'}</span> <strong>{product.fabricQuality}</strong></div>}
-                  {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'پیمائش / کٹنگ:' : 'Measurements:'}</span> <span dir="ltr" className="inline-block">{product.fabricMeasurements}</span></div>}
-                  {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'گلے کا ڈیزائن:' : 'Neck Design:'}</span> {product.neckDesign}</div>}
-                  {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کڑھائی:' : 'Embroidery:'}</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
-                  {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'آستین:' : 'Sleeves:'}</span> {product.sleevesDetails}</div>}
-                  {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فرنٹ ڈیزائن:' : 'Front Design:'}</span> {product.frontDesign}</div>}
-                  {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'بیک ڈیزائن:' : 'Back Design:'}</span> {product.backDesign}</div>}
-                  {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ ڈیزائن:' : 'Dupatta Design:'}</span> {product.dupattaDesign}</div>}
-                  {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر ڈیزائن:' : 'Trouser Design:'}</span> {product.trouserDesign}</div>}
-                  {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'قمیض کی تفصیل:' : 'Shirt:'}</span> {product.shirtDetails}</div>}
-                  {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر کی تفصیل:' : 'Trouser:'}</span> {product.trouserDetails}</div>}
-                  {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ کی تفصیل:' : 'Dupatta:'}</span> {product.dupattaDetails}</div>}
-                  {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فیبرک تفصیلات:' : 'Fabric Details:'}</span> {product.fabricDetails}</div>}
-                  {product.tags && product.tags.length > 0 && (
-                    <div className="col-span-2 text-[11px] text-[#64748B]">
-                      {product.tags.join(' · ')}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+            {/* Structured Product Specs (only rendered when populated) */}
+            {((isWatch &&
+              Boolean(
+                product.watchBrand ||
+                  product.brand ||
+                  product.watchGender ||
+                  product.movementType ||
+                  product.strapMaterial ||
+                  product.dialColor ||
+                  product.waterResistance ||
+                  product.warranty
+              )) ||
+              (!isWatch &&
+                Boolean(
+                  product.brand ||
+                    product.collectionName ||
+                    product.fabric ||
+                    product.pieceType ||
+                    product.season ||
+                    product.shirtFabric ||
+                    product.dupattaFabric ||
+                    product.trouserFabric ||
+                    product.fabricQuality ||
+                    product.fabricMeasurements ||
+                    product.neckDesign ||
+                    product.embroideryDetails ||
+                    product.embroidery ||
+                    product.sleevesDetails ||
+                    product.frontDesign ||
+                    product.backDesign ||
+                    product.dupattaDesign ||
+                    product.trouserDesign ||
+                    product.shirtDetails ||
+                    product.trouserDetails ||
+                    product.dupattaDetails ||
+                    product.fabricDetails ||
+                    (product.tags && product.tags.length > 0)
+                ))) && (
+              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
+                {isWatch ? (
+                  <>
+                    {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.watchBrand || product.brand}</strong></div>}
+                    {product.watchGender && <div><span className="text-[#64748B]">{isUr ? 'صنف:' : 'Gender:'}</span> <strong>{product.watchGender}</strong></div>}
+                    {product.movementType && <div><span className="text-[#64748B]">{isUr ? 'موومنٹ:' : 'Movement:'}</span> <strong>{product.movementType}</strong></div>}
+                    {product.strapMaterial && <div><span className="text-[#64748B]">{isUr ? 'اسٹریپ:' : 'Strap:'}</span> <strong>{product.strapMaterial}</strong></div>}
+                    {product.dialColor && <div><span className="text-[#64748B]">{isUr ? 'ڈائل رنگ:' : 'Dial:'}</span> <strong>{product.dialColor}</strong></div>}
+                    {product.waterResistance && <div><span className="text-[#64748B]">{isUr ? 'واٹر ریزسٹنس:' : 'Water Resistance:'}</span> <strong>{product.waterResistance}</strong></div>}
+                    {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'وارنٹی:' : 'Warranty:'}</span> <strong>{product.warranty}</strong></div>}
+                  </>
+                ) : (
+                  <>
+                    {product.brand && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.brand}</strong></div>}
+                    {product.collectionName && <div><span className="text-[#64748B]">{isUr ? 'کلیکشن:' : 'Collection:'}</span> <strong>{product.collectionName}</strong></div>}
+                    {product.fabric && <div><span className="text-[#64748B]">{isUr ? 'فیبرک:' : 'Fabric:'}</span> <strong>{product.fabric}</strong></div>}
+                    {product.pieceType && <div><span className="text-[#64748B]">{isUr ? 'قسم:' : 'Type:'}</span> <strong>{product.pieceType}</strong></div>}
+                    {product.season && <div><span className="text-[#64748B]">{isUr ? 'موسم:' : 'Season:'}</span> <strong>{product.season}</strong></div>}
+                    {product.shirtFabric && <div><span className="text-[#64748B]">{isUr ? 'قمیض کا کپڑا:' : 'Shirt Fabric:'}</span> <strong>{product.shirtFabric}</strong></div>}
+                    {product.dupattaFabric && <div><span className="text-[#64748B]">{isUr ? 'دوپٹہ کا کپڑا:' : 'Dupatta Fabric:'}</span> <strong>{product.dupattaFabric}</strong></div>}
+                    {product.trouserFabric && <div><span className="text-[#64748B]">{isUr ? 'شلوار / ٹراؤزر:' : 'Trouser Fabric:'}</span> <strong>{product.trouserFabric}</strong></div>}
+                    {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کپڑے کا معیار:' : 'Fabric Quality:'}</span> <strong>{product.fabricQuality}</strong></div>}
+                    {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'پیمائش / کٹنگ:' : 'Measurements:'}</span> <span dir="ltr" className="inline-block">{product.fabricMeasurements}</span></div>}
+                    {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'گلے کا ڈیزائن:' : 'Neck Design:'}</span> {product.neckDesign}</div>}
+                    {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کڑھائی:' : 'Embroidery:'}</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
+                    {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'آستین:' : 'Sleeves:'}</span> {product.sleevesDetails}</div>}
+                    {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فرنٹ ڈیزائن:' : 'Front Design:'}</span> {product.frontDesign}</div>}
+                    {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'بیک ڈیزائن:' : 'Back Design:'}</span> {product.backDesign}</div>}
+                    {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ ڈیزائن:' : 'Dupatta Design:'}</span> {product.dupattaDesign}</div>}
+                    {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر ڈیزائن:' : 'Trouser Design:'}</span> {product.trouserDesign}</div>}
+                    {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'قمیض کی تفصیل:' : 'Shirt:'}</span> {product.shirtDetails}</div>}
+                    {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر کی تفصیل:' : 'Trouser:'}</span> {product.trouserDetails}</div>}
+                    {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ کی تفصیل:' : 'Dupatta:'}</span> {product.dupattaDetails}</div>}
+                    {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فیبرک تفصیلات:' : 'Fabric Details:'}</span> {product.fabricDetails}</div>}
+                    {product.tags && product.tags.length > 0 && (
+                      <div className="col-span-2 text-[11px] text-[#64748B]">
+                        {product.tags.join(' · ')}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

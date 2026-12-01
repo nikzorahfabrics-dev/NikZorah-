@@ -312,7 +312,7 @@ export function validateProductPayloadForRules(
   }
 
   if (requireAll) {
-    const required = ['code', 'nameEn', 'categorySlug', 'retailPrice', 'stockQuantity', 'published'];
+    const required = ['nameEn', 'published'];
     for (const reqKey of required) {
       if (!(reqKey in data) || data[reqKey] === undefined || data[reqKey] === null) {
         return {
@@ -327,47 +327,46 @@ export function validateProductPayloadForRules(
   }
 
   if ('code' in data) {
-    if (typeof data.code !== 'string' || data.code.length < 2 || data.code.length > 40) {
+    if (typeof data.code !== 'string' || data.code.length > 40) {
       return {
         valid: false,
         code: 'invalid-product-payload',
         failedField: 'code',
-        failedRule: 'code is string && size 2..40',
-        message: '[invalid-product-payload] SKU / Code must be a string between 2 and 40 characters.',
+        failedRule: 'optStr(code, 40)',
+        message: '[invalid-product-payload] SKU / Code must be a string up to 40 characters.',
       };
     }
   }
 
   if ('nameEn' in data) {
-    if (typeof data.nameEn !== 'string' || data.nameEn.length < 2 || data.nameEn.length > 160) {
+    if (typeof data.nameEn !== 'string' || data.nameEn.trim().length < 2 || data.nameEn.length > 160) {
       return {
         valid: false,
         code: 'invalid-product-payload',
         failedField: 'nameEn',
         failedRule: 'nameEn is string && size 2..160',
-        message: '[invalid-product-payload] Product Title (English) must be between 2 and 160 characters.',
+        message: '[invalid-product-payload] Product Title must be between 2 and 160 characters.',
       };
     }
   }
 
   if ('categorySlug' in data) {
-    if (
-      typeof data.categorySlug !== 'string' ||
-      data.categorySlug.length < 1 ||
-      data.categorySlug.length > 80
-    ) {
+    if (typeof data.categorySlug !== 'string' || data.categorySlug.length > 80) {
       return {
         valid: false,
-        code: 'missing-required-field',
+        code: 'invalid-product-payload',
         failedField: 'categorySlug',
-        failedRule: 'categorySlug is string && size 1..80',
-        message: '[missing-required-field] Category slug must be between 1 and 80 characters.',
+        failedRule: 'optStr(categorySlug, 80)',
+        message: '[invalid-product-payload] Category slug must be a string up to 80 characters.',
       };
     }
   }
 
   const strLimits: Array<[string, number]> = [
     ['nameUr', 160],
+    ['brand', 120],
+    ['collectionName', 120],
+    ['productType', 120],
     ['shortDescriptionEn', 600],
     ['shortDescriptionUr', 600],
     ['descriptionEn', 3500],
@@ -376,8 +375,12 @@ export function validateProductPayloadForRules(
     ['marketingDescriptionUr', 2500],
     ['subcategorySlug', 80],
     ['collectionSlug', 80],
+    ['expectedAvailability', 160],
     ['videoUrl', 512],
     ['originalSupplierDetails', 5000],
+    ['approvedBy', 128],
+    ['approvedAt', 40],
+    ['createdBy', 128],
     ['seoTitle', 120],
     ['seoDescription', 320],
   ];
@@ -396,7 +399,15 @@ export function validateProductPayloadForRules(
     }
   }
 
-  const numFields = ['retailPrice', 'originalPrice', 'salePrice', 'stockQuantity', 'lowStockThreshold'];
+  const numFields = [
+    'retailPrice',
+    'originalPrice',
+    'salePrice',
+    'stockQuantity',
+    'lowStockThreshold',
+    'salesCount',
+    'viewsCount',
+  ];
   for (const field of numFields) {
     if (field in data) {
       const val = data[field];

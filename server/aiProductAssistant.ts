@@ -187,7 +187,7 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
       ok: false,
       status: 403,
       code: 'EMAIL_NOT_VERIFIED',
-      details: 'Verified email required for Admin actions.',
+      details: `Signed-in account (${caller.email || caller.uid}) has an unverified email. Please verify your email before performing Admin product actions.`,
     };
   }
 
@@ -209,7 +209,7 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
         ok: false,
         status: 403,
         code: 'ADMIN_ROLE_REQUIRED',
-        details: 'Only authorized NikZorah product administrators can upload product media.',
+        details: `Access denied for ${caller.email || caller.uid}. Sign in with ${BOOTSTRAPPED_ADMIN_EMAIL} or an active staff account with product_manager/super_admin role.`,
       };
     }
     const roleDoc = (await roleResp.json()) as {
@@ -225,7 +225,7 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
         ok: false,
         status: 403,
         code: 'INSUFFICIENT_ADMIN_ROLE',
-        details: 'Insufficient admin permissions (super_admin or product_manager required).',
+        details: `Account ${caller.email || caller.uid} lacks active super_admin or product_manager permissions (found role: "${roleName || 'none'}", active: ${isActive}).`,
       };
     }
     return { ok: true, caller };
@@ -396,6 +396,8 @@ async function readAiJobFromFirestore(
 }
 
 interface BackgroundJobPayloadInput {
+  productTitle?: string;
+  productDescription?: string;
   supplierDetails: string;
   images: VisionImageInput[];
   videos: VisionMediaInput[];
@@ -501,6 +503,8 @@ async function runBackgroundAiJob(job: BackgroundAiJobRecord, caller: VerifiedFi
     if (job.cancelled) return;
 
     const output = await analyzeProductImagesAndSupplierText(ai, {
+      productTitle: job.inputSnapshot.productTitle,
+      productDescription: job.inputSnapshot.productDescription,
       supplierDetails: job.inputSnapshot.supplierDetails,
       images: validImageParts,
       videos: validVideoParts,
@@ -603,6 +607,8 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
   const body = req.body as {
     inputHash?: string;
     forceRerun?: boolean;
+    productTitle?: string;
+    productDescription?: string;
     supplierDetails?: string;
     images?: VisionImageInput[];
     videos?: VisionMediaInput[];
@@ -612,8 +618,14 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
     mediaItemsSummary?: BackgroundJobPayloadInput['mediaItemsSummary'];
   };
 
-  const supplierDetails =
+  const productTitle = typeof body.productTitle === 'string' ? body.productTitle.trim().slice(0, 200) : '';
+  const productDescription =
+    typeof body.productDescription === 'string' ? body.productDescription.trim().slice(0, 7000) : '';
+  const rawSupplierDetails =
     typeof body.supplierDetails === 'string' ? body.supplierDetails.trim().slice(0, 7500) : '';
+  const supplierDetails =
+    rawSupplierDetails ||
+    [productTitle ? `Product Title: ${productTitle}` : '', productDescription].filter(Boolean).join('\n\n').slice(0, 7500);
   const images = Array.isArray(body.images) ? body.images : [];
   const videos = Array.isArray(body.videos) ? body.videos : [];
   const videoKeyframes = Array.isArray(body.videoKeyframes) ? body.videoKeyframes : [];
@@ -621,9 +633,9 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
   const existingSkus = Array.isArray(body.existingSkus) ? body.existingSkus.map(String) : [];
   const mediaItemsSummary = Array.isArray(body.mediaItemsSummary) ? body.mediaItemsSummary.slice(0, 16) : [];
 
-  if (!supplierDetails && images.length === 0 && videos.length === 0 && videoKeyframes.length === 0) {
+  if (!supplierDetails && !productTitle && !productDescription && images.length === 0 && videos.length === 0 && videoKeyframes.length === 0) {
     res.status(400).json({
-      error: 'Please upload at least one product photo/video or enter supplier details for AI analysis.',
+      error: 'Please enter a product title/description or upload product media for AI processing.',
     });
     return;
   }
@@ -719,6 +731,8 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
     cacheHit: false,
     durationMs: 0,
     inputSnapshot: {
+      productTitle,
+      productDescription,
       supplierDetails,
       images: hydratedSnapshotImages,
       videos,
@@ -1055,6 +1069,8 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
 
   try {
     const body = req.body as {
+      productTitle?: string;
+      productDescription?: string;
       supplierDetails?: string;
       images?: VisionImageInput[];
       videos?: VisionMediaInput[];
@@ -1063,8 +1079,13 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
       existingSkus?: string[];
     };
 
-    const supplierDetails =
+    const productTitle = typeof body.productTitle === 'string' ? body.productTitle.trim().slice(0, 200) : '';
+    const productDescription =
+      typeof body.productDescription === 'string' ? body.productDescription.trim().slice(0, 5000) : '';
+    const rawSupplier =
       typeof body.supplierDetails === 'string' ? body.supplierDetails.trim().slice(0, 5000) : '';
+    const supplierDetails =
+      rawSupplier || [productTitle ? `Product Title: ${productTitle}` : '', productDescription].filter(Boolean).join('\n\n').slice(0, 5000);
     const availableCats = Array.isArray(body.availableCategories) ? body.availableCategories : [];
     const rawImages = Array.isArray(body.images) ? body.images : [];
     const { images: validImageParts, invalidCount } = await resolveVisionImages(rawImages);
@@ -1072,18 +1093,20 @@ export async function handleAnalyzeProduct(req: Request, res: Response): Promise
     const videoKeyframes = Array.isArray(body.videoKeyframes) ? body.videoKeyframes : [];
     const existingSkus = Array.isArray(body.existingSkus) ? body.existingSkus.map(String) : [];
 
-    if (!supplierDetails && validImageParts.length === 0 && validVideoParts.length === 0 && videoKeyframes.length === 0) {
+    if (!supplierDetails && !productTitle && !productDescription && validImageParts.length === 0 && validVideoParts.length === 0 && videoKeyframes.length === 0) {
       res.status(400).json({
         error:
           rawImages.length > 0 && invalidCount > 0
             ? 'One or more uploaded images could not be processed.'
-            : 'Please upload at least one product photo/video or enter supplier details for AI analysis.',
+            : 'Please enter a product title/description or upload product media for AI analysis.',
         errorCode: rawImages.length > 0 && invalidCount > 0 ? 'AI_INVALID_IMAGE' : 'AI_EMPTY_INPUT',
       });
       return;
     }
 
     const result = await analyzeProductImagesAndSupplierText(ai, {
+      productTitle,
+      productDescription,
       supplierDetails,
       images: validImageParts,
       videos: validVideoParts,

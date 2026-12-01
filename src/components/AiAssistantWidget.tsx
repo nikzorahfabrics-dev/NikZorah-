@@ -255,8 +255,9 @@ export const AiAssistantWidget: React.FC = () => {
     if (!match) return null;
     const slugOrId = decodeURIComponent(match[1]);
     return (
-      products.find((p) => p.id === slugOrId || p.code.toLowerCase() === slugOrId.toLowerCase()) ||
-      null
+      products.find(
+        (p) => p.id === slugOrId || (p.code || '').toLowerCase() === slugOrId.toLowerCase()
+      ) || null
     );
   }, [location.pathname, products]);
 
@@ -1250,7 +1251,10 @@ export const AiAssistantWidget: React.FC = () => {
                                 {mpTitle}
                               </p>
                               <p className="text-[11px] font-mono-tabular text-[#F06A28]">
-                                PKR {(mp.salePrice && mp.salePrice > 0 ? mp.salePrice : mp.retailPrice).toLocaleString()} · {mp.code}
+                                {((mp.salePrice && mp.salePrice > 0 ? mp.salePrice : mp.retailPrice) ?? 0) > 0
+                                  ? `PKR ${((mp.salePrice && mp.salePrice > 0 ? mp.salePrice : mp.retailPrice) ?? 0).toLocaleString()}`
+                                  : 'Price on Request'}
+                                {mp.code ? ` · ${mp.code}` : ''}
                               </p>
                             </div>
                           </div>

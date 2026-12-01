@@ -397,8 +397,15 @@ export const AdminDashboardPage: React.FC = () => {
       cancelledOrders: orders.filter((o) => o.orderStatus === 'Cancelled').length,
       cancelReturnRequests: orders.filter((o) => o.cancellationRequested || o.returnRequested).length,
       publishedProducts: allProducts.filter((p) => p.published).length,
-      lowStock: allProducts.filter((p) => p.stockQuantity > 0 && p.stockQuantity <= (p.lowStockThreshold || 5)).length,
-      outOfStock: allProducts.filter((p) => p.stockQuantity <= 0).length,
+      lowStock: allProducts.filter(
+        (p) =>
+          typeof p.stockQuantity === 'number' &&
+          p.stockQuantity > 0 &&
+          p.stockQuantity <= (p.lowStockThreshold || 5)
+      ).length,
+      outOfStock: allProducts.filter(
+        (p) => typeof p.stockQuantity === 'number' && p.stockQuantity <= 0
+      ).length,
     };
   }, [orders, expenses, allProducts]);
 
@@ -521,7 +528,7 @@ export const AdminDashboardPage: React.FC = () => {
     const list = allProducts.filter((p) =>
       !q
         ? true
-        : `${p.nameEn} ${p.code} ${p.categorySlug}`.toLowerCase().includes(q)
+        : `${p.nameEn} ${p.code || ''} ${p.categorySlug || ''}`.toLowerCase().includes(q)
     );
     return [...list].sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0)).slice(0, 10);
   }, [allProducts, headerSearch]);
@@ -1294,15 +1301,21 @@ export const AdminDashboardPage: React.FC = () => {
                                 )}
                                 <div>
                                   <p className="font-semibold text-[#1E242B] dark:text-white">{title}</p>
-                                  <p className="font-mono-tabular text-[11px] text-[#64748B]">{p.code}</p>
+                                  {p.code && (
+                                    <p className="font-mono-tabular text-[11px] text-[#64748B]">{p.code}</p>
+                                  )}
                                 </div>
                               </div>
                             </td>
-                            <td className="p-3.5 capitalize text-[#64748B]">{p.categorySlug}</td>
+                            <td className="p-3.5 capitalize text-[#64748B]">{p.categorySlug || '—'}</td>
                             <td className="p-3.5 font-mono-tabular font-semibold">
-                              PKR {(p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice).toLocaleString()}
+                              {((p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice) ?? 0) > 0
+                                ? `PKR ${((p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice) ?? 0).toLocaleString()}`
+                                : '—'}
                             </td>
-                            <td className="p-3.5 font-mono-tabular">{p.stockQuantity}</td>
+                            <td className="p-3.5 font-mono-tabular">
+                              {typeof p.stockQuantity === 'number' ? p.stockQuantity : '—'}
+                            </td>
                             <td className="p-3.5 font-mono-tabular">{p.salesCount || 0}</td>
                             <td className="p-3.5">
                               <span
@@ -1407,17 +1420,21 @@ export const AdminDashboardPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
-                    {allProducts.map((p) => (
+                    {allProducts.map((p) => {
+                      const currentStock = typeof p.stockQuantity === 'number' ? p.stockQuantity : 0;
+                      return (
                       <tr key={p.id}>
-                        <td className="p-3.5 font-mono-tabular text-[#64748B]">{p.code}</td>
+                        <td className="p-3.5 font-mono-tabular text-[#64748B]">{p.code || '—'}</td>
                         <td className="p-3.5 font-medium">{getLocalizedProductTitle(p, language)}</td>
-                        <td className="p-3.5 font-mono-tabular font-semibold">{p.stockQuantity}</td>
+                        <td className="p-3.5 font-mono-tabular font-semibold">
+                          {typeof p.stockQuantity === 'number' ? p.stockQuantity : '—'}
+                        </td>
                         <td className="p-3.5 flex gap-2" dir="ltr">
                           <button
                             type="button"
                             onClick={async () => {
                               await updateDoc(doc(db, 'products', p.id), {
-                                stockQuantity: p.stockQuantity + 5,
+                                stockQuantity: currentStock + 5,
                                 updatedAt: serverTimestamp(),
                               });
                               await addDoc(collection(db, 'inventoryTransactions'), {
@@ -1433,12 +1450,12 @@ export const AdminDashboardPage: React.FC = () => {
                           >
                             +5
                           </button>
-                          {p.stockQuantity > 0 && (
+                          {currentStock > 0 && (
                             <button
                               type="button"
                               onClick={async () => {
                                 await updateDoc(doc(db, 'products', p.id), {
-                                  stockQuantity: Math.max(0, p.stockQuantity - 1),
+                                  stockQuantity: Math.max(0, currentStock - 1),
                                   updatedAt: serverTimestamp(),
                                 });
                                 await addDoc(collection(db, 'inventoryTransactions'), {
@@ -1457,7 +1474,8 @@ export const AdminDashboardPage: React.FC = () => {
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                     {allProducts.length === 0 && (
                       <tr>
                         <td colSpan={4} className="p-8 text-center text-[#64748B]">

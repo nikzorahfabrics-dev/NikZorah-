@@ -138,7 +138,7 @@
       "description": "Public NikZorah Fabrics & Watches catalog record (retail pricing only; trade pricing isolated).",
       "type": "object",
       "properties": {
-        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 40 },
         "nameEn": { "type": "string", "minLength": 2, "maxLength": 160 },
         "nameUr": { "type": "string", "maxLength": 160 },
         "title": { "type": "object" },
@@ -230,7 +230,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["code", "nameEn", "categorySlug", "retailPrice", "stockQuantity", "published", "createdAt", "updatedAt"]
+      "required": ["nameEn", "published", "createdAt", "updatedAt"]
     },
     "TierPricing": {
       "title": "TierPricing",

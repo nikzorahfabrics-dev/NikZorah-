@@ -31,22 +31,41 @@ const PRODUCT_ALLOWED_FIELDS = new Set([
 ]);
 
 const STRING_LIMITS: Array<[string, number]> = [
+  ['code', 40],
   ['nameUr', 160],
+  ['brand', 120],
+  ['collectionName', 120],
+  ['productType', 120],
   ['shortDescriptionEn', 600],
   ['shortDescriptionUr', 600],
   ['descriptionEn', 3500],
   ['descriptionUr', 3500],
   ['marketingDescriptionEn', 2500],
   ['marketingDescriptionUr', 2500],
+  ['categorySlug', 80],
   ['subcategorySlug', 80],
   ['collectionSlug', 80],
+  ['expectedAvailability', 160],
+  ['flashSaleStart', 40],
+  ['flashSaleEnd', 40],
   ['videoUrl', 512],
   ['originalSupplierDetails', 5000],
+  ['approvedBy', 128],
+  ['approvedAt', 40],
+  ['createdBy', 128],
   ['seoTitle', 120],
   ['seoDescription', 320],
 ];
 
-const NUM_FIELDS = ['retailPrice', 'originalPrice', 'salePrice', 'stockQuantity', 'lowStockThreshold'];
+const NUM_FIELDS = [
+  'retailPrice',
+  'originalPrice',
+  'salePrice',
+  'stockQuantity',
+  'lowStockThreshold',
+  'salesCount',
+  'viewsCount',
+];
 const BOOL_FIELDS = ['published', 'isPreOrder', 'featured', 'isNewArrival'];
 const MAP_FIELDS = [
   'title',
@@ -116,7 +135,7 @@ function sanitizeJsonValue(value: unknown): unknown {
   return undefined;
 }
 
-function sanitizeProductPayload(raw: Record<string, unknown>): Record<string, unknown> {
+export function sanitizeProductPayload(raw: Record<string, unknown>): Record<string, unknown> {
   const cleaned = sanitizeJsonValue(raw);
   const obj = isPlainObject(cleaned) ? cleaned : {};
   // Strip any legacy wholesale/reseller pricing fields and timestamps injected by client
@@ -127,14 +146,14 @@ function sanitizeProductPayload(raw: Record<string, unknown>): Record<string, un
   return obj;
 }
 
-interface ValidationOutcome {
+export interface ValidationOutcome {
   valid: boolean;
   code?: string;
   failedField?: string;
   message?: string;
 }
 
-function validateProductPayload(
+export function validateProductPayload(
   data: Record<string, unknown>,
   requireAllRequiredFields: boolean
 ): ValidationOutcome {
@@ -150,7 +169,7 @@ function validateProductPayload(
   }
 
   if (requireAllRequiredFields) {
-    const required = ['code', 'nameEn', 'categorySlug', 'retailPrice', 'stockQuantity', 'published'];
+    const required = ['nameEn', 'published'];
     for (const reqKey of required) {
       if (!(reqKey in data) || data[reqKey] === undefined || data[reqKey] === null) {
         return {
@@ -163,35 +182,13 @@ function validateProductPayload(
     }
   }
 
-  if ('code' in data) {
-    if (typeof data.code !== 'string' || data.code.trim().length < 2 || data.code.trim().length > 40) {
-      return {
-        valid: false,
-        code: 'INVALID_PRODUCT_FIELD',
-        failedField: 'code',
-        message: '[invalid-product-payload] SKU / Code must be between 2 and 40 characters.',
-      };
-    }
-  }
-
   if ('nameEn' in data) {
     if (typeof data.nameEn !== 'string' || data.nameEn.trim().length < 2 || data.nameEn.trim().length > 160) {
       return {
         valid: false,
         code: 'INVALID_PRODUCT_FIELD',
         failedField: 'nameEn',
-        message: '[invalid-product-payload] Product Title (English) must be between 2 and 160 characters.',
-      };
-    }
-  }
-
-  if ('categorySlug' in data) {
-    if (typeof data.categorySlug !== 'string' || data.categorySlug.trim().length < 1 || data.categorySlug.trim().length > 80) {
-      return {
-        valid: false,
-        code: 'MISSING_REQUIRED_FIELD',
-        failedField: 'categorySlug',
-        message: '[missing-required-field] Category slug is required.',
+        message: '[invalid-product-payload] Product Title must be between 2 and 160 characters.',
       };
     }
   }
@@ -281,6 +278,21 @@ function validateProductPayload(
   }
 
   return { valid: true };
+}
+
+function parseFirestoreRestError(rawText: string, status: number): string {
+  try {
+    const parsed = JSON.parse(rawText) as
+      | { error?: { message?: string; status?: string } }
+      | Array<{ error?: { message?: string; status?: string } }>;
+    const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+    if (errObj?.message) {
+      return `${errObj.status ? `[${errObj.status}] ` : ''}${errObj.message}`;
+    }
+  } catch {
+    // Fall back to raw text snippet below
+  }
+  return rawText.slice(0, 320) || `HTTP ${status}`;
 }
 
 function getFirestoreBaseUrl(): { baseUrl: string; dbPath: string } {
@@ -493,13 +505,14 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
 
     const commitText = await commitResp.text();
     if (!commitResp.ok) {
+      const detail = parseFirestoreRestError(commitText, commitResp.status);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action: 'create', productId: newProductId, status: commitResp.status, detail: commitText.slice(0, 500) })
+        JSON.stringify({ action: 'create', productId: newProductId, status: commitResp.status, detail })
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
-        error: `Firestore rejected product save (HTTP ${commitResp.status}): ${commitText.slice(0, 320)}`,
+        error: `Firestore rejected product save (HTTP ${commitResp.status}): ${detail}`,
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
       });
       return;
@@ -674,13 +687,14 @@ async function performProductUpdate(
 
     const commitText = await commitResp.text();
     if (!commitResp.ok) {
+      const detail = parseFirestoreRestError(commitText, commitResp.status);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action, productId, status: commitResp.status, detail: commitText.slice(0, 500) })
+        JSON.stringify({ action, productId, status: commitResp.status, detail })
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
-        error: `Firestore rejected product update (HTTP ${commitResp.status}): ${commitText.slice(0, 320)}`,
+        error: `Firestore rejected product update (HTTP ${commitResp.status}): ${detail}`,
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
       });
       return;

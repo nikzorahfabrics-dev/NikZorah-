@@ -153,12 +153,17 @@ export const Navbar: React.FC = () => {
                       {title}
                     </p>
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] font-mono-tabular truncate">
-                      {item.code} · {item.categorySlug} · {matchedField}{' '}
-                      {language === 'ur' ? 'میچ' : 'match'}
+                      {[item.code, item.categorySlug, `${matchedField} ${language === 'ur' ? 'میچ' : 'match'}`]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   </div>
                   <span className="text-xs font-mono-tabular font-semibold text-[#1E242B] dark:text-white shrink-0">
-                    PKR {(item.salePrice && item.salePrice > 0 ? item.salePrice : item.retailPrice).toLocaleString()}
+                    {((item.salePrice && item.salePrice > 0 ? item.salePrice : item.retailPrice) ?? 0) > 0
+                      ? `PKR ${((item.salePrice && item.salePrice > 0 ? item.salePrice : item.retailPrice) ?? 0).toLocaleString()}`
+                      : language === 'ur'
+                      ? 'قیمت کے لیے رابطہ'
+                      : 'On Request'}
                   </span>
                 </Link>
               );

@@ -74,14 +74,26 @@ export const ShopPage: React.FC<{
 
   const availabilityCounts = useMemo(() => {
     return {
-      in: products.filter((p) => p.stockQuantity > (p.lowStockThreshold || 5) || p.isPreOrder).length,
-      low: products.filter((p) => p.stockQuantity > 0 && p.stockQuantity <= (p.lowStockThreshold || 5)).length,
-      out: products.filter((p) => p.stockQuantity <= 0 && !p.isPreOrder).length,
+      in: products.filter(
+        (p) =>
+          p.isPreOrder ||
+          typeof p.stockQuantity !== 'number' ||
+          p.stockQuantity > (p.lowStockThreshold || 5)
+      ).length,
+      low: products.filter(
+        (p) =>
+          typeof p.stockQuantity === 'number' &&
+          p.stockQuantity > 0 &&
+          p.stockQuantity <= (p.lowStockThreshold || 5)
+      ).length,
+      out: products.filter(
+        (p) => typeof p.stockQuantity === 'number' && p.stockQuantity <= 0 && !p.isPreOrder
+      ).length,
     };
   }, [products]);
 
   const maxCatalogPrice = useMemo(() => {
-    const prices = products.map((p) => p.salePrice || p.retailPrice);
+    const prices = products.map((p) => (p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice) ?? 0);
     return Math.max(50000, ...prices);
   }, [products]);
 
@@ -93,7 +105,10 @@ export const ShopPage: React.FC<{
     } else if (mode === 'best-sellers') {
       list = list.filter((p) => (p.salesCount || 0) > 0).sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
     } else if (mode === 'sale') {
-      list = list.filter((p) => typeof p.salePrice === 'number' && p.salePrice > 0 && p.salePrice < p.retailPrice);
+      list = list.filter((p) => {
+        const base = typeof p.retailPrice === 'number' ? p.retailPrice : 0;
+        return typeof p.salePrice === 'number' && p.salePrice > 0 && (base === 0 || p.salePrice < base);
+      });
     }
 
     if (selectedCategory !== 'all') {
@@ -105,11 +120,23 @@ export const ShopPage: React.FC<{
     }
 
     if (availabilityFilter === 'in') {
-      list = list.filter((p) => p.stockQuantity > (p.lowStockThreshold || 5) || p.isPreOrder);
+      list = list.filter(
+        (p) =>
+          p.isPreOrder ||
+          typeof p.stockQuantity !== 'number' ||
+          p.stockQuantity > (p.lowStockThreshold || 5)
+      );
     } else if (availabilityFilter === 'low') {
-      list = list.filter((p) => p.stockQuantity > 0 && p.stockQuantity <= (p.lowStockThreshold || 5));
+      list = list.filter(
+        (p) =>
+          typeof p.stockQuantity === 'number' &&
+          p.stockQuantity > 0 &&
+          p.stockQuantity <= (p.lowStockThreshold || 5)
+      );
     } else if (availabilityFilter === 'out') {
-      list = list.filter((p) => p.stockQuantity <= 0 && !p.isPreOrder);
+      list = list.filter(
+        (p) => typeof p.stockQuantity === 'number' && p.stockQuantity <= 0 && !p.isPreOrder
+      );
     }
 
     if (selectedBrandOrFabric !== 'all') {
@@ -121,7 +148,7 @@ export const ShopPage: React.FC<{
     const minVal = minPrice ? Number(minPrice) : 0;
     const maxVal = maxPrice ? Number(maxPrice) : Infinity;
     list = list.filter((p) => {
-      const price = p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice;
+      const price = (p.salePrice && p.salePrice > 0 ? p.salePrice : p.retailPrice) ?? 0;
       return price >= minVal && price <= maxVal;
     });
 
@@ -131,9 +158,17 @@ export const ShopPage: React.FC<{
     }
 
     if (sortBy === 'price-asc') {
-      list.sort((a, b) => (a.salePrice || a.retailPrice) - (b.salePrice || b.retailPrice));
+      list.sort(
+        (a, b) =>
+          ((a.salePrice && a.salePrice > 0 ? a.salePrice : a.retailPrice) ?? 0) -
+          ((b.salePrice && b.salePrice > 0 ? b.salePrice : b.retailPrice) ?? 0)
+      );
     } else if (sortBy === 'price-desc') {
-      list.sort((a, b) => (b.salePrice || b.retailPrice) - (a.salePrice || a.retailPrice));
+      list.sort(
+        (a, b) =>
+          ((b.salePrice && b.salePrice > 0 ? b.salePrice : b.retailPrice) ?? 0) -
+          ((a.salePrice && a.salePrice > 0 ? a.salePrice : a.retailPrice) ?? 0)
+      );
     } else if (sortBy === 'best-selling') {
       list.sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0));
     }

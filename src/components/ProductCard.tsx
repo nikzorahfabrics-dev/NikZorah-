@@ -70,7 +70,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
     ? Math.round((((pricing.originalPrice as number) - pricing.price) / (pricing.originalPrice as number)) * 100)
     : 0;
 
-  const isOutOfStock = product.stockQuantity <= 0 && !product.isPreOrder;
+  const isOutOfStock =
+    typeof product.stockQuantity === 'number' && product.stockQuantity <= 0 && !product.isPreOrder;
 
   const productReviews = reviews.filter((r) => r.productId === product.id);
   const avgRating =
@@ -124,9 +125,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
         <div className="p-4 flex-1 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-[11px] text-[#64748B] font-mono-tabular">
-                {product.code} · {product.watchBrand || product.fabric || product.categorySlug}
-              </p>
+              {[product.code, product.watchBrand || product.fabric || product.categorySlug].some(Boolean) && (
+                <p className="text-[11px] text-[#64748B] font-mono-tabular">
+                  {[product.code, product.watchBrand || product.fabric || product.categorySlug]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
               <Link to={`/product/${product.id}`}>
                 <h3 className="text-base font-semibold text-[#1E242B] dark:text-white mt-0.5 hover:text-[#F06A28]">
                   {title}
@@ -153,7 +158,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E5E7EB] dark:border-[#26313E]">
             <div className="flex items-baseline gap-2">
               <span className={`font-mono-tabular text-sm font-bold ${hasDiscount ? 'text-red-500' : 'text-[#1E242B] dark:text-white'}`}>
-                {t('pkr')} {pricing.price.toLocaleString()}
+                {pricing.price > 0
+                  ? `${t('pkr')} ${pricing.price.toLocaleString()}`
+                  : language === 'ur'
+                  ? 'قیمت کے لیے رابطہ کریں'
+                  : 'Price on Request'}
               </span>
               {hasDiscount && (
                 <span className="font-mono-tabular text-xs line-through text-[#94A3B8]">
@@ -245,7 +254,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
 
           <div className="flex items-baseline gap-2">
             <span className={`font-mono-tabular text-xs sm:text-sm font-bold ${hasDiscount ? 'text-red-500' : 'text-[#1E242B] dark:text-white'}`}>
-              {t('pkr')} {pricing.price.toLocaleString()}
+              {pricing.price > 0
+                ? `${t('pkr')} ${pricing.price.toLocaleString()}`
+                : language === 'ur'
+                ? 'قیمت کے لیے رابطہ کریں'
+                : 'Price on Request'}
             </span>
             {hasDiscount && (
               <span className="font-mono-tabular text-xs line-through text-[#94A3B8]">

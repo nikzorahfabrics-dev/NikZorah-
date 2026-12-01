@@ -705,7 +705,8 @@ export const AccountPortalPage: React.FC<{
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                   {wishlistedProducts.map((p) => {
                     const eff = getEffectivePrice(p);
-                    const isOut = p.stockQuantity <= 0 && !p.isPreOrder;
+                    const isOut =
+                      typeof p.stockQuantity === 'number' && p.stockQuantity <= 0 && !p.isPreOrder;
                     const displayTitle = getLocalizedProductTitle(p, language);
                     const thumbSrc = getProductCardThumbUrl(p);
                     return (
@@ -718,12 +719,18 @@ export const AccountPortalPage: React.FC<{
                         </Link>
                         <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
                           <div>
-                            <p dir="ltr" className="text-[11px] font-mono-tabular text-[#64748B] dark:text-[#94A3B8]">{p.code}</p>
+                            {p.code && (
+                              <p dir="ltr" className="text-[11px] font-mono-tabular text-[#64748B] dark:text-[#94A3B8]">{p.code}</p>
+                            )}
                             <Link to={`/product/${p.id}`} className="text-sm font-semibold hover:underline">
                               {displayTitle}
                             </Link>
                             <p dir="ltr" className="font-mono-tabular text-xs font-bold text-[#1E242B] dark:text-white mt-1">
-                              {t('pkr')} {eff.price.toLocaleString()}
+                              {eff.price > 0
+                                ? `${t('pkr')} ${eff.price.toLocaleString()}`
+                                : isUr
+                                ? 'قیمت کے لیے رابطہ کریں'
+                                : 'Price on Request'}
                             </p>
                           </div>
                           <div className="flex gap-2">
@@ -1024,14 +1031,16 @@ export const AccountPortalPage: React.FC<{
                         >
                           <div>
                             <Link to={`/product/${al.productId}`} className="font-semibold hover:underline">
-                              {prod ? `${getLocalizedProductTitle(prod, language)} (${prod.code})` : al.productId}
+                              {prod
+                                ? `${getLocalizedProductTitle(prod, language)}${prod.code ? ` (${prod.code})` : ''}`
+                                : al.productId}
                             </Link>
                             <p className="text-[#64748B] dark:text-[#94A3B8]">
                               {al.notified
                                 ? isUr
                                   ? 'اسٹاک بحال اور مطلع کر دیا گیا'
                                   : 'Restocked & Notified'
-                                : prod && prod.stockQuantity > 0
+                                : prod && (typeof prod.stockQuantity !== 'number' || prod.stockQuantity > 0)
                                 ? isUr
                                   ? 'اب اسٹاک میں دستیاب ہے!'
                                   : 'Now Back in Stock!'

@@ -975,9 +975,9 @@ export const AdminProductsTab: React.FC<{
       if (categoryFilter !== 'all' && p.categorySlug !== categoryFilter) return false;
       if (statusFilter === 'published' && !p.published) return false;
       if (statusFilter === 'draft' && p.published) return false;
-      if (statusFilter === 'low' && p.stockQuantity > (p.lowStockThreshold || 5)) return false;
+      if (statusFilter === 'low' && (typeof p.stockQuantity !== 'number' || p.stockQuantity > (p.lowStockThreshold || 5))) return false;
       if (!q) return true;
-      return `${p.code} ${p.nameEn} ${p.nameUr || ''} ${p.brand || ''} ${p.categorySlug} ${p.fabric || ''}`
+      return `${p.code || ''} ${p.nameEn} ${p.nameUr || ''} ${p.brand || ''} ${p.categorySlug || ''} ${p.fabric || ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -995,8 +995,8 @@ export const AdminProductsTab: React.FC<{
           categorySlug: p.categorySlug || '',
           descriptionEn: p.descriptionEn || '',
           shortDescriptionEn: p.shortDescriptionEn || '',
-          retailPrice: Number(p.retailPrice) || 0,
-          stockQuantity: Number(p.stockQuantity) || 0,
+          retailPrice: typeof p.retailPrice === 'number' ? p.retailPrice : undefined,
+          stockQuantity: typeof p.stockQuantity === 'number' ? p.stockQuantity : undefined,
           isPreOrder: p.isPreOrder,
           images: p.images || [],
           fabric: p.fabric,
@@ -1009,7 +1009,7 @@ export const AdminProductsTab: React.FC<{
       );
       if (!check.canPublish) {
         showToast(
-          `Cannot publish "${p.nameEn || p.code}": ${check.blockers[0]?.message || 'Complete required fields in Edit first.'}`,
+          `Cannot publish "${p.nameEn || p.code || p.id}": ${check.blockers[0]?.message || 'Enter a product title first.'}`,
           'error'
         );
         return;
@@ -1020,7 +1020,7 @@ export const AdminProductsTab: React.FC<{
       onAudit(
         nextPublished ? 'PUBLISH_PRODUCT' : 'UNPUBLISH_PRODUCT',
         `products/${p.id}`,
-        `${nextPublished ? 'Published' : 'Unpublished'} ${p.code}`
+        `${nextPublished ? 'Published' : 'Unpublished'} ${p.nameEn || p.code || p.id}`
       );
       showToast(
         nextPublished ? `"${p.nameEn}" is now live on storefront.` : `"${p.nameEn}" moved to Draft.`,
@@ -1036,28 +1036,35 @@ export const AdminProductsTab: React.FC<{
   const handleSaveQuickRow = async (p: ProductDoc) => {
     const draft = quickEdits[p.id];
     if (!draft) return;
-    const rawPrice = draft.retailPrice !== undefined ? Number(draft.retailPrice) : p.retailPrice;
-    const rawStock = draft.stockQuantity !== undefined ? Number(draft.stockQuantity) : p.stockQuantity;
-    const nextPrice = Number.isFinite(rawPrice) ? Math.max(0, rawPrice) : p.retailPrice;
-    const nextStock = Number.isFinite(rawStock) ? Math.max(0, rawStock) : p.stockQuantity;
+    const payload: Record<string, unknown> = {};
+    if (draft.retailPrice !== undefined && draft.retailPrice.trim() !== '') {
+      const parsed = Number(draft.retailPrice);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        payload.retailPrice = parsed;
+      }
+    }
+    if (draft.stockQuantity !== undefined && draft.stockQuantity.trim() !== '') {
+      const parsed = Number(draft.stockQuantity);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        payload.stockQuantity = Math.floor(parsed);
+      }
+    }
+    if (Object.keys(payload).length === 0) return;
 
     setSavingRowId(p.id);
     try {
-      await saveInventoryProduct(p.id, {
-        retailPrice: nextPrice,
-        stockQuantity: nextStock,
-      });
+      await saveInventoryProduct(p.id, payload);
       onAudit(
         'QUICK_UPDATE_PRODUCT',
         `products/${p.id}`,
-        `Updated ${p.code}: Price PKR ${nextPrice}, Stock ${nextStock}`
+        `Updated ${p.code || p.nameEn}: ${JSON.stringify(payload)}`
       );
       setQuickEdits((prev) => {
         const copy = { ...prev };
         delete copy[p.id];
         return copy;
       });
-      showToast(`Updated price & stock for ${p.code}.`, 'success');
+      showToast(`Updated ${p.code || p.nameEn}.`, 'success');
     } catch (err) {
       const msg = formatFirestoreErrorMessage(err);
       console.error('Quick row save error:', err);
@@ -1196,11 +1203,12 @@ export const AdminProductsTab: React.FC<{
           <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
             {filteredProducts.map((p) => {
               const rowDraft = quickEdits[p.id];
-              const priceVal = rowDraft?.retailPrice ?? String(p.retailPrice);
-              const stockVal = rowDraft?.stockQuantity ?? String(p.stockQuantity);
+              const initialPriceStr = typeof p.retailPrice === 'number' ? String(p.retailPrice) : '';
+              const initialStockStr = typeof p.stockQuantity === 'number' ? String(p.stockQuantity) : '';
+              const priceVal = rowDraft?.retailPrice ?? initialPriceStr;
+              const stockVal = rowDraft?.stockQuantity ?? initialStockStr;
               const dirty = Boolean(
-                rowDraft &&
-                  (Number(priceVal) !== p.retailPrice || Number(stockVal) !== p.stockQuantity)
+                rowDraft && (priceVal !== initialPriceStr || stockVal !== initialStockStr)
               );
               const displayTitle = getLocalizedProductTitle(p, language);
               const thumbUrl = getProductCardThumbUrl(p);
@@ -1230,15 +1238,16 @@ export const AdminProductsTab: React.FC<{
                     </div>
                   </td>
                   <td className="p-3.5 font-mono-tabular text-[#64748B] whitespace-nowrap">
-                    {p.code}
+                    {p.code || '—'}
                   </td>
                   <td className="p-3.5 capitalize text-[#64748B] whitespace-nowrap">
-                    {p.categorySlug}
+                    {p.categorySlug || '—'}
                   </td>
                   <td className="p-3.5">
                     <input
                       type="number"
                       min={0}
+                      placeholder="Optional"
                       value={priceVal}
                       onChange={(e) =>
                         setQuickEdits((prev) => ({
@@ -1246,7 +1255,7 @@ export const AdminProductsTab: React.FC<{
                           [p.id]: { ...prev[p.id], retailPrice: e.target.value },
                         }))
                       }
-                      aria-label={`Retail price for ${p.code}`}
+                      aria-label={`Retail price for ${p.nameEn || p.code || p.id}`}
                       className="w-24 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
                     />
                   </td>
@@ -1254,6 +1263,7 @@ export const AdminProductsTab: React.FC<{
                     <input
                       type="number"
                       min={0}
+                      placeholder="Optional"
                       value={stockVal}
                       onChange={(e) =>
                         setQuickEdits((prev) => ({
@@ -1261,7 +1271,7 @@ export const AdminProductsTab: React.FC<{
                           [p.id]: { ...prev[p.id], stockQuantity: e.target.value },
                         }))
                       }
-                      aria-label={`Stock quantity for ${p.code}`}
+                      aria-label={`Stock quantity for ${p.nameEn || p.code || p.id}`}
                       className="w-20 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
                     />
                   </td>
@@ -1311,7 +1321,7 @@ export const AdminProductsTab: React.FC<{
                       {confirmDeleteId === p.id ? (
                         <button
                           type="button"
-                          onClick={() => handleDelete(p.id, p.code)}
+                          onClick={() => handleDelete(p.id, p.code || p.nameEn)}
                           className="text-red-600 font-semibold inline-flex items-center gap-1"
                         >
                           <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
@@ -1321,7 +1331,7 @@ export const AdminProductsTab: React.FC<{
                           type="button"
                           onClick={() => setConfirmDeleteId(p.id)}
                           className="text-red-500 hover:text-red-600"
-                          aria-label={`Delete ${p.code}`}
+                          aria-label={`Delete ${p.code || p.nameEn}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1368,7 +1378,7 @@ export const AdminProductsTab: React.FC<{
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="w-full max-w-3xl my-auto">
             <AiProductEditorPanel
-              title={`AI Product Editor — ${aiEditingProduct.nameEn} (${aiEditingProduct.code})`}
+              title={`AI Product Editor — ${aiEditingProduct.nameEn}${aiEditingProduct.code ? ` (${aiEditingProduct.code})` : ''}`}
               applyButtonLabel="Apply & Save to Catalog"
               productDraft={aiEditingProduct as unknown as Record<string, unknown>}
               originalSupplierDetails={aiEditingProduct.originalSupplierDetails || ''}
@@ -1406,9 +1416,9 @@ export const AdminProductsTab: React.FC<{
                   onAudit(
                     'AI_EDIT_PRODUCT',
                     `products/${aiEditingProduct.id}`,
-                    `AI edited ${aiEditingProduct.code}: ${updates.summaryNote || Object.keys(payload).join(', ')}`
+                    `AI edited ${aiEditingProduct.code || aiEditingProduct.nameEn}: ${updates.summaryNote || Object.keys(payload).join(', ')}`
                   );
-                  showToast(`Saved AI updates to ${aiEditingProduct.code}.`, 'success');
+                  showToast(`Saved AI updates to ${aiEditingProduct.code || aiEditingProduct.nameEn}.`, 'success');
                   setAiEditingProduct(null);
                 } catch (err) {
                   const msg = formatFirestoreErrorMessage(err);

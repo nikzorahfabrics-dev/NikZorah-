@@ -217,19 +217,31 @@ export async function analyzeUploadedProductImages(params: {
 
 export async function analyzeFullProductListing(params: {
   user: User;
-  supplierDetails: string;
+  productTitle?: string;
+  productDescription?: string;
+  supplierDetails?: string;
   images: Array<{ index: number; dataUrl?: string; url?: string; hash?: string }>;
   videos?: Array<{ index: number; dataUrl: string; name?: string; hash?: string }>;
   videoKeyframes?: Array<{ index: number; dataUrl: string }>;
   availableCategories: CategoryDoc[];
   existingSkus: string[];
 }): Promise<FullProductAnalysisResponse> {
+  const cleanTitle = (params.productTitle || '').trim();
+  const cleanDesc = (params.productDescription || '').trim();
+  const combinedSupplier = (
+    params.supplierDetails ||
+    [cleanTitle ? `Product Title: ${cleanTitle}` : '', cleanDesc]
+      .filter(Boolean)
+      .join('\n\n')
+  ).trim();
   return fetchAuthenticatedAi<FullProductAnalysisResponse>(
     params.user,
     'POST',
     '/api/ai/admin/analyze-product',
     {
-      supplierDetails: params.supplierDetails.trim(),
+      productTitle: cleanTitle,
+      productDescription: cleanDesc,
+      supplierDetails: combinedSupplier,
       images: params.images.slice(0, 8),
       videos: (params.videos || []).slice(0, 2),
       videoKeyframes: (params.videoKeyframes || []).slice(0, 6),
@@ -243,7 +255,9 @@ export async function startAiProductBackgroundJob(params: {
   user: User;
   inputHash?: string;
   forceRerun?: boolean;
-  supplierDetails: string;
+  productTitle?: string;
+  productDescription?: string;
+  supplierDetails?: string;
   images: Array<{ index: number; dataUrl?: string; url?: string; hash?: string }>;
   videos?: Array<{ index: number; dataUrl: string; name?: string; hash?: string }>;
   videoKeyframes?: Array<{ index: number; dataUrl: string }>;
@@ -251,6 +265,14 @@ export async function startAiProductBackgroundJob(params: {
   existingSkus: string[];
   mediaItemsSummary: AiProductJobMediaInput[];
 }): Promise<BackgroundJobStartResponse> {
+  const cleanTitle = (params.productTitle || '').trim();
+  const cleanDesc = (params.productDescription || '').trim();
+  const combinedSupplier = (
+    params.supplierDetails ||
+    [cleanTitle ? `Product Title: ${cleanTitle}` : '', cleanDesc]
+      .filter(Boolean)
+      .join('\n\n')
+  ).trim();
   return fetchAuthenticatedAi<BackgroundJobStartResponse>(
     params.user,
     'POST',
@@ -258,7 +280,9 @@ export async function startAiProductBackgroundJob(params: {
     {
       inputHash: params.inputHash,
       forceRerun: params.forceRerun,
-      supplierDetails: params.supplierDetails.trim(),
+      productTitle: cleanTitle,
+      productDescription: cleanDesc,
+      supplierDetails: combinedSupplier,
       images: params.images.slice(0, 8),
       videos: (params.videos || []).slice(0, 2),
       videoKeyframes: (params.videoKeyframes || []).slice(0, 6),

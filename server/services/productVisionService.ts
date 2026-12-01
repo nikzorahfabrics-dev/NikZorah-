@@ -731,19 +731,44 @@ export function validateVisionVideos(rawVideos: VisionMediaInput[] = []): Valida
   return valid;
 }
 
+function buildCombinedAdminInput(params: {
+  productTitle?: string;
+  productDescription?: string;
+  supplierDetails?: string;
+}): string {
+  const title = typeof params.productTitle === 'string' ? params.productTitle.trim() : '';
+  const desc = typeof params.productDescription === 'string' ? params.productDescription.trim() : '';
+  const legacy = typeof params.supplierDetails === 'string' ? params.supplierDetails.trim() : '';
+  if (title || desc) {
+    const parts: string[] = [];
+    if (title) parts.push(`Product Title: ${title}`);
+    if (desc) parts.push(`Product Description:\n${desc}`);
+    return parts.join('\n\n').trim();
+  }
+  return legacy;
+}
+
 async function parseSupplierDetailsStage(
   ai: GoogleGenAI,
-  supplierDetails: string,
-  availableCategories: CategoryHint[]
+  params: {
+    productTitle?: string;
+    productDescription?: string;
+    supplierDetails?: string;
+    availableCategories: CategoryHint[];
+  }
 ): Promise<Record<string, unknown>> {
-  if (!supplierDetails.trim()) {
+  const { productTitle = '', availableCategories } = params;
+  const combinedInput = buildCombinedAdminInput(params);
+  const cleanTitle = productTitle.trim();
+
+  if (!combinedInput) {
     return {
       titleEn: '',
       titleUr: '',
       brand: '',
       collectionName: '',
       season: '',
-      categorySlug: availableCategories[0]?.slug || 'fabrics',
+      categorySlug: '',
       subcategorySlug: '',
       subcategorySuggestions: [],
       productType: '',
@@ -774,20 +799,22 @@ async function parseSupplierDetailsStage(
     };
   }
 
-  const prompt = `You are a strict factual product data parser.
-Extract ONLY product facts that are explicitly stated in the Supplier Details Text below. Translate extracted specs into simple, clear English if the supplier text contains Urdu or Roman Urdu.
+  const prompt = `You are a strict factual bilingual product parser for NikZorah E-Commerce (English + Urdu).
+Read ONLY the admin's Product Title and Product Description below.
 
 STRICT NON-FABRICATION RULES (NON-NEGOTIABLE):
-- NEVER invent, guess, or assume ANY missing detail: no invented title, brand, collection, season, SKU, color, fabric, embroidery, measurements, components, tags, prices, or stock quantity.
-- Leave missing text fields as "", missing arrays as [], and missing numbers as null.
-- Leave titleUr as "" (Simple English ONLY).
-- Only set categorySlug from availableCategories if the text clearly matches one; otherwise use "${availableCategories[0]?.slug || 'fabrics'}".
-- Extract concise bullet-style facts into features[] strictly from what is written in the text.
+- Preserve the admin's Product Title meaning faithfully.
+  * titleEn: Clean, natural English title (translate if admin wrote in Urdu/Roman Urdu).
+  * titleUr: Clean, natural Pakistani Urdu (اردو) title (preserve if written in Urdu, or translate faithfully from the title).
+- NEVER invent, guess, or assume ANY missing detail: no invented brand, collection, season, SKU, color, fabric composition, silk purity, yardage/measurements, components, tags, prices, or stock quantity.
+- Extract optional fields ONLY when explicitly stated in the admin's input. Leave missing text fields as "", missing arrays as [], and missing numbers as null.
+- Only set categorySlug from availableCategories if the admin's text clearly specifies that category; otherwise leave categorySlug as "".
+- Extract concise bullet-style facts into features[] strictly from what the admin wrote.
 
 Available Categories: ${JSON.stringify(availableCategories)}
-
-Supplier Details Text:
-${supplierDetails}`;
+${cleanTitle ? `Admin Product Title: ${cleanTitle}\n` : ''}
+Admin Input:
+${combinedInput}`;
 
   const response = await generateContentWithVisionFallback(ai, {
     model: 'gemini-3.1-flash-lite',
@@ -832,21 +859,23 @@ ${supplierDetails}`;
           discountPrice: { type: Type.NUMBER, nullable: true },
           stockQuantity: { type: Type.NUMBER, nullable: true },
         },
-        required: ['titleEn', 'categorySlug'],
+        required: ['titleEn', 'titleUr'],
       },
     },
   });
 
   const parsed = safeParseGeminiJson<Record<string, unknown>>(response.text, 'parseSupplierDetailsStage');
-  parsed.titleUr = '';
   return parsed;
 }
 
-async function generateStrictEnglishCopyAndSeoStage(
+async function generateStrictBilingualCopyAndSeoStage(
   ai: GoogleGenAI,
   params: {
-    supplierDetails: string;
+    productTitle?: string;
+    productDescription?: string;
+    combinedInput: string;
     extractedFields: Record<string, unknown>;
+    visualObservations?: AiVisualAnalysisResult;
   }
 ): Promise<{
   descriptions: AiGeneratedDescriptions;
@@ -857,7 +886,16 @@ async function generateStrictEnglishCopyAndSeoStage(
   titleEn?: string;
   titleUr?: string;
 }> {
-  if (!params.supplierDetails.trim()) {
+  const hasVisual = Boolean(
+    params.visualObservations &&
+      (params.visualObservations.clothingType ||
+        params.visualObservations.visibleEmbroidery ||
+        params.visualObservations.printedPatterns ||
+        params.visualObservations.designStyle ||
+        (params.visualObservations.colors && params.visualObservations.colors.length > 0))
+  );
+
+  if (!params.combinedInput.trim() && !hasVisual) {
     return {
       titleEn: '',
       titleUr: '',
@@ -883,33 +921,37 @@ async function generateStrictEnglishCopyAndSeoStage(
     };
   }
 
-  const prompt = `You are a product catalog writer for an online store.
-Write ONLY in SIMPLE, CLEAR ENGLISH using ONLY the information explicitly provided by the admin/supplier below.
+  const prompt = `You are a bilingual product catalog writer for NikZorah E-Commerce (English + Pakistani Urdu اردو).
+Organize and structure the product title, description, highlights, and SEO in BOTH English and Urdu strictly from:
+(1) The admin's Product Title and Product Description below (primary factual source), and
+(2) Clearly visible styling/appearance observations from uploaded product images/videos (only if clearly visible).
 
 STRICT RULES (NON-NEGOTIABLE):
-1. USE ONLY CONFIRMED INFO: Do NOT invent, guess, or assume any details (no unstated fabric names, colors, embroidery, collection names, years, brands, measurements, prices, or stock).
-2. SIMPLE, CLEAR ENGLISH ONLY:
-   - Use everyday, easy-to-read English words.
-   - Avoid complicated words, exaggerated claims, or hype words (do NOT add words like "luxury", "premium", "exquisite", "finest", "royal", or "high-end" unless explicitly written in the supplier text).
-   - Do NOT repeat sentences or ideas.
-   - Do NOT write any Urdu text. Leave titleUr, shortUr, fullUr, marketingUr, seo.titleUr, seo.descriptionUr as "" and seo.keywordsUr as [].
-3. ZERO FOLLOW-UP QUESTIONS:
-   - Never ask questions or output "?" prompts. Keep conflicts as [] and missingEssentialInfo as [].
-4. REQUIRED OUTPUTS (all grounded strictly in the provided text, leave "" or [] if info is not available):
-   - titleEn: Clear, simple product title.
-   - features: Array of 3 to 8 short, simple bullet points stating only confirmed facts (fabric, pieces, embroidery, components, colors, measurements if provided).
-   - descriptions.shortEn: 1-2 short, clear sentences summarizing the product (<= 300 chars).
-   - descriptions.fullEn: Clean, clear product description organized simply without repetition (<= 1500 chars).
-   - descriptions.marketingEn: Short, clear social media caption in plain English with only real details (<= 600 chars).
-   - seo.titleEn: Clear SEO title (<= 65 chars).
-   - seo.descriptionEn: Clear SEO meta description (<= 160 chars).
-   - seo.keywordsEn: 3 to 8 simple product tags based strictly on provided words/specs.
+1. USE ONLY CONFIRMED INFO: Do NOT invent, guess, or assume unstated fabric composition, silk purity, GSM, yardage/measurements, prices, stock quantities, brands, collection names, or extra variants.
+2. PRESERVE PRODUCT TITLE:
+   - Keep the factual meaning of the admin's Product Title intact while polishing capitalization/clarity if needed.
+   - Generate titleEn (clean English) and titleUr (natural Pakistani Urdu اردو).
+3. ORGANIZED BILINGUAL DESCRIPTIONS (English & Urdu):
+   - descriptions.shortEn & descriptions.shortUr: 1-2 short, clear sentences summarizing the product (<= 300 chars each).
+   - descriptions.fullEn & descriptions.fullUr: Well-organized, clean, easy-to-read description presenting the admin's supplied details cleanly in both languages (<= 1500 chars each).
+   - descriptions.marketingEn & descriptions.marketingUr: Clean, authentic social caption in English and Urdu grounded only in real details (<= 600 chars each).
+   - features: 3 to 8 crisp factual bullet points in English from the provided details / clearly visible media traits.
+4. BILINGUAL SEO:
+   - seo.titleEn (<= 65 chars) & seo.titleUr (<= 70 chars)
+   - seo.descriptionEn (<= 160 chars) & seo.descriptionUr (<= 180 chars)
+   - seo.keywordsEn (3-8 English tags) & seo.keywordsUr (3-8 Urdu tags)
+5. ZERO FOLLOW-UP QUESTIONS:
+   - Never ask questions, request missing specs, or emit confirmation warnings.
 
-Parsed Supplier Fields:
+Admin Product Title: ${params.productTitle || '(not separately supplied)'}
+Admin Product Description:
+${(params.productDescription || params.combinedInput).slice(0, 3500)}
+
+Extracted Confirmed Fields:
 ${JSON.stringify(params.extractedFields)}
 
-Raw Supplier Details:
-${params.supplierDetails.slice(0, 3000)}`;
+Clearly Visible Media Observations:
+${JSON.stringify(params.visualObservations || {})}`;
 
   const response = await generateContentWithVisionFallback(ai, {
     model: 'gemini-4-hydrogen',
@@ -921,41 +963,63 @@ ${params.supplierDetails.slice(0, 3000)}`;
         type: Type.OBJECT,
         properties: {
           titleEn: { type: Type.STRING },
+          titleUr: { type: Type.STRING },
           features: { type: Type.ARRAY, items: { type: Type.STRING } },
           descriptions: {
             type: Type.OBJECT,
             properties: {
               shortEn: { type: Type.STRING },
+              shortUr: { type: Type.STRING },
               fullEn: { type: Type.STRING },
+              fullUr: { type: Type.STRING },
               marketingEn: { type: Type.STRING },
+              marketingUr: { type: Type.STRING },
             },
-            required: ['shortEn', 'fullEn', 'marketingEn'],
+            required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
           },
           seo: {
             type: Type.OBJECT,
             properties: {
               titleEn: { type: Type.STRING },
+              titleUr: { type: Type.STRING },
               descriptionEn: { type: Type.STRING },
+              descriptionUr: { type: Type.STRING },
               keywordsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
+              keywordsUr: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
-            required: ['titleEn', 'descriptionEn', 'keywordsEn'],
+            required: ['titleEn', 'titleUr', 'descriptionEn', 'descriptionUr', 'keywordsEn', 'keywordsUr'],
           },
         },
-        required: ['titleEn', 'features', 'descriptions', 'seo'],
+        required: ['titleEn', 'titleUr', 'features', 'descriptions', 'seo'],
       },
     },
   });
 
   const parsed = safeParseGeminiJson<{
     titleEn?: string;
+    titleUr?: string;
     features?: string[];
-    descriptions?: { shortEn?: string; fullEn?: string; marketingEn?: string };
-    seo?: { titleEn?: string; descriptionEn?: string; keywordsEn?: string[] };
-  }>(response.text, 'generateStrictEnglishCopyAndSeoStage');
+    descriptions?: {
+      shortEn?: string;
+      shortUr?: string;
+      fullEn?: string;
+      fullUr?: string;
+      marketingEn?: string;
+      marketingUr?: string;
+    };
+    seo?: {
+      titleEn?: string;
+      titleUr?: string;
+      descriptionEn?: string;
+      descriptionUr?: string;
+      keywordsEn?: string[];
+      keywordsUr?: string[];
+    };
+  }>(response.text, 'generateStrictBilingualCopyAndSeoStage');
 
   return {
     titleEn: typeof parsed.titleEn === 'string' ? parsed.titleEn.trim() : '',
-    titleUr: '',
+    titleUr: typeof parsed.titleUr === 'string' ? parsed.titleUr.trim() : '',
     features: Array.isArray(parsed.features)
       ? parsed.features.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 12)
       : [],
@@ -963,34 +1027,40 @@ ${params.supplierDetails.slice(0, 3000)}`;
     missingEssentialInfo: [],
     descriptions: {
       shortEn: typeof parsed.descriptions?.shortEn === 'string' ? parsed.descriptions.shortEn.trim() : '',
-      shortUr: '',
+      shortUr: typeof parsed.descriptions?.shortUr === 'string' ? parsed.descriptions.shortUr.trim() : '',
       fullEn: typeof parsed.descriptions?.fullEn === 'string' ? parsed.descriptions.fullEn.trim() : '',
-      fullUr: '',
+      fullUr: typeof parsed.descriptions?.fullUr === 'string' ? parsed.descriptions.fullUr.trim() : '',
       marketingEn:
         typeof parsed.descriptions?.marketingEn === 'string' ? parsed.descriptions.marketingEn.trim() : '',
-      marketingUr: '',
+      marketingUr:
+        typeof parsed.descriptions?.marketingUr === 'string' ? parsed.descriptions.marketingUr.trim() : '',
     },
     seo: {
       titleEn: typeof parsed.seo?.titleEn === 'string' ? parsed.seo.titleEn.trim() : '',
-      titleUr: '',
+      titleUr: typeof parsed.seo?.titleUr === 'string' ? parsed.seo.titleUr.trim() : '',
       descriptionEn: typeof parsed.seo?.descriptionEn === 'string' ? parsed.seo.descriptionEn.trim() : '',
-      descriptionUr: '',
+      descriptionUr: typeof parsed.seo?.descriptionUr === 'string' ? parsed.seo.descriptionUr.trim() : '',
       keywordsEn: Array.isArray(parsed.seo?.keywordsEn)
         ? parsed.seo.keywordsEn.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 16)
         : [],
-      keywordsUr: [],
+      keywordsUr: Array.isArray(parsed.seo?.keywordsUr)
+        ? parsed.seo.keywordsUr.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 16)
+        : [],
     },
   };
 }
 
 /**
  * Multi-stage parallel product analyzer with server LRU caching and stage progress callbacks.
- * Enforces strict grounding: image analysis assigns gallery roles only and never fabricates specs or SKUs.
+ * Accepts admin's simplified 2 fields (productTitle + productDescription) + uploaded media,
+ * outputting clean bilingual (English + Urdu) title, organized description, and SEO without fabricating specs.
  */
 export async function analyzeProductImagesAndSupplierText(
   ai: GoogleGenAI,
   params: {
-    supplierDetails: string;
+    productTitle?: string;
+    productDescription?: string;
+    supplierDetails?: string;
     images: ValidatedVisionImage[];
     videos?: ValidatedVisionVideo[];
     videoKeyframes?: VisionMediaInput[];
@@ -1000,18 +1070,23 @@ export async function analyzeProductImagesAndSupplierText(
   }
 ): Promise<StagedFullProductOutput> {
   const {
-    supplierDetails,
+    productTitle = '',
+    productDescription = '',
+    supplierDetails = '',
     images,
     videoKeyframes = [],
     availableCategories,
     onStage,
   } = params;
 
+  const combinedInput = buildCombinedAdminInput({ productTitle, productDescription, supplierDetails });
   const validatedKeyframes = validateVisionImages(videoKeyframes);
   const fullKey = hashPayload(
     JSON.stringify({
-      version: 'strict-en-v2',
-      supplierDetails: supplierDetails.trim(),
+      version: 'bilingual-2field-v3',
+      productTitle: productTitle.trim(),
+      productDescription: productDescription.trim(),
+      combinedInput,
       images: images.map((i) => i.hash || i.inlineData.data.slice(0, 1024)),
       keyframes: validatedKeyframes.map((k) => k.hash || k.inlineData.data.slice(0, 1024)),
       cats: availableCategories.map((c) => c.slug),
@@ -1029,46 +1104,62 @@ export async function analyzeProductImagesAndSupplierText(
   aiRuntimeMetrics.cacheMisses += 1;
 
   const t0 = Date.now();
-  onStage?.(2, 'Analyzing Product Images & Reading Supplier Details');
+  onStage?.(2, 'Analyzing Media & Organizing Product Details');
 
-  // Parallel Stage A (Image role organization only) + Stage B (Supplier Text Extraction)
+  // Parallel Stage A (Image/Keyframe role organization) + Stage B (Admin Title & Description Extraction)
   const [visionRes, parsedSupplier] = await Promise.all([
     images.length > 0 || validatedKeyframes.length > 0
       ? analyzeUploadedImagesWithVision(ai, images, availableCategories, validatedKeyframes)
       : Promise.resolve(null),
-    parseSupplierDetailsStage(ai, supplierDetails, availableCategories),
+    parseSupplierDetailsStage(ai, {
+      productTitle,
+      productDescription,
+      supplierDetails,
+      availableCategories,
+    }),
   ]);
 
   const visionAndTextMs = Date.now() - t0;
-  onStage?.(3, 'Generating Product Information', {
+  onStage?.(3, 'Generating Bilingual Product Information (English + Urdu)', {
     visionResult: visionRes?.visualObservations,
     parsedResult: parsedSupplier,
   });
 
-  // Strict grounding: keep ONLY supplier-extracted specs; do NOT merge guessed colors, tags, titles, or random SKUs from vision.
+  // Strict grounding: keep ONLY admin-extracted specs; never fabricate missing SKUs, prices, or stock.
   const mergedFields: Record<string, unknown> = { ...parsedSupplier };
   const validCatSlugs = new Set(availableCategories.map((c) => c.slug));
   const resolvedCat =
     typeof mergedFields.categorySlug === 'string' && validCatSlugs.has(mergedFields.categorySlug)
       ? mergedFields.categorySlug
-      : availableCategories[0]?.slug || 'fabrics';
+      : '';
   mergedFields.categorySlug = resolvedCat;
   mergedFields.sku = typeof mergedFields.sku === 'string' ? mergedFields.sku.trim() : '';
-  mergedFields.titleUr = '';
 
-  // Stage C: Strict Simple English Copy & SEO strictly from supplier text
+  // Stage C: Bilingual English + Urdu Copy & SEO strictly grounded in admin input + visible media
   const tCopyStart = Date.now();
-  const auditAndCopy = await generateStrictEnglishCopyAndSeoStage(ai, {
-    supplierDetails,
+  const auditAndCopy = await generateStrictBilingualCopyAndSeoStage(ai, {
+    productTitle,
+    productDescription,
+    combinedInput,
     extractedFields: mergedFields,
+    visualObservations: visionRes?.visualObservations,
   });
   const copyAndSeoMs = Date.now() - tCopyStart;
 
-  if (!mergedFields.titleEn && auditAndCopy.titleEn) mergedFields.titleEn = auditAndCopy.titleEn;
+  if (!mergedFields.titleEn && (auditAndCopy.titleEn || productTitle.trim())) {
+    mergedFields.titleEn = auditAndCopy.titleEn || productTitle.trim();
+  }
+  if (!mergedFields.titleUr && auditAndCopy.titleUr) {
+    mergedFields.titleUr = auditAndCopy.titleUr;
+  }
   if ((!Array.isArray(mergedFields.features) || mergedFields.features.length === 0) && auditAndCopy.features.length > 0) {
     mergedFields.features = auditAndCopy.features;
   }
-  if ((!Array.isArray(mergedFields.tags) || mergedFields.tags.length === 0) && Array.isArray(auditAndCopy.seo.keywordsEn) && auditAndCopy.seo.keywordsEn.length > 0) {
+  if (
+    (!Array.isArray(mergedFields.tags) || mergedFields.tags.length === 0) &&
+    Array.isArray(auditAndCopy.seo.keywordsEn) &&
+    auditAndCopy.seo.keywordsEn.length > 0
+  ) {
     mergedFields.tags = auditAndCopy.seo.keywordsEn;
   }
 
@@ -1196,18 +1287,18 @@ export async function editProductWithAiInstruction(
     originalSupplierDetails: string;
   }
 ) {
-  const prompt = `You are a product catalog editor.
+  const prompt = `You are a bilingual product catalog editor for NikZorah (English + Urdu).
 Execute the administrator's editing command on the provided product data.
 
 STRICT RULES (NON-NEGOTIABLE):
-1. Write ONLY in simple, clear English using everyday words. Avoid exaggerated or hype words.
-2. Preserve ALL original factual product specifications, fabrics, prices, stock, and details. Never invent unstated fabrics, colors, brands, collection names, prices, stock, or measurements.
+1. Update both English and natural Pakistani Urdu (اردو) fields where relevant to the command.
+2. Preserve ALL original factual product details. Never invent unstated fabrics, colors, brands, collection names, prices, stock, or measurements.
 3. Only modify the fields relevant to the requested command; leave unrelated fields null.
-4. Never ask follow-up questions or generate Urdu text.
+4. Never ask follow-up questions.
 
 Admin Command: "${params.command}"
 
-Original Supplier Details (for factual verification):
+Admin Original Input (for factual verification):
 ${params.originalSupplierDetails.slice(0, 4000)}
 
 Current Product Record:
@@ -1225,9 +1316,13 @@ ${JSON.stringify(params.productDraft || {})}
         properties: {
           summaryNote: { type: Type.STRING },
           nameEn: { type: Type.STRING, nullable: true },
+          nameUr: { type: Type.STRING, nullable: true },
           shortDescriptionEn: { type: Type.STRING, nullable: true },
+          shortDescriptionUr: { type: Type.STRING, nullable: true },
           descriptionEn: { type: Type.STRING, nullable: true },
+          descriptionUr: { type: Type.STRING, nullable: true },
           marketingDescriptionEn: { type: Type.STRING, nullable: true },
+          marketingDescriptionUr: { type: Type.STRING, nullable: true },
           features: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
           shirtFabric: { type: Type.STRING, nullable: true },
           dupattaFabric: { type: Type.STRING, nullable: true },
@@ -1253,18 +1348,18 @@ export async function regenerateBilingualDescriptions(
     originalSupplierDetails: string;
   }
 ) {
-  const prompt = `You are a product catalog writer.
-Write ONLY in simple, clear English strictly from the confirmed product data and supplier details below.
+  const prompt = `You are a bilingual product catalog writer (English + Pakistani Urdu اردو).
+Organize clean, concise descriptions in BOTH English and natural Pakistani Urdu strictly from the confirmed product data and admin description below.
 
 STRICT RULES:
-- Use simple, everyday English. No complicated vocabulary, no exaggerated luxury claims, no repeated sentences, no Urdu text, and no follow-up questions.
+- Use clear everyday English and natural Pakistani Urdu. No repeated sentences and no follow-up questions.
 - NEVER invent prices, stock, colors, embroidery, measurements, or fabrics not present in the provided data.
-- Return shortEn (1-2 short clear sentences), fullEn (concise clear description), and marketingEn (simple social media caption).
+- Return shortEn, shortUr, fullEn, fullUr, marketingEn, marketingUr.
 
 Confirmed Product Data:
 ${JSON.stringify(params.productDraft || {})}
 
-Original Supplier Details:
+Admin Original Input:
 ${params.originalSupplierDetails.slice(0, 3000)}
 `;
 
@@ -1278,24 +1373,34 @@ ${params.originalSupplierDetails.slice(0, 3000)}
         type: Type.OBJECT,
         properties: {
           shortEn: { type: Type.STRING },
+          shortUr: { type: Type.STRING },
           fullEn: { type: Type.STRING },
+          fullUr: { type: Type.STRING },
           marketingEn: { type: Type.STRING },
+          marketingUr: { type: Type.STRING },
         },
-        required: ['shortEn', 'fullEn', 'marketingEn'],
+        required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
       },
     },
   });
 
-  const parsed = safeParseGeminiJson<{ shortEn?: string; fullEn?: string; marketingEn?: string }>(
+  const parsed = safeParseGeminiJson<{
+    shortEn?: string;
+    shortUr?: string;
+    fullEn?: string;
+    fullUr?: string;
+    marketingEn?: string;
+    marketingUr?: string;
+  }>(
     response.text,
     'regenerateBilingualDescriptions'
   );
   return {
     shortEn: typeof parsed.shortEn === 'string' ? parsed.shortEn.trim() : '',
-    shortUr: '',
+    shortUr: typeof parsed.shortUr === 'string' ? parsed.shortUr.trim() : '',
     fullEn: typeof parsed.fullEn === 'string' ? parsed.fullEn.trim() : '',
-    fullUr: '',
+    fullUr: typeof parsed.fullUr === 'string' ? parsed.fullUr.trim() : '',
     marketingEn: typeof parsed.marketingEn === 'string' ? parsed.marketingEn.trim() : '',
-    marketingUr: '',
+    marketingUr: typeof parsed.marketingUr === 'string' ? parsed.marketingUr.trim() : '',
   } satisfies AiGeneratedDescriptions;
 }

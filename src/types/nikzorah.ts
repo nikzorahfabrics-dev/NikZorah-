@@ -271,7 +271,7 @@ export interface PerformanceMetricDoc {
 
 export interface ProductDoc {
   id: string;
-  code: string;
+  code?: string;
   nameEn: string;
   nameUr?: string;
   title?: LocalizedTextMap;
@@ -289,7 +289,7 @@ export interface ProductDoc {
   marketingDescriptionEn?: string;
   marketingDescriptionUr?: string;
   marketing_description?: LocalizedTextMap;
-  categorySlug: string;
+  categorySlug?: string;
   subcategorySlug?: string;
   collectionSlug?: string;
   // Fabric / Fashion specifications
@@ -331,12 +331,12 @@ export interface ProductDoc {
   waterResistance?: string;
   warranty?: string;
   // Pricing & Inventory
-  retailPrice: number;
+  retailPrice?: number;
   originalPrice?: number;
   salePrice?: number;
   flashSaleStart?: string;
   flashSaleEnd?: string;
-  stockQuantity: number;
+  stockQuantity?: number;
   lowStockThreshold?: number;
   isPreOrder?: boolean;
   expectedAvailability?: string;
@@ -377,7 +377,7 @@ export interface TierPricingDoc {
 
 export interface CartItem {
   productId: string;
-  code: string;
+  code?: string;
   nameEn: string;
   nameUr?: string;
   imageUrl?: string;

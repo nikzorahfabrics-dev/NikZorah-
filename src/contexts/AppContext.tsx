@@ -85,7 +85,13 @@ export function productMatchesCategory(product: ProductDoc, categorySlug: string
   if (!categorySlug || categorySlug === 'all') return true;
   if (product.categorySlug === categorySlug) return true;
   if (product.subcategorySlug === categorySlug) return true;
-  if (categorySlug === 'fabrics' && LEGACY_FABRIC_SLUGS.has(product.categorySlug)) return true;
+  if (
+    categorySlug === 'fabrics' &&
+    product.categorySlug &&
+    LEGACY_FABRIC_SLUGS.has(product.categorySlug)
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -770,28 +776,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const getEffectivePrice = (product: ProductDoc) => {
+    const baseRetail =
+      typeof product.retailPrice === 'number' && Number.isFinite(product.retailPrice)
+        ? product.retailPrice
+        : 0;
     if (!RETAIL_ONLY_MODE) {
       const tiers = tierPricing[product.id];
       if (isApprovedWholesale && tiers?.wholesale) {
         return {
           price: tiers.wholesale.price,
-          originalPrice: product.retailPrice,
+          originalPrice: baseRetail,
           tier: 'wholesale' as const,
         };
       }
       if (isApprovedReseller && tiers?.reseller) {
         return {
           price: tiers.reseller.price,
-          originalPrice: product.retailPrice,
+          originalPrice: baseRetail,
           tier: 'reseller' as const,
           suggestedSellingPrice: tiers.reseller.suggestedSellingPrice,
         };
       }
     }
-    const hasSale = typeof product.salePrice === 'number' && product.salePrice > 0 && product.salePrice < product.retailPrice;
+    const hasSale =
+      typeof product.salePrice === 'number' &&
+      product.salePrice > 0 &&
+      (baseRetail === 0 || product.salePrice < baseRetail);
     return {
-      price: hasSale ? (product.salePrice as number) : product.retailPrice,
-      originalPrice: hasSale ? product.retailPrice : product.originalPrice,
+      price: hasSale ? (product.salePrice as number) : baseRetail,
+      originalPrice: hasSale ? baseRetail : product.originalPrice,
       tier: 'retail' as const,
     };
   };

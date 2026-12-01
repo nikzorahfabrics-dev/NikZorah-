@@ -6,12 +6,12 @@ import type { OrganizedProductImage } from '../../types/nikzorah';
 import type { ProductQualityReport } from './ProductQualityChecker';
 
 export interface ProductPreviewData {
-  code: string;
+  code?: string;
   nameEn: string;
   nameUr?: string;
   brand?: string;
   collectionName?: string;
-  categorySlug: string;
+  categorySlug?: string;
   subcategorySlug?: string;
   productType?: string;
   pieceType?: string;
@@ -20,10 +20,10 @@ export interface ProductPreviewData {
   features?: string[];
   colors: string[];
   variants: string[];
-  retailPrice: number;
+  retailPrice?: number;
   originalPrice?: number;
   salePrice?: number;
-  stockQuantity: number;
+  stockQuantity?: number;
   shortDescriptionEn?: string;
   shortDescriptionUr?: string;
   descriptionEn?: string;
@@ -92,8 +92,10 @@ export const ProductPreviewModal: React.FC<{
       ? product.marketingDescriptionUr
       : product.marketingDescriptionEn;
 
+  const baseRetailPrice = typeof product.retailPrice === 'number' ? product.retailPrice : 0;
   const effectivePrice =
-    product.salePrice && product.salePrice > 0 ? product.salePrice : product.retailPrice;
+    product.salePrice && product.salePrice > 0 ? product.salePrice : baseRetailPrice;
+  const hasStockCount = typeof product.stockQuantity === 'number';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
@@ -203,25 +205,35 @@ export const ProductPreviewModal: React.FC<{
             {/* Details */}
             <div className="lg:col-span-7 space-y-4">
               <div className="space-y-1.5">
-                <p className="text-xs font-mono-tabular text-[#64748B]">
-                  {[product.code || 'SKU-PENDING', product.brand, product.collectionName, product.categorySlug]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
+                {[product.code, product.brand, product.collectionName, product.categorySlug].some(Boolean) && (
+                  <p className="text-xs font-mono-tabular text-[#64748B]">
+                    {[product.code, product.brand, product.collectionName, product.categorySlug]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
                 <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#1E242B] dark:text-white">
                   {displayTitle}
                 </h2>
                 <div className="flex flex-wrap items-baseline gap-3 pt-1">
                   <span className="font-mono-tabular text-xl font-bold text-[#1E242B] dark:text-white">
-                    {effectivePrice > 0 ? `PKR ${effectivePrice.toLocaleString()}` : 'Price Not Set'}
+                    {effectivePrice > 0
+                      ? `PKR ${effectivePrice.toLocaleString()}`
+                      : isUr
+                        ? 'قیمت دستیاب نہیں (رابطہ کریں)'
+                        : 'Price on Request'}
                   </span>
-                  {product.salePrice && product.salePrice > 0 && product.retailPrice > product.salePrice && (
+                  {product.salePrice && product.salePrice > 0 && baseRetailPrice > product.salePrice && (
                     <span className="font-mono-tabular text-sm line-through text-[#94A3B8]">
-                      PKR {product.retailPrice.toLocaleString()}
+                      PKR {baseRetailPrice.toLocaleString()}
                     </span>
                   )}
                   <span className="text-xs font-mono-tabular text-[#64748B]">
-                    {isUr ? 'اسٹاک:' : 'Stock:'} {product.stockQuantity}
+                    {hasStockCount
+                      ? `${isUr ? 'اسٹاک:' : 'Stock:'} ${product.stockQuantity}`
+                      : isUr
+                        ? 'دستیاب'
+                        : 'Available'}
                   </span>
                 </div>
               </div>
@@ -327,32 +339,30 @@ export const ProductPreviewModal: React.FC<{
         {/* Footer Actions */}
         <div className="px-6 py-4 border-t border-[#E5E7EB] dark:border-white/10 flex flex-wrap items-center justify-between gap-3 bg-[#F8F9FB] dark:bg-[#0D1117]">
           <div className="text-xs text-[#64748B]">
-            {approved ? (
-              <span className="text-emerald-600 dark:text-emerald-400 font-medium inline-flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />{' '}
-                {isUr ? 'ایڈمن کی منظوری مکمل ہو گئی' : 'Admin approval confirmed'}
-              </span>
-            ) : (
-              <span>
-                {isUr
-                  ? 'پبلش فعال کرنے کے لیے ایڈیٹر میں "منظوری دیں" کو چیک کریں۔'
-                  : 'Check "Approve Product" in the editor to enable Publish.'}
-              </span>
-            )}
+            <span className="text-emerald-600 dark:text-emerald-400 font-medium inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" />{' '}
+              {approved || quality.canPublish
+                ? isUr
+                  ? 'محفوظ کرنے اور شائع کرنے کے لیے تیار'
+                  : 'Ready to save or publish'
+                : isUr
+                  ? 'پروڈکٹ کا نام درج کریں'
+                  : 'Enter a product title to continue'}
+            </span>
           </div>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || !quality.canPublish}
               onClick={onSaveDraft}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 bg-white dark:bg-[#161B22] text-[#1E242B] dark:text-white hover:border-[#6366F1] disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{isUr ? 'ڈرافٹ محفوظ کریں' : 'SAVE AS DRAFT'}</span>
+              <span>{isUr ? 'ڈرافٹ محفوظ کریں' : 'SAVE PRODUCT'}</span>
             </button>
             <button
               type="button"
-              disabled={saving || !quality.canPublish || !approved}
+              disabled={saving || !quality.canPublish}
               onClick={onPublish}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white disabled:opacity-45 transition-colors"
             >

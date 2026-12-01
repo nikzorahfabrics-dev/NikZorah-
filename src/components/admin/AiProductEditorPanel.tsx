@@ -4,11 +4,11 @@ import { useApp } from '../../contexts/AppContext';
 import { editProductWithAiService } from '../../services/aiProductVisionService';
 
 export const PRESET_AI_EDITOR_COMMANDS = [
-  'Simplify this description into clear English.',
+  'Polish title and description in English and Urdu.',
   'Extract key product features from provided details.',
-  'Create a short 1-2 sentence summary.',
-  'Write a clear social media caption.',
-  'Organize fabric details from supplier text.',
+  'Create a short 1-2 sentence summary (EN & UR).',
+  'Write a clear social media caption (EN & UR).',
+  'Organize provided details cleanly without inventing facts.',
   'Suggest simple product tags.',
 ];
 
@@ -120,8 +120,8 @@ export const AiProductEditorPanel: React.FC<{
             <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white">{resolvedTitle}</h3>
             <p className="text-[11px] text-[#64748B]">
               {isUr
-                ? 'صرف فراہم کردہ تفصیلات استعمال کرتے ہوئے سادہ انگریزی میں وضاحت، فیچرز یا ٹیگز بہتر بنائیں۔'
-                : 'Refine descriptions, features, or tags in simple, clear English using only confirmed product facts.'}
+                ? 'صرف فراہم کردہ تفصیلات استعمال کرتے ہوئے انگریزی اور اردو میں وضاحت، فیچرز یا ٹیگز بہتر بنائیں۔'
+                : 'Refine descriptions, features, or tags in English and Urdu using only supplied product facts.'}
             </p>
           </div>
         </div>
@@ -167,8 +167,8 @@ export const AiProductEditorPanel: React.FC<{
           onChange={(e) => setCustomCommand(e.target.value)}
           placeholder={
             isUr
-              ? 'اپنی ہدایت لکھیں (مثلاً فراہم کردہ تفصیلات سے سادہ فیچرز بنائیں)...'
-              : 'Or type a custom AI instruction (e.g. Make the description shorter using simple English)...'
+              ? 'اپنی ہدایت لکھیں (مثلاً انگریزی اور اردو دونوں میں مختصر خلاصہ بنائیں)...'
+              : 'Or type a custom AI instruction (e.g. Refine both English and Urdu summaries cleanly)...'
           }
           className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]"
         />

@@ -22,7 +22,8 @@ export const QuickViewModal: React.FC<{
   const pricing = getEffectivePrice(product);
   const title = getLocalizedProductTitle(product, language);
   const desc = getLocalizedProductFullDesc(product, language);
-  const isOutOfStock = product.stockQuantity <= 0 && !product.isPreOrder;
+  const isOutOfStock =
+    typeof product.stockQuantity === 'number' && product.stockQuantity <= 0 && !product.isPreOrder;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
@@ -37,14 +38,20 @@ export const QuickViewModal: React.FC<{
         <div className="p-6 flex flex-col justify-between gap-4">
           <div>
             <div className="flex items-start justify-between gap-2">
-              <span className="font-mono-tabular text-xs text-[#64748B] dark:text-[#94A3B8]">{product.code}</span>
+              <span className="font-mono-tabular text-xs text-[#64748B] dark:text-[#94A3B8]">
+                {product.code || ''}
+              </span>
               <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-[#F4F2EE] dark:hover:bg-[#1A222B]">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <h3 className="font-display text-2xl font-semibold mt-1">{title}</h3>
             <p className="font-mono-tabular text-lg font-bold text-[#1E242B] dark:text-white mt-2">
-              {t('pkr')} {pricing.price.toLocaleString()}
+              {pricing.price > 0
+                ? `${t('pkr')} ${pricing.price.toLocaleString()}`
+                : language === 'ur'
+                ? 'قیمت کے لیے رابطہ کریں'
+                : 'Price on Request'}
             </p>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-3 line-clamp-4 leading-relaxed">
               {desc}

@@ -211,7 +211,7 @@ service cloud.firestore {
     }
 
     function isValidProduct(data) {
-      return data.keys().hasAll(['code', 'nameEn', 'categorySlug', 'retailPrice', 'stockQuantity', 'published', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['nameEn', 'published', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
           'shortDescriptionEn', 'shortDescriptionUr', 'short_description', 'descriptionEn', 'descriptionUr', 'full_description',
@@ -232,10 +232,13 @@ service cloud.firestore {
           'salesCount', 'viewsCount', 'featured', 'isNewArrival',
           'published', 'seoTitle', 'seoDescription', 'seo', 'createdAt', 'updatedAt'
         ])
-        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+        && optStr(data, 'code', 40)
         && data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 160
         && optStr(data, 'nameUr', 160)
         && (!data.keys().hasAny(['title']) || data.title is map)
+        && optStr(data, 'brand', 120)
+        && optStr(data, 'collectionName', 120)
+        && optStr(data, 'productType', 120)
         && (!data.keys().hasAny(['tags']) || (data.tags is list && data.tags.size() <= 24 && (data.tags.size() == 0 || data.tags[0] is string)))
         && (!data.keys().hasAny(['features']) || (data.features is list && data.features.size() <= 24 && (data.features.size() == 0 || data.features[0] is string)))
         && optStr(data, 'shortDescriptionEn', 600)
@@ -247,15 +250,16 @@ service cloud.firestore {
         && optStr(data, 'marketingDescriptionEn', 2500)
         && optStr(data, 'marketingDescriptionUr', 2500)
         && (!data.keys().hasAny(['marketing_description']) || data.marketing_description is map)
-        && data.categorySlug is string && data.categorySlug.size() >= 1 && data.categorySlug.size() <= 80
+        && optStr(data, 'categorySlug', 80)
         && optStr(data, 'subcategorySlug', 80)
         && optStr(data, 'collectionSlug', 80)
-        && data.retailPrice is number && data.retailPrice >= 0
+        && optNum(data, 'retailPrice')
         && optNum(data, 'originalPrice')
         && optNum(data, 'salePrice')
-        && data.stockQuantity is number && data.stockQuantity >= 0
+        && optNum(data, 'stockQuantity')
         && optNum(data, 'lowStockThreshold')
         && optBool(data, 'isPreOrder')
+        && optStr(data, 'expectedAvailability', 160)
         && (!data.keys().hasAny(['images']) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || data.images[0] is string)))
         && (!data.keys().hasAny(['organizedImages']) || (data.organizedImages is list && data.organizedImages.size() <= 12 && (data.organizedImages.size() == 0 || data.organizedImages[0] is map)))
         && (!data.keys().hasAny(['mediaMetadata']) || (data.mediaMetadata is list && data.mediaMetadata.size() <= 16 && (data.mediaMetadata.size() == 0 || data.mediaMetadata[0] is map)))
@@ -268,6 +272,11 @@ service cloud.firestore {
         && (!data.keys().hasAny(['aiVisualAnalysis']) || data.aiVisualAnalysis is map)
         && (!data.keys().hasAny(['aiGeneratedDescriptions']) || data.aiGeneratedDescriptions is map)
         && (!data.keys().hasAny(['approvalStatus']) || data.approvalStatus in ['draft', 'approved'])
+        && optStr(data, 'approvedBy', 128)
+        && optStr(data, 'approvedAt', 40)
+        && optStr(data, 'createdBy', 128)
+        && optNum(data, 'salesCount')
+        && optNum(data, 'viewsCount')
         && optBool(data, 'featured')
         && optBool(data, 'isNewArrival')
         && data.published is bool

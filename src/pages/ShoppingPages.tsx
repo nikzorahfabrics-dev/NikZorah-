@@ -73,7 +73,8 @@ export const WishlistPage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {wishlistedProducts.map((p) => {
             const eff = getEffectivePrice(p);
-            const isOut = p.stockQuantity <= 0 && !p.isPreOrder;
+            const isOut =
+              typeof p.stockQuantity === 'number' && p.stockQuantity <= 0 && !p.isPreOrder;
             const pTitle = getLocalizedProductTitle(p, language);
             const thumbUrl = getProductCardThumbUrl(p);
             return (
@@ -86,10 +87,16 @@ export const WishlistPage: React.FC = () => {
                 </Link>
                 <div className="p-4 space-y-3">
                   <div>
-                    <p dir="ltr" className="text-xs font-mono-tabular text-[#64748B] inline-block">{p.code}</p>
+                    {p.code && (
+                      <p dir="ltr" className="text-xs font-mono-tabular text-[#64748B] inline-block">{p.code}</p>
+                    )}
                     <h3 className="text-sm font-semibold mt-0.5 truncate">{pTitle}</h3>
                     <p dir="ltr" className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white mt-1 inline-block">
-                      {t('pkr')} {eff.price.toLocaleString()}
+                      {eff.price > 0
+                        ? `${t('pkr')} ${eff.price.toLocaleString()}`
+                        : isUr
+                        ? 'قیمت کے لیے رابطہ کریں'
+                        : 'Price on Request'}
                     </p>
                   </div>
                   <div className="flex gap-2">
@@ -181,7 +188,9 @@ export const CartPage: React.FC = () => {
                 <div className="flex-1 flex flex-col justify-between">
                   <div className="flex justify-between gap-2">
                     <div>
-                      <p dir="ltr" className="text-xs font-mono-tabular text-[#64748B] inline-block">{item.code}</p>
+                      {item.code && (
+                        <p dir="ltr" className="text-xs font-mono-tabular text-[#64748B] inline-block">{item.code}</p>
+                      )}
                       <Link to={`/product/${item.productId}`} className="block text-base font-semibold hover:text-[#F06A28]">
                         {isUr && item.nameUr ? item.nameUr : item.nameEn}
                       </Link>
@@ -306,7 +315,9 @@ export const CartPage: React.FC = () => {
                 </Link>
                 <div className="flex-1 min-w-0 flex flex-col justify-between">
                   <div>
-                    <p dir="ltr" className="text-[11px] font-mono-tabular text-[#64748B]">{item.code}</p>
+                    {item.code && (
+                      <p dir="ltr" className="text-[11px] font-mono-tabular text-[#64748B]">{item.code}</p>
+                    )}
                     <p className="text-sm font-semibold truncate">
                       {language === 'ur' && item.nameUr ? item.nameUr : item.nameEn}
                     </p>
@@ -584,7 +595,7 @@ export const CheckoutPage: React.FC = () => {
         if (!liveProd) {
           throw new Error(isUr ? `پروڈکٹ ${itemLabel} اب دستیاب نہیں ہے۔` : `Product ${item.nameEn} is no longer available.`);
         }
-        if (!liveProd.isPreOrder && liveProd.stockQuantity < item.quantity) {
+        if (!liveProd.isPreOrder && typeof liveProd.stockQuantity === 'number' && liveProd.stockQuantity < item.quantity) {
           throw new Error(
             isUr
               ? `${itemLabel} کا کافی اسٹاک موجود نہیں۔ دستیاب: ${liveProd.stockQuantity}`
@@ -1345,8 +1356,14 @@ export const OrderConfirmationPage: React.FC = () => {
           {order.items.map((it, i) => (
             <div key={i} className="flex justify-between">
               <span>
-                {isUr && it.nameUr ? it.nameUr : it.nameEn} (<span dir="ltr" className="font-mono-tabular">{it.code}</span>) ×{' '}
-                <span dir="ltr" className="font-mono-tabular">{it.quantity}</span>
+                {isUr && it.nameUr ? it.nameUr : it.nameEn}
+                {it.code ? (
+                  <>
+                    {' '}
+                    (<span dir="ltr" className="font-mono-tabular">{it.code}</span>)
+                  </>
+                ) : null}{' '}
+                × <span dir="ltr" className="font-mono-tabular">{it.quantity}</span>
               </span>
               <span dir="ltr" className="font-mono-tabular">
                 {t('pkr')} {(it.unitPrice * it.quantity).toLocaleString()}

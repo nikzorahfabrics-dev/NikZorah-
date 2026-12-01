@@ -21,7 +21,7 @@ export const MobileBottomNav: React.FC = () => {
       .filter(
         (p) =>
           p.nameEn.toLowerCase().includes(q) ||
-          p.code.toLowerCase().includes(q) ||
+          (p.code && p.code.toLowerCase().includes(q)) ||
           (p.fabric && p.fabric.toLowerCase().includes(q)) ||
           (p.watchBrand && p.watchBrand.toLowerCase().includes(q))
       )
