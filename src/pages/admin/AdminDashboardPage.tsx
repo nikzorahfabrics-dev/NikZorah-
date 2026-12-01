@@ -47,6 +47,12 @@ import { useApp } from '../../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
+  FREE_DELIVERY_MIN_TOTAL_UNITS,
+  PRIMARY_ADMIN_EMAIL,
+  RETURN_COMPLAINT_DEADLINE_HOURS,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../../../shared/businessPolicy';
+import {
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_MANUAL_COURIER_OPTIONS,
   resolveFeatureFlags,
@@ -535,12 +541,12 @@ export const AdminDashboardPage: React.FC = () => {
               {isUr ? (
                 <>
                   اسٹور مینجمنٹ تک رسائی کے لیے اپنے مجاز نک زورا ایڈمن اکاؤنٹ (
-                  <span className="font-mono-tabular">nikzorahfabrics@gmail.com</span>) سے سائن ان کریں۔
+                  <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span>) سے سائن ان کریں۔
                 </>
               ) : (
                 <>
                   Sign in with your authorized NikZorah administrator account (
-                  <span className="font-mono-tabular">nikzorahfabrics@gmail.com</span>) to access store management.
+                  <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span>) to access store management.
                 </>
               )}
             </p>
@@ -578,8 +584,8 @@ export const AdminDashboardPage: React.FC = () => {
           ...cleanCms,
           featuredCollectionsTitleEn: (cmsForm.featuredCollectionsTitleEn || '').trim(),
           featuredCollectionsTitleUr: (cmsForm.featuredCollectionsTitleUr || '').trim(),
-          shippingFeePkr: Math.max(0, Number(cmsForm.shippingFeePkr || 0)),
-          freeShippingThresholdPkr: Math.max(0, Number(cmsForm.freeShippingThresholdPkr || 0)),
+          shippingFeePkr: STANDARD_DELIVERY_CHARGE_PKR,
+          freeShippingThresholdPkr: 0,
           manualCourierOptions:
             parsedCouriers.length > 0 ? parsedCouriers : DEFAULT_MANUAL_COURIER_OPTIONS,
           featureFlags: resolveFeatureFlags(cmsForm.featureFlags),
@@ -1838,35 +1844,15 @@ export const AdminDashboardPage: React.FC = () => {
                     placeholder={isUr ? 'کسٹمر کیئر واٹس ایپ (03065257564)' : 'Customer Care WhatsApp (03065257564)'}
                     className={`${inputCls} font-mono-tabular`}
                   />
-                  <div>
-                    <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                      {isUr ? 'ڈیفالٹ شپنگ فیس (PKR)' : 'Default Shipping Fee (PKR)'}
-                    </label>
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0}
-                      value={cmsForm.shippingFeePkr}
-                      onChange={(e) => setCmsForm({ ...cmsForm, shippingFeePkr: Number(e.target.value) })}
-                      placeholder={isUr ? 'شپنگ فیس PKR' : 'Shipping Fee PKR'}
-                      className={`${inputCls} w-full font-mono-tabular`}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                      {isUr ? 'مفت شپنگ کی حد (PKR)' : 'Free Shipping Threshold (PKR)'}
-                    </label>
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0}
-                      value={cmsForm.freeShippingThresholdPkr}
-                      onChange={(e) =>
-                        setCmsForm({ ...cmsForm, freeShippingThresholdPkr: Number(e.target.value) })
-                      }
-                      placeholder={isUr ? 'مفت شپنگ کی حد PKR' : 'Free Shipping Threshold PKR'}
-                      className={`${inputCls} w-full font-mono-tabular`}
-                    />
+                  <div className="sm:col-span-2 p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 text-xs space-y-1">
+                    <p className="font-semibold text-[#1E242B] dark:text-white">
+                      {isUr ? 'مرکزی کاروباری ڈیلیوری اور واپسی پالیسی (فعال)' : 'Centralized Delivery & Return Policy (Active)'}
+                    </p>
+                    <p className="text-[#64748B] dark:text-[#9CA3AF]">
+                      {isUr
+                        ? `معیاری ڈیلیوری چارجز: PKR ${STANDARD_DELIVERY_CHARGE_PKR} فی آرڈر · ${FREE_DELIVERY_MIN_TOTAL_UNITS} یا زیادہ پروڈکٹس پر مفت ڈیلیوری · ڈیلیوری چارجز ایڈوانس + بقیہ رقم COD · واپسی کی مدت: ${RETURN_COMPLAINT_DEADLINE_HOURS} گھنٹے۔`
+                        : `Standard Delivery: PKR ${STANDARD_DELIVERY_CHARGE_PKR} per order · Free Delivery: ${FREE_DELIVERY_MIN_TOTAL_UNITS}+ total product units (any PKR total) · Advance Delivery Payment + Remaining COD · Return Window: ${RETURN_COMPLAINT_DEADLINE_HOURS} hours.`}
+                    </p>
                   </div>
                 </div>
                 <div>

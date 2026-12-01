@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   createUserWithEmailAndPassword,
@@ -189,12 +189,44 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     }
   };
 
+  const disposeRecaptcha = useCallback(() => {
+    if (recaptchaRef.current) {
+      try {
+        recaptchaRef.current.clear();
+      } catch {
+        // ignore clear errors if widget was already torn down
+      }
+      recaptchaRef.current = null;
+    }
+    if (typeof document !== 'undefined') {
+      const container = document.getElementById('nz-recaptcha-container');
+      if (container) {
+        container.innerHTML = '';
+      }
+    }
+  }, []);
+
   useEffect(() => {
     setTab(initialTab);
     setErrorMsg(null);
     setProviderDisabledNotice(null);
     setDomainNotice(false);
-  }, [initialTab]);
+    setConfirmResult(null);
+    disposeRecaptcha();
+  }, [initialTab, disposeRecaptcha]);
+
+  useEffect(() => {
+    if (tab !== 'otp') {
+      setConfirmResult(null);
+      disposeRecaptcha();
+    }
+  }, [tab, disposeRecaptcha]);
+
+  useEffect(() => {
+    return () => {
+      disposeRecaptcha();
+    };
+  }, [disposeRecaptcha]);
 
   useEffect(() => {
     if (user && (user.emailVerified || !user.email)) {
@@ -283,23 +315,15 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     setProviderDisabledNotice(null);
     setDomainNotice(false);
     try {
-      if (!recaptchaRef.current) {
-        recaptchaRef.current = new RecaptchaVerifier(auth, 'nz-recaptcha-container', {
-          size: 'invisible',
-        });
-      }
+      disposeRecaptcha();
+      recaptchaRef.current = new RecaptchaVerifier(auth, 'nz-recaptcha-container', {
+        size: 'invisible',
+      });
       const result = await signInWithPhoneNumber(auth, phone.trim(), recaptchaRef.current);
       setConfirmResult(result);
       showToast(isUr ? 'تصدیقی او ٹی پی آپ کے فون پر بھیج دیا گیا ہے۔' : 'Verification OTP sent to your phone.', 'success');
     } catch (err) {
-      if (recaptchaRef.current) {
-        try {
-          recaptchaRef.current.clear();
-        } catch {
-          // ignore cleanup errors
-        }
-        recaptchaRef.current = null;
-      }
+      disposeRecaptcha();
       const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err, isUr);
       setErrorMsg(message);
       if (isOperationNotAllowed) setProviderDisabledNotice('phone');

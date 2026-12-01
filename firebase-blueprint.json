@@ -286,11 +286,14 @@
         "deliveryInstructions": { "type": "string", "maxLength": 400 },
         "courier": { "type": "string", "maxLength": 60 },
         "items": { "type": "array" },
+        "totalUnits": { "type": "number" },
         "subtotal": { "type": "number" },
         "discount": { "type": "number" },
         "couponCode": { "type": "string", "maxLength": 40 },
         "loyaltyRedeemed": { "type": "number" },
         "deliveryCharges": { "type": "number" },
+        "advanceDeliveryPayment": { "type": "number" },
+        "remainingCodAmount": { "type": "number" },
         "total": { "type": "number" },
         "paymentMethod": { "type": "string", "enum": ["COD", "JazzCash", "Easypaisa", "BankTransfer", "Card", "Raast"] },
         "paymentStatus": { "type": "string", "enum": ["Unpaid", "PendingVerification", "Paid", "Failed", "Refunded"] },
@@ -520,6 +523,7 @@
         "issueType": { "type": "string", "enum": ["damaged", "defective", "wrong_item"] },
         "complaintDetails": { "type": "string", "minLength": 10, "maxLength": 3000 },
         "unusedConfirmed": { "type": "boolean" },
+        "within24HoursConfirmed": { "type": "boolean" },
         "within48HoursConfirmed": { "type": "boolean" },
         "photoUrls": { "type": "array" },
         "videoUrls": { "type": "array" },
@@ -528,7 +532,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["referenceNumber", "orderNumber", "userId", "customerName", "phone", "issueType", "complaintDetails", "unusedConfirmed", "within48HoursConfirmed", "status", "createdAt", "updatedAt"]
+      "required": ["referenceNumber", "orderNumber", "userId", "customerName", "phone", "issueType", "complaintDetails", "unusedConfirmed", "status", "createdAt", "updatedAt"]
     },
     "Complaint": {
       "title": "Complaint",

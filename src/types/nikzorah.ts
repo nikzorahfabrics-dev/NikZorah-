@@ -409,11 +409,14 @@ export interface OrderDoc {
   deliveryInstructions?: string;
   courier?: string;
   items: CartItem[];
+  totalUnits?: number;
   subtotal: number;
   discount?: number;
   couponCode?: string;
   loyaltyRedeemed?: number;
   deliveryCharges: number;
+  advanceDeliveryPayment?: number;
+  remainingCodAmount?: number;
   total: number;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
@@ -596,7 +599,8 @@ export interface ReturnRequestDoc {
   issueType: 'damaged' | 'defective' | 'wrong_item';
   complaintDetails: string;
   unusedConfirmed: boolean;
-  within48HoursConfirmed: boolean;
+  within24HoursConfirmed?: boolean;
+  within48HoursConfirmed?: boolean;
   photoUrls?: string[];
   videoUrls?: string[];
   status: 'submitted' | 'acknowledged' | 'in_review' | 'approved' | 'rejected' | 'refunded';

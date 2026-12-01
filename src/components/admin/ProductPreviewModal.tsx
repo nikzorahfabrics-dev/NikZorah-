@@ -23,8 +23,6 @@ export interface ProductPreviewData {
   retailPrice: number;
   originalPrice?: number;
   salePrice?: number;
-  wholesalePrice?: number;
-  resellerPrice?: number;
   stockQuantity: number;
   shortDescriptionEn?: string;
   shortDescriptionUr?: string;
@@ -226,14 +224,6 @@ export const ProductPreviewModal: React.FC<{
                     {isUr ? 'اسٹاک:' : 'Stock:'} {product.stockQuantity}
                   </span>
                 </div>
-                {(product.wholesalePrice || product.resellerPrice) ? (
-                  <p className="text-[11px] font-mono-tabular text-[#64748B]">
-                    {isUr ? 'ٹریڈ قیمتیں (محدود): ' : 'Trade Pricing (Restricted): '}
-                    {product.wholesalePrice ? `Wholesale PKR ${product.wholesalePrice.toLocaleString()}` : ''}
-                    {product.wholesalePrice && product.resellerPrice ? ' · ' : ''}
-                    {product.resellerPrice ? `Reseller PKR ${product.resellerPrice.toLocaleString()}` : ''}
-                  </p>
-                ) : null}
               </div>
 
               {displayShort && (

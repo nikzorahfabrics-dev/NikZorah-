@@ -14,8 +14,13 @@ export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 export const facebookProvider = new FacebookAuthProvider();
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'nikzorahfabrics@gmail.com';
-export const OFFICIAL_WHATSAPP = '03065257564';
+import {
+  OFFICIAL_WHATSAPP_LOCAL,
+  PRIMARY_ADMIN_EMAIL,
+} from '../../shared/businessPolicy';
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = PRIMARY_ADMIN_EMAIL;
+export const OFFICIAL_WHATSAPP = OFFICIAL_WHATSAPP_LOCAL;
 
 export enum OperationType {
   CREATE = 'create',

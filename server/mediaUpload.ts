@@ -99,6 +99,46 @@ const inFlightThumbJobs = new Map<string, Promise<void>>();
 const chunkSessions = new Map<string, ChunkUploadSession>();
 let persistChain: Promise<void> = Promise.resolve();
 
+async function saveChunkSessionMeta(session: ChunkUploadSession): Promise<void> {
+  if (IS_VERCEL) return;
+  try {
+    const metaPath = resolveConfinedPath(TMP_DIR, `chunk_${session.uploadId}.meta.json`);
+    await fs.promises.writeFile(metaPath, JSON.stringify(session), 'utf8');
+  } catch {
+    // Non-fatal local persistence fallback
+  }
+}
+
+async function loadChunkSessionMeta(uploadId: string): Promise<ChunkUploadSession | undefined> {
+  const mem = chunkSessions.get(uploadId);
+  if (mem) return mem;
+  if (IS_VERCEL) return undefined;
+  try {
+    const metaPath = resolveConfinedPath(TMP_DIR, `chunk_${uploadId}.meta.json`);
+    if (fs.existsSync(metaPath)) {
+      const parsed = JSON.parse(await fs.promises.readFile(metaPath, 'utf8')) as ChunkUploadSession;
+      if (parsed && parsed.uploadId === uploadId) {
+        chunkSessions.set(uploadId, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore malformed metadata
+  }
+  return undefined;
+}
+
+async function deleteChunkSessionMeta(uploadId: string): Promise<void> {
+  chunkSessions.delete(uploadId);
+  if (IS_VERCEL) return;
+  try {
+    const metaPath = resolveConfinedPath(TMP_DIR, `chunk_${uploadId}.meta.json`);
+    await fs.promises.unlink(metaPath).catch(() => {});
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 function logDiag(stage: string, meta: Record<string, unknown>): void {
   console.info(`[MediaUpload] ${stage}`, JSON.stringify(meta));
 }
@@ -1248,7 +1288,7 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
         return;
       }
 
-      let session = chunkSessions.get(uploadId);
+      let session = await loadChunkSessionMeta(uploadId);
       if (chunkIndex === 0 && !session) {
         const { displayName, safeStem, ext } = sanitizeDisplayAndStem(rawFileName);
         if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_MIME_TYPES.has(declaredMime)) {
@@ -1279,6 +1319,7 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
           createdAt: Date.now(),
         };
         chunkSessions.set(uploadId, session);
+        await saveChunkSessionMeta(session);
       }
 
       if (!session || session.uid !== caller.uid) {
@@ -1326,6 +1367,7 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
       await fs.promises.appendFile(session.partPath, chunkBuf);
       session.bytesReceived += chunkBuf.length;
       session.nextChunkIndex += 1;
+      await saveChunkSessionMeta(session);
 
       if (session.nextChunkIndex < session.totalChunks) {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -1341,7 +1383,7 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
       }
 
       // Final chunk arrived — compute SHA-256 and finalize atomically
-      chunkSessions.delete(uploadId);
+      await deleteChunkSessionMeta(uploadId);
       const sha256 = await new Promise<string>((resolve, reject) => {
         const h = crypto.createHash('sha256');
         const rs = fs.createReadStream(session!.partPath);
@@ -1390,9 +1432,9 @@ export async function handleCancelChunkUpload(req: Request, res: Response): Prom
   const caller = await verifyUploadAdmin(req, res);
   if (!caller) return;
   const uploadId = String(req.params.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-  const session = chunkSessions.get(uploadId);
+  const session = await loadChunkSessionMeta(uploadId);
   if (session && session.uid === caller.uid) {
-    chunkSessions.delete(uploadId);
+    await deleteChunkSessionMeta(uploadId);
     await fs.promises.unlink(session.partPath).catch(() => {});
   }
   res.setHeader('Content-Type', 'application/json; charset=utf-8');

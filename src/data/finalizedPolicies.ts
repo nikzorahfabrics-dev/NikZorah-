@@ -17,8 +17,8 @@ export const OFFICIAL_BUSINESS_CONTACT = {
   country: 'Pakistan',
   courier: 'TCS',
   supportHours: '24/7 Online Support',
-  businessModel: 'Retail and Wholesale',
-  paymentMethod: 'Cash on Delivery',
+  businessModel: 'Retail Only',
+  paymentMethod: 'Advance Delivery Charges + Cash on Delivery (COD)',
 };
 
 export const DEFAULT_PUBLICATION_INFO: PublicationInfoDoc = {
@@ -40,7 +40,7 @@ export const DEFAULT_POLICIES: Record<PolicySlug, PolicyDocumentDoc> = {
     titleEn: 'Shipping & Delivery Policy',
     titleUr: 'شپنگ اور ڈیلیوری پالیسی',
     bodyEn: `### 1.1 Delivery Coverage
-NikZorah Fabric currently delivers across Pakistan, subject to TCS service availability at the customer's location.
+NikZorah Fabric operates strictly as a Retail-Only store and currently delivers across Pakistan, subject to TCS service availability at the customer's location.
 
 ### 1.2 Courier Service
 All orders are shipped through TCS Courier.
@@ -52,13 +52,15 @@ All orders are shipped through TCS Courier.
 - Delivery estimates are not guaranteed.
 
 ### 1.4 Shipping Charges
-- Standard shipping fee: Rs. 250 per order.
-- Free shipping on orders of Rs. 10,000 and above.
-- Orders below Rs. 10,000 are charged Rs. 250.
-- The final shipping fee will be displayed at checkout.
+- Standard delivery charge: PKR 300 per order when ordering fewer than 5 items total.
+- Free Delivery: Orders containing 5 or more total product units qualify for Free Delivery (PKR 0) regardless of the PKR order total.
+- Orders with 1 to 4 total items are charged a flat PKR 300 delivery fee.
+- The final product total, delivery charges, advance delivery payment, and remaining COD amount are displayed clearly at checkout.
 
-### 1.5 Payment
-Cash on Delivery (COD) is the only currently available payment method. Customers must pay the displayed total to the courier upon delivery.
+### 1.5 Payment (Advance Delivery + COD)
+- For orders with fewer than 5 items, the PKR 300 delivery charge is paid in advance after order confirmation.
+- For orders with 5 or more items qualifying for Free Delivery, the advance delivery payment is PKR 0.
+- The remaining product total is payable via Cash on Delivery (COD) to the courier upon parcel receipt.
 
 ### 1.6 Order Processing
 Orders may be verified before dispatch. Incorrect or incomplete delivery information may cause delays.
@@ -67,9 +69,9 @@ Orders may be verified before dispatch. Incorrect or incomplete delivery informa
 Customers may contact support to request shipment and tracking information.
 
 ### 1.8 Delivery Problems
-For delayed, missing or incorrectly delivered parcels, contact our support team with your order number.`,
+For delayed, missing or incorrectly delivered parcels, contact our support team within 24 hours of parcel receipt (or expected delivery date) with your order number.`,
     bodyUr: `### 1.1 ڈیلیوری کا دائرہ
-NikZorah Fabric پورے پاکستان میں ڈیلیوری فراہم کرتا ہے، بشرطیکہ متعلقہ مقام پر TCS کی سروس دستیاب ہو۔
+NikZorah Fabric خالصتاً ایک ریٹیل اسٹور ہے اور فی الحال پورے پاکستان میں ڈیلیوری فراہم کرتا ہے، بشرطیکہ متعلقہ مقام پر TCS کی سروس دستیاب ہو۔
 
 ### 1.2 کورئیر سروس
 تمام آرڈرز TCS Courier کے ذریعے بھیجے جائیں گے۔
@@ -81,22 +83,24 @@ NikZorah Fabric پورے پاکستان میں ڈیلیوری فراہم کرت�
 - ڈیلیوری کا وقت متوقع ہے، ضمانت شدہ نہیں۔
 
 ### 1.4 شپنگ چارجز
-- عام شپنگ چارجز: 250 روپے فی آرڈر۔
-- 10,000 روپے یا اس سے زیادہ کے آرڈر پر مفت ڈیلیوری۔
-- 10,000 روپے سے کم آرڈر پر 250 روپے شپنگ چارجز۔
-- حتمی چارجز چیک آؤٹ پر دکھائے جائیں گے۔
+- معیاری ڈیلیوری چارجز: 5 سے کم آئٹمز کے آرڈر پر 300 روپے فی آرڈر۔
+- مفت ڈیلیوری: آرڈر کی کل رقم (PKR) سے قطع نظر، 5 یا اس سے زائد مصنوعات/آئٹمز کے آرڈر پر ڈیلیوری بالکل مفت (0 روپے) ہوگی۔
+- 1 سے 4 آئٹمز والے آرڈر پر 300 روپے معیاری ڈیلیوری فیس لاگو ہوگی۔
+- چیک آؤٹ پر پروڈکٹس کی کل رقم، ڈیلیوری چارجز، پیشگی ڈیلیوری ادائیگی اور باقی کیش آن ڈیلیوری (COD) رقم واضح طور پر دکھائی جاتی ہے۔
 
-### 1.5 ادائیگی
-فی الحال صرف Cash on Delivery دستیاب ہے۔ صارف پارسل وصول کرتے وقت کورئیر کو مکمل رقم ادا کرے گا۔
+### 1.5 ادائیگی (پیشگی ڈیلیوری + کیش آن ڈیلیوری)
+- 5 سے کم آئٹمز کے آرڈر پر 300 روپے ڈیلیوری چارجز آرڈر کی تصدیق کے بعد پیشگی ادا کیے جاتے ہیں۔
+- 5 یا اس سے زائد آئٹمز پر مشتمل مفت ڈیلیوری آرڈرز کے لیے پیشگی ڈیلیوری ادائیگی 0 روپے ہوگی۔
+- باقی پروڈکٹ کی رقم پارسل وصول کرتے وقت کورئیر کو Cash on Delivery (COD) کے ذریعے ادا کی جاتی ہے۔
 
 ### 1.6 آرڈر کی تصدیق
-ڈسپیچ سے پہلے آرڈر کی تصدیق کی جا سکتی ہے۔ غلط یا نامکمل معلومات کی وجہ سے ڈیلیوری میں تاخیر ہو سکتی ہے۔
+ڈسپیچ سے پہلے آرڈر کی تصدیق کی جا سکتی ہے۔ غلط یا نامکمل ڈیلیوری معلومات کی وجہ سے تاخیر ہو سکتی ہے۔
 
 ### 1.7 ٹریکنگ
 پارسل کی ٹریکنگ کے لیے آرڈر نمبر کے ساتھ ہماری سپورٹ ٹیم سے رابطہ کریں۔
 
 ### 1.8 ڈیلیوری کے مسائل
-تاخیر، گمشدہ پارسل یا غلط ڈیلیوری کی صورت میں ہماری سپورٹ ٹیم سے رابطہ کریں۔`,
+تاخیر، گمشدہ پارسل یا غلط ڈیلیوری کی صورت میں پارسل وصول ہونے کے 24 گھنٹوں کے اندر آرڈر نمبر کے ساتھ ہماری سپورٹ ٹیم سے رابطہ کریں۔`,
   },
 
   terms: {
@@ -116,12 +120,12 @@ Actual colors may vary slightly due to lighting, photography and screen settings
 
 All product specifications are based on the information displayed in the relevant product listing.
 
-### 2.4 Pricing
+### 2.4 Pricing & Delivery Calculation
 - All prices are displayed in Pakistani Rupees (PKR).
-- Shipping charges are Rs. 250 for orders below Rs. 10,000.
-- Orders of Rs. 10,000 and above qualify for free shipping.
+- Standard delivery charges are PKR 300 for orders with fewer than 5 total product units.
+- Orders with 5 or more total product units qualify for Free Delivery regardless of PKR order total.
 - Prices and promotions may change.
-- The checkout total is the amount payable for the order.
+- The checkout breakdown displays the product total, delivery charges, advance delivery payment, and remaining Cash on Delivery (COD) amount.
 
 ### 2.5 Orders and Availability
 All orders are subject to product availability and verification.
@@ -131,17 +135,15 @@ NikZorah Fabric may contact customers to confirm orders before dispatch.
 If an item becomes unavailable after an order is placed, customers will be informed and offered an appropriate resolution.
 
 ### 2.6 Payment
-Cash on Delivery is the only currently available payment method.
+- NikZorah Fabric follows an Advance Delivery Charges + Cash on Delivery (COD) payment model.
+- Standard delivery charges (PKR 300 when ordering fewer than 5 items) are payable in advance upon order confirmation; orders with 5 or more items have PKR 0 advance delivery fee.
+- The remaining product total must be paid in cash to the courier upon parcel delivery.
 
-Customers must pay the complete confirmed order amount at delivery.
+### 2.7 Retail-Only Store
+NikZorah Fabric serves retail customers directly across Pakistan.
 
-### 2.7 Retail and Wholesale
-NikZorah Fabric serves retail and wholesale customers.
-
-- No minimum wholesale order quantity is currently required.
-- Wholesale pricing may differ from retail pricing.
-- Wholesale pricing eligibility and account approval may be managed by the administrator.
-- Applicable prices will be displayed to authorized customers.
+- All catalog listings, promotions, and pricing shown on the website apply uniformly to retail shoppers.
+- Minimum or bulk wholesale accounts are not offered on this storefront.
 
 ### 2.8 Intellectual Property
 Website branding, logos, original photographs, graphics and content belonging to NikZorah Fabric may not be reproduced or commercially used without permission.
@@ -165,12 +167,12 @@ NikZorah Fabric کی ویب سائٹ استعمال کرنے یا آرڈر دی�
 
 روشنی، فوٹوگرافی اور اسکرین کی وجہ سے اصل رنگ میں معمولی فرق ہو سکتا ہے۔
 
-### 2.4 قیمتیں
-- تمام قیمتیں پاکستانی روپے میں ہوں گی۔
-- 10,000 روپے سے کم آرڈر پر 250 روپے شپنگ چارجز ہوں گے۔
-- 10,000 روپے یا اس سے زیادہ کے آرڈر پر مفت ڈیلیوری ہوگی۔
+### 2.4 قیمتیں اور ڈیلیوری کا حساب
+- تمام قیمتیں پاکستانی روپے (PKR) میں ہوں گی۔
+- 5 سے کم آئٹمز کے آرڈر پر معیاری ڈیلیوری چارجز 300 روپے ہوں گے۔
+- آرڈر کی کل رقم (PKR) سے قطع نظر، 5 یا اس سے زیادہ آئٹمز والے آرڈر پر مفت ڈیلیوری ہوگی۔
 - قیمتوں اور پروموشنز میں تبدیلی ممکن ہے۔
-- چیک آؤٹ پر دکھائی گئی کل رقم قابلِ ادائیگی ہوگی۔
+- چیک آؤٹ پر پروڈکٹس کی رقم، ڈیلیوری چارجز، پیشگی ڈیلیوری ادائیگی اور باقی کیش آن ڈیلیوری (COD) رقم دکھائی جائے گی۔
 
 ### 2.5 آرڈرز اور دستیابی
 تمام آرڈرز اسٹاک اور تصدیق سے مشروط ہوں گے۔
@@ -178,14 +180,15 @@ NikZorah Fabric کی ویب سائٹ استعمال کرنے یا آرڈر دی�
 اگر آرڈر کے بعد کوئی پروڈکٹ دستیاب نہ رہے تو صارف کو مطلع کیا جائے گا۔
 
 ### 2.6 ادائیگی
-فی الحال صرف Cash on Delivery دستیاب ہے۔
+- NikZorah Fabric میں پیشگی ڈیلیوری چارجز + باقی کیش آن ڈیلیوری (COD) ادائیگی کا نظام نافذ ہے۔
+- 5 سے کم آئٹمز کے آرڈر پر 300 روپے ڈیلیوری چارجز آرڈر کی تصدیق کے وقت پیشگی ادا کیے جاتے ہیں، جبکہ 5 یا زائد آئٹمز پر پیشگی ڈیلیوری فیس 0 روپے ہے۔
+- باقی رقم پارسل وصول کرتے وقت کورئیر کو ادا کرنا ضروری ہے۔
 
-### 2.7 ریٹیل اور ہول سیل
-NikZorah Fabric ریٹیل اور ہول سیل دونوں صارفین کو سہولت فراہم کرتا ہے۔
+### 2.7 خالصتاً ریٹیل اسٹور
+NikZorah Fabric پورے پاکستان میں براہِ راست ریٹیل صارفین کو خدمات فراہم کرتا ہے۔
 
-- ہول سیل کے لیے فی الحال کوئی کم از کم آرڈر کی شرط نہیں۔
-- ہول سیل قیمتیں ریٹیل سے مختلف ہو سکتی ہیں۔
-- ہول سیل اکاؤنٹ کی منظوری ایڈمن کے اختیار میں ہوگی۔
+- ویب سائٹ پر موجود تمام مصنوعات، قیمتیں اور پروموشنز یکساں طور پر ریٹیل صارفین کے لیے ہیں۔
+- اس اسٹور پر ہول سیل یا ری سیلر اکاؤنٹس فراہم نہیں کیے جاتے۔
 
 ### 2.8 دانشورانہ ملکیت
 برانڈ کا لوگو، تصاویر، گرافکس اور اصل مواد اجازت کے بغیر نقل یا تجارتی طور پر استعمال نہیں کیا جا سکتا۔
@@ -209,8 +212,8 @@ Returns are accepted only if:
 
 Change-of-mind returns and returns based solely on personal preference are not accepted.
 
-### 3.2 Reporting Deadline
-Customers must report the issue within 48 hours of receiving the parcel.
+### 3.2 Reporting Deadline (24 Hours)
+Customers must report the issue within 24 hours of receiving the parcel.
 
 ### 3.3 Required Evidence
 Customers should provide:
@@ -230,15 +233,15 @@ Original packaging and tags should be retained where possible.
 ### 3.5 Sale Items
 Sale and discounted items are not eligible for change-of-mind returns.
 
-However, defective, damaged or incorrectly delivered sale products can still be reported and reviewed under applicable consumer rights.
+However, defective, damaged or incorrectly delivered sale products can still be reported within 24 hours and reviewed under applicable consumer rights.
 
 ### 3.6 Exchange
 Exchange is available only for damaged, defective or incorrectly delivered products, subject to verification and availability.
 
 ### 3.7 Return Shipping Charges
-Return courier charges will be decided after investigation of the complaint.
-
-Where a product is verified as damaged, defective or incorrectly supplied, the return shipping arrangement will be communicated by customer support.
+Return courier charges depend directly on responsibility for the issue:
+- Customer Change-of-Mind Exception: If a return is approved strictly as a change-of-mind or customer-preference exception, the customer is responsible for paying the return courier charges.
+- Verified NikZorah Mistake: If the complaint is confirmed to be a mistake from NikZorah (such as a damaged, defective, or wrong item delivered), NikZorah covers and bears the return courier charges.
 
 ### 3.8 Refund Method
 After a return is approved:
@@ -273,8 +276,8 @@ Email: nikzorahfabrics@gmail.com`,
 
 ذاتی پسند تبدیل ہونے کی بنیاد پر ریٹرن قبول نہیں ہوگا۔
 
-### 3.2 شکایت کی مدت
-پارسل وصول ہونے کے 48 گھنٹوں کے اندر شکایت درج کروانا ضروری ہے۔
+### 3.2 شکایت کی مدت (24 گھنٹے)
+پارسل وصول ہونے کے 24 گھنٹوں کے اندر شکایت درج کروانا ضروری ہے۔
 
 ### 3.3 ضروری ثبوت
 صارف درج ذیل معلومات فراہم کرے:
@@ -292,13 +295,15 @@ Email: nikzorahfabrics@gmail.com`,
 ### 3.5 سیل کی مصنوعات
 سیل اور ڈسکاؤنٹ والی مصنوعات ذاتی پسند کی تبدیلی پر واپس نہیں ہوں گی۔
 
-تاہم خراب، ناقص یا غلط ڈیلیور کی گئی سیل مصنوعات کی شکایت کی جا سکتی ہے۔
+تاہم خراب، ناقص یا غلط ڈیلیور کی گئی سیل مصنوعات کی شکایت 24 گھنٹوں کے اندر کی جا سکتی ہے۔
 
 ### 3.6 ایکسچینج
 صرف خراب، ناقص یا غلط ڈیلیور کی گئی پروڈکٹ کا ایکسچینج ممکن ہوگا، بشرطیکہ تصدیق اور اسٹاک دستیاب ہو۔
 
 ### 3.7 ریٹرن کورئیر چارجز
-ریٹرن کورئیر کے اخراجات شکایت کی مکمل جانچ کے بعد طے کیے جائیں گے۔
+ریٹرن کورئیر چارجز کا دارومدار غلطی کی نوعیت پر ہوگا:
+- صارف کی ذاتی پسند / تبدیلی کی صورت میں (استثنائی منظوری پر): واپسی کے کورئیر چارجز صارف خود ادا کرے گا۔
+- نک زورا کی غلطی ثابت ہونے پر: اگر پروڈکٹ خراب، ناقص یا غلط آئٹم نک زورا کی غلطی سے موصول ہوا ہو، تو ریٹرن کورئیر کے تمام چارجز نک زورا خود برداشت کرے گا۔
 
 ### 3.8 ریفنڈ کا طریقہ
 ریٹرن منظور ہونے کے بعد:
@@ -329,13 +334,13 @@ Personal Information
 - Name.
 - Phone number.
 - Email address.
-- Delivery and billing address.
+- Delivery address.
 
 Order Information
 - Purchased products.
 - Order history.
 - Order status.
-- COD payment and delivery status.
+- Advance delivery payment and COD delivery status.
 
 Technical Information
 - Browser and device information.
@@ -350,7 +355,7 @@ Information may be used to:
 - Verify orders.
 - Provide customer support.
 - Manage customer accounts.
-- Manage retail and wholesale orders.
+- Manage retail orders.
 - Send order updates.
 - Send promotional messages.
 - Improve website performance and security.
@@ -403,13 +408,13 @@ NikZorah Fabric صارفین کی پرائیویسی کا احترام کرتا 
 - نام۔
 - فون نمبر۔
 - ای میل۔
-- ڈیلیوری اور بلنگ کا پتہ۔
+- ڈیلیوری کا پتہ۔
 
 آرڈر کی معلومات
 - خریدی گئی مصنوعات۔
 - آرڈر کی ہسٹری۔
 - آرڈر کا اسٹیٹس۔
-- COD ادائیگی اور ڈیلیوری کی معلومات۔
+- پیشگی ڈیلیوری ادائیگی اور COD ڈیلیوری کی معلومات۔
 
 تکنیکی معلومات
 - براؤزر اور ڈیوائس کی معلومات۔
@@ -419,7 +424,7 @@ NikZorah Fabric صارفین کی پرائیویسی کا احترام کرتا 
 - کوکیز اور اینالیٹکس کی معلومات۔
 
 ### 4.3 معلومات کا استعمال
-معلومات کو آرڈر مکمل کرنے، ڈیلیوری، تصدیق، کسٹمر سپورٹ، اکاؤنٹس، مارکیٹنگ اور ویب سائٹ بہتر بنانے کے لیے استعمال کیا جا سکتا ہے۔
+معلومات کو ریٹیل آرڈر مکمل کرنے، ڈیلیوری، تصدیق، کسٹمر سپورٹ، اکاؤنٹس، مارکیٹنگ اور ویب سائٹ بہتر بنانے کے لیے استعمال کیا جا سکتا ہے۔
 
 ### 4.4 معلومات شیئر کرنا
 ضرورت کے مطابق معلومات TCS، ویب ہوسٹنگ، اینالیٹکس سروسز اور مجاز عملے کے ساتھ شیئر کی جا سکتی ہیں۔
@@ -502,13 +507,13 @@ An order may be cancelled if the product is unavailable or if order details cann
     titleUr: 'اکثر پوچھے جانے والے سوالات (FAQ)',
     bodyEn: `### Orders and Shopping
 **Q1. Where do you deliver?**
-We deliver across Pakistan, subject to courier coverage.
+We deliver across Pakistan, subject to TCS courier coverage.
 
 **Q2. Can I order without an account?**
-Yes, guest checkout is available.
+Yes, guest checkout is available for retail purchases, or you can sign in to track your orders.
 
 **Q3. Can I track my order?**
-Contact support with your order number to request tracking information.
+Yes, use the Track Order page or contact support with your order number.
 
 ### Shipping
 **Q4. Which courier do you use?**
@@ -517,29 +522,29 @@ TCS Courier.
 **Q5. How long does delivery take?**
 Usually 3–5 working days after dispatch.
 
-**Q6. What are the shipping charges?**
-Rs. 250 for orders below Rs. 10,000.
+**Q6. What are the delivery charges?**
+Standard delivery is PKR 300 for orders with fewer than 5 total product units.
 
-**Q7. Is free shipping available?**
-Yes, on orders of Rs. 10,000 and above.
+**Q7. When is Free Delivery available?**
+Delivery is Free (PKR 0) when your order contains 5 or more total product units, regardless of the total PKR order amount.
 
 ### Payments
-**Q8. Which payment method is available?**
-Cash on Delivery only.
+**Q8. How does payment work?**
+Orders use Advance Delivery Charges (PKR 300 if under 5 items, PKR 0 advance if 5+ items) upon confirmation, with the remaining product total payable via Cash on Delivery (COD) on receipt.
 
-### Retail and Wholesale
-**Q9. Do you offer wholesale?**
-Yes, we serve retail and wholesale customers.
-
-**Q10. Is there a minimum wholesale order?**
-No minimum order quantity is currently required.
+### Store Model
+**Q9. Do you sell wholesale or retail?**
+NikZorah Fabric is strictly a Retail-Only store. Every customer receives clear retail pricing directly on the website.
 
 ### Returns and Refunds
-**Q11. Can I return an item?**
+**Q10. Can I return an item?**
 Only damaged, defective or incorrectly delivered products are eligible.
 
-**Q12. How soon should I report an issue?**
-Within 48 hours of receiving the parcel.
+**Q11. How soon should I report a return or parcel issue?**
+Within 24 hours of receiving the parcel.
+
+**Q12. Who pays the return courier charges?**
+If a change-of-mind return is ever approved as an exception, the customer pays return courier charges. If the mistake is confirmed to be from NikZorah (damaged, defective, or wrong item delivered), NikZorah pays the return courier charges.
 
 **Q13. What proof is required?**
 Clear product photographs and video evidence where available.
@@ -551,7 +556,7 @@ Only damaged, defective or incorrectly supplied products may qualify for exchang
 Usually 3–5 working days after approval.
 
 **Q16. Are sale items returnable?**
-Not for change of mind. Defective or incorrectly supplied sale items may still be reported.
+Not for change of mind. Defective or incorrectly supplied sale items may still be reported within 24 hours.
 
 ### Cancellation
 **Q17. Can I cancel my order?**
@@ -575,13 +580,13 @@ WhatsApp: +92 306 5257564
 Email: nikzorahfabrics@gmail.com`,
     bodyUr: `### آرڈرز اور خریداری
 **سوال 1: کیا آپ پورے پاکستان میں ڈیلیوری کرتے ہیں؟**
-جی ہاں، کورئیر سروس کی دستیابی کے مطابق پورے پاکستان میں ڈیلیوری کرتے ہیں۔
+جی ہاں، TCS کورئیر سروس کی دستیابی کے مطابق پورے پاکستان میں ڈیلیوری کرتے ہیں۔
 
 **سوال 2: کیا اکاؤنٹ کے بغیر آرڈر دے سکتا ہوں؟**
-جی ہاں، آپ بغیر اکاؤنٹ بنائے بھی آرڈر دے سکتے ہیں۔
+جی ہاں، آپ بغیر اکاؤنٹ بنائے بھی ریٹیل آرڈر دے سکتے ہیں۔
 
 **سوال 3: کیا آرڈر ٹریک کر سکتا ہوں؟**
-جی ہاں، آرڈر نمبر کے ساتھ سپورٹ سے رابطہ کریں۔
+جی ہاں، آرڈر نمبر کے ساتھ ٹریک آرڈر صفحے یا سپورٹ سے رابطہ کریں۔
 
 ### شپنگ
 **سوال 4: کون سی کورئیر سروس استعمال ہوتی ہے؟**
@@ -590,29 +595,29 @@ TCS Courier۔
 **سوال 5: ڈیلیوری میں کتنا وقت لگتا ہے؟**
 عام طور پر ڈسپیچ کے بعد 3 سے 5 کاروباری دن۔
 
-**سوال 6: شپنگ چارجز کتنے ہیں؟**
-10,000 روپے سے کم آرڈر پر 250 روپے۔
+**سوال 6: ڈیلیوری چارجز کتنے ہیں؟**
+5 سے کم مصنوعات کے آرڈر پر معیاری ڈیلیوری چارجز 300 روپے ہیں۔
 
 **سوال 7: مفت ڈیلیوری کب ملے گی؟**
-10,000 روپے یا اس سے زیادہ کے آرڈر پر۔
+جب آپ کے آرڈر میں کل 5 یا اس سے زائد آئٹمز شامل ہوں (چاہے آرڈر کی کل قیمت کچھ بھی ہو)، تو ڈیلیوری بالکل مفت (0 روپے) ہوگی۔
 
 ### ادائیگی
-**سوال 8: ادائیگی کا کون سا طریقہ دستیاب ہے؟**
-فی الحال صرف Cash on Delivery۔
+**سوال 8: ادائیگی کا طریقہ کار کیا ہے؟**
+5 سے کم آئٹمز پر 300 روپے ڈیلیوری چارجز آرڈر کی تصدیق کے بعد پیشگی ادا کیے جاتے ہیں (5 یا زائد آئٹمز پر پیشگی ادائیگی 0 روپے ہے)، اور پروڈکٹس کی باقی رقم پارسل وصول کرتے وقت کیش آن ڈیلیوری (COD) کے ذریعے ادا کی جاتی ہے۔
 
-### ریٹیل اور ہول سیل
-**سوال 9: کیا ہول سیل دستیاب ہے؟**
-جی ہاں، ریٹیل اور ہول سیل دونوں دستیاب ہیں۔
-
-**سوال 10: کیا ہول سیل کے لیے کم از کم آرڈر ضروری ہے؟**
-نہیں، فی الحال کوئی کم از کم آرڈر کی شرط نہیں۔
+### اسٹور کا ماڈل
+**سوال 9: کیا یہ ریٹیل اسٹور ہے یا ہول سیل؟**
+NikZorah Fabric خالصتاً ایک ریٹیل اسٹور ہے۔ تمام صارفین کو ویب سائٹ پر براہِ راست شفاف ریٹیل قیمتیں فراہم کی جاتی ہیں۔
 
 ### واپسی اور ریفنڈ
-**سوال 11: کیا پروڈکٹ واپس ہو سکتی ہے؟**
+**سوال 10: کیا پروڈکٹ واپس ہو سکتی ہے؟**
 صرف خراب، ناقص یا غلط ڈیلیور شدہ پروڈکٹ۔
 
-**سوال 12: شکایت کب تک کرنی ہوگی؟**
-پارسل وصول ہونے کے 48 گھنٹوں کے اندر۔
+**سوال 11: شکایت کب تک کرنی ہوگی؟**
+پارسل وصول ہونے کے 24 گھنٹوں کے اندر۔
+
+**سوال 12: ریٹرن کورئیر چارجز کون ادا کرے گا؟**
+اگر ذاتی پسند کی تبدیلی پر کوئی استثنائی واپسی منظور ہو تو کورئیر چارجز صارف ادا کرے گا۔ اگر غلطی نک زورا کی جانب سے ثابت ہو (خراب، ناقص یا غلط آئٹم موصول ہونے پر)، تو واپسی کے کورئیر چارجز نک زورا خود ادا کرے گا۔
 
 **سوال 13: ریٹرن کے لیے کیا ثبوت چاہیے؟**
 واضح تصاویر اور دستیاب ہونے کی صورت میں ویڈیو۔
@@ -624,7 +629,7 @@ TCS Courier۔
 منظوری کے بعد عام طور پر 3 سے 5 کاروباری دن۔
 
 **سوال 16: کیا سیل کی مصنوعات واپس ہو سکتی ہیں؟**
-ذاتی پسند کی تبدیلی پر نہیں، لیکن خراب یا غلط پروڈکٹ کی شکایت کی جا سکتی ہے۔
+ذاتی پسند کی تبدیلی پر نہیں، لیکن خراب یا غلط پروڈکٹ کی شکایت 24 گھنٹوں کے اندر کی جا سکتی ہے۔
 
 ### کینسلیشن
 **سوال 17: کیا آرڈر کینسل ہو سکتا ہے؟**

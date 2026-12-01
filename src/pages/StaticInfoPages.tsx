@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { MessageCircle, Mail, Copy, Phone, ShieldCheck, Globe } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { MessageCircle, Mail, Copy, Phone, ShieldCheck, Globe, ArrowDownRight } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import {
+  FREE_DELIVERY_MIN_TOTAL_UNITS,
+  RETURN_COMPLAINT_DEADLINE_HOURS,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../../shared/businessPolicy';
 import {
   OFFICIAL_BUSINESS_CONTACT,
   POLICY_ORDER,
@@ -25,6 +30,19 @@ const POLICY_ROUTES: Record<PolicySlug, { path: string; labelEn: string; labelUr
   cancellation: { path: '/cancellation-policy', labelEn: 'Cancellation Policy', labelUr: 'آرڈر منسوخی' },
   faq: { path: '/faq', labelEn: 'FAQ', labelUr: 'عام سوالات' },
 };
+
+function getPolicySectionId(heading: string, index: number): string {
+  const numMatch = heading.match(/^(\d+(?:\.\d+)?)/);
+  if (numMatch) {
+    return `sec-${numMatch[1].replace(/\./g, '-')}`;
+  }
+  const asciiSlug = heading
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return asciiSlug ? `sec-${index + 1}-${asciiSlug}` : `sec-${index + 1}`;
+}
 
 export const AboutPage: React.FC = () => {
   const { language, publicSettings } = useApp();
@@ -112,7 +130,7 @@ export const ContactPage: React.FC = () => {
                 +92 306 5257564
               </a>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                {isUr ? 'ٹی سی ایس ٹریکنگ، آرڈرز اور ریٹیل/ہول سیل سپورٹ' : 'TCS Tracking, Orders & Retail/Wholesale Support'}
+                {isUr ? 'ٹی سی ایس ٹریکنگ اور ریٹیل آرڈر سپورٹ' : 'TCS Tracking & Retail Order Support'}
               </p>
             </div>
 
@@ -183,8 +201,10 @@ export const PolicyPage: React.FC<{
     publicationInfo,
     setCookieBannerOpen,
   } = useApp();
+  const location = useLocation();
 
   const [policyLang, setPolicyLang] = useState<'en' | 'ur'>(language);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
 
   useEffect(() => {
     setPolicyLang(language);
@@ -195,6 +215,72 @@ export const PolicyPage: React.FC<{
   const title = isUr ? activeDoc.titleUr : activeDoc.titleEn;
   const bodyRaw = isUr ? activeDoc.bodyUr : activeDoc.bodyEn;
   const sections = parsePolicyBody(bodyRaw);
+
+  const sectionEntries = sections.map((sec, idx) => ({
+    sec,
+    id: getPolicySectionId(sec.heading, idx),
+  }));
+
+  const scrollToSection = useCallback((rawTarget: string, updateUrlHash = false) => {
+    if (!rawTarget) return;
+    const cleaned = decodeURIComponent(rawTarget.replace(/^#/, '')).trim();
+    if (!cleaned) return;
+
+    let el = document.getElementById(cleaned);
+    if (!el) {
+      const normalized = cleaned.replace(/^sec-/, '').replace(/\./g, '-');
+      el = document.getElementById(`sec-${normalized}`);
+    }
+    if (!el) return;
+
+    const headerEl = document.querySelector('header');
+    const headerHeight = headerEl ? Math.ceil(headerEl.getBoundingClientRect().height) : 72;
+    const viewportMargin = window.innerWidth < 640 ? 14 : 20;
+    const rect = el.getBoundingClientRect();
+    const targetTop = Math.max(0, window.scrollY + rect.top - headerHeight - viewportMargin);
+
+    window.scrollTo({
+      top: targetTop,
+      behavior: 'smooth',
+    });
+
+    if (typeof el.focus === 'function') {
+      el.focus({ preventScroll: true });
+    }
+
+    setActiveSectionId(el.id);
+    if (updateUrlHash) {
+      const nextUrl = `${window.location.pathname}${window.location.search}#${el.id}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeSectionId) return;
+    const t = window.setTimeout(() => setActiveSectionId(null), 2400);
+    return () => window.clearTimeout(t);
+  }, [activeSectionId]);
+
+  useEffect(() => {
+    const querySection = new URLSearchParams(location.search).get('section');
+    const target = location.hash || querySection || '';
+    if (!target) {
+      setActiveSectionId(null);
+      return;
+    }
+
+    let timer = 0;
+    const raf = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        scrollToSection(target, false);
+      }, 60);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [type, policyLang, location.hash, location.search, scrollToSection]);
 
   const switchPolicyLanguage = (nextLang: 'en' | 'ur') => {
     setPolicyLang(nextLang);
@@ -231,8 +317,8 @@ export const PolicyPage: React.FC<{
             <div className="space-y-1.5">
               <p className="text-[11px] uppercase tracking-[0.2em] font-semibold text-[#F06A28]">
                 {isUr
-                  ? 'نک زورا فیبرک · ریٹیل و ہول سیل · پاکستانی فیشن'
-                  : 'NikZorah Fabric · Retail & Wholesale · Pakistani Fashion'}
+                  ? 'نک زورا فیبرک · خالصتاً ریٹیل اسٹور · پاکستانی فیشن'
+                  : 'NikZorah Fabric · Retail-Only Store · Pakistani Fashion'}
               </p>
               <h1
                 className={`font-display text-3xl sm:text-4xl font-semibold text-[#1E242B] dark:text-white ${
@@ -271,38 +357,125 @@ export const PolicyPage: React.FC<{
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#64748B] dark:text-[#94A3B8] pt-2 border-t border-[#E5E7EB] dark:border-[#26313E]">
+          <div
+            dir={isUr ? 'rtl' : 'ltr'}
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#64748B] dark:text-[#94A3B8] pt-2 border-t border-[#E5E7EB] dark:border-[#26313E]"
+          >
             {isUr ? (
               <>
-                <span>ڈلیوری: پاکستان (ٹی سی ایس کوریئر)</span>
+                <span>ڈلیوری: پاکستان (ٹی سی ایس)</span>
                 <span>·</span>
-                <span>معیاری شپنگ: 250 روپے (10,000 روپے سے کم پر)</span>
+                <span>معیاری چارجز: {STANDARD_DELIVERY_CHARGE_PKR} روپے ({FREE_DELIVERY_MIN_TOTAL_UNITS} سے کم آئٹمز پر)</span>
                 <span>·</span>
-                <span>مفت شپنگ: 10,000 روپے یا زائد</span>
+                <span>مفت ڈلیوری: {FREE_DELIVERY_MIN_TOTAL_UNITS}+ آئٹمز پر</span>
                 <span>·</span>
-                <span>ادائیگی: صرف کیش آن ڈلیوری</span>
+                <span>ادائیگی: پیشگی ڈلیوری + باقی کیش آن ڈلیوری</span>
+                <span>·</span>
+                <span>واپسی رپورٹ: {RETURN_COMPLAINT_DEADLINE_HOURS} گھنٹے</span>
               </>
             ) : (
               <>
                 <span>Delivery: Pakistan (TCS Courier)</span>
                 <span>·</span>
-                <span>Standard Shipping: Rs. 250 (&lt; Rs. 10,000)</span>
+                <span>Standard Delivery: PKR {STANDARD_DELIVERY_CHARGE_PKR} (&lt; {FREE_DELIVERY_MIN_TOTAL_UNITS} items)</span>
                 <span>·</span>
-                <span>Free Shipping: Rs. 10,000+</span>
+                <span>Free Delivery: {FREE_DELIVERY_MIN_TOTAL_UNITS}+ Total Items</span>
                 <span>·</span>
-                <span>Payment: Cash on Delivery Only</span>
+                <span>Payment: Advance Delivery + Remaining COD</span>
+                <span>·</span>
+                <span>Return Window: {RETURN_COMPLAINT_DEADLINE_HOURS} Hours</span>
               </>
             )}
           </div>
         </header>
 
-        {/* Policy Body Sections (Urdu styled with Jameel Noori Nastaleeq 14px) */}
+        {/* Smooth Scroll Section Jump Index */}
+        {sectionEntries.some((entry) => Boolean(entry.sec.heading)) && (
+          <nav
+            aria-label={isUr ? 'پالیسی سیکشن لنکس' : 'Policy section links'}
+            dir={isUr ? 'rtl' : 'ltr'}
+            className="rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-4 sm:p-5 space-y-3"
+          >
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
+              {isUr ? 'براہِ راست سیکشن پر جائیں' : 'Jump to Policy Section'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {sectionEntries
+                .filter((entry) => Boolean(entry.sec.heading))
+                .map((entry) => (
+                  <a
+                    key={entry.id}
+                    href={`#${entry.id}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      scrollToSection(entry.id, true);
+                    }}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                      activeSectionId === entry.id
+                        ? 'border-[#F06A28] bg-[#FFF7ED] dark:bg-[#F06A28]/15 text-[#1E242B] dark:text-white font-semibold'
+                        : 'border-[#E5E7EB] dark:border-[#26313E] text-[#475569] dark:text-[#CBD5E1] hover:border-[#F06A28] hover:text-[#1E242B] dark:hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{entry.sec.heading}</span>
+                    <ArrowDownRight className="w-3.5 h-3.5 shrink-0 text-[#F06A28]" />
+                  </a>
+                ))}
+              {type === 'return' && (
+                <>
+                  <a
+                    href="#return-request-form"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      scrollToSection('return-request-form', true);
+                    }}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#F06A28]/40 bg-[#FFF7ED]/60 dark:bg-[#F06A28]/10 text-xs font-semibold text-[#1E242B] dark:text-white hover:border-[#F06A28]"
+                  >
+                    <span className="truncate">{isUr ? 'ریٹرن درخواست فارم' : 'Return Request Form'}</span>
+                    <ArrowDownRight className="w-3.5 h-3.5 shrink-0 text-[#F06A28]" />
+                  </a>
+                  <a
+                    href="#customer-complaint-form"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      scrollToSection('customer-complaint-form', true);
+                    }}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] text-xs font-medium text-[#475569] dark:text-[#CBD5E1] hover:border-[#F06A28]"
+                  >
+                    <span className="truncate">{isUr ? 'کسٹمر شکایت فارم' : 'Customer Complaint Form'}</span>
+                    <ArrowDownRight className="w-3.5 h-3.5 shrink-0 text-[#F06A28]" />
+                  </a>
+                </>
+              )}
+              {type === 'cancellation' && (
+                <a
+                  href="#cancellation-request-form"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    scrollToSection('cancellation-request-form', true);
+                  }}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#F06A28]/40 bg-[#FFF7ED]/60 dark:bg-[#F06A28]/10 text-xs font-semibold text-[#1E242B] dark:text-white hover:border-[#F06A28]"
+                >
+                  <span className="truncate">{isUr ? 'منسوخی درخواست فارم' : 'Cancellation Request Form'}</span>
+                  <ArrowDownRight className="w-3.5 h-3.5 shrink-0 text-[#F06A28]" />
+                </a>
+              )}
+            </div>
+          </nav>
+        )}
+
+        {/* Policy Body Sections */}
         <div className="space-y-4">
-          {sections.map((sec, idx) => (
+          {sectionEntries.map(({ sec, id }) => (
             <section
-              key={idx}
+              key={id}
+              id={id}
+              tabIndex={-1}
               dir={isUr ? 'rtl' : 'ltr'}
-              className="rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-3"
+              className={`scroll-mt-24 sm:scroll-mt-28 rounded-xl bg-white dark:bg-[#161D24] border p-6 space-y-3 transition-shadow focus:outline-none ${
+                activeSectionId === id
+                  ? 'border-[#F06A28] ring-2 ring-[#F06A28]/35'
+                  : 'border-[#E5E7EB] dark:border-[#26313E]'
+              }`}
             >
               {sec.heading && (
                 <h2

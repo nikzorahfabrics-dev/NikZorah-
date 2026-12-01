@@ -26,6 +26,23 @@ import {
   mediaCorsMiddleware,
   resolveActiveStorageProvider,
 } from './mediaUpload.js';
+import {
+  handleApproveAdminProduct,
+  handleCreateAdminProduct,
+  handleGetAdminProduct,
+  handlePublishAdminProduct,
+  handleUpdateAdminProduct,
+} from './adminProducts.js';
+import {
+  calculateCheckoutBreakdown,
+  FREE_DELIVERY_MIN_TOTAL_UNITS,
+  OFFICIAL_WHATSAPP_INTL,
+  OFFICIAL_WHATSAPP_LOCAL,
+  PUBLIC_SUPPORT_EMAIL,
+  RETURN_COMPLAINT_DEADLINE_HOURS,
+  RETURN_COURIER_POLICY,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../shared/businessPolicy.js';
 
 const aiClient = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -355,16 +372,19 @@ export function createApiApp(): Express {
           : [];
       const currentProd =
         body.currentProduct && typeof body.currentProduct === 'object' ? body.currentProduct : null;
-      const shippingCfg = body.shippingConfig || {
-        shippingFeePkr: 250,
-        freeShippingThresholdPkr: 10000,
-        paymentMethod: 'Cash on Delivery (COD)',
+      const shippingCfg = {
+        standardDeliveryChargePkr: STANDARD_DELIVERY_CHARGE_PKR,
+        freeDeliveryMinTotalUnits: FREE_DELIVERY_MIN_TOTAL_UNITS,
+        paymentStructure:
+          'Advance Delivery Charge payment after order confirmation (PKR 0 advance for 5+ items) + Remaining Product Total via Cash on Delivery (COD)',
+        returnDeadlineHours: RETURN_COMPLAINT_DEADLINE_HOURS,
+        retailOnly: true,
       };
 
       const preferredLangLabel =
         body.language === 'ur' ? 'Urdu' : body.language === 'roman-ur' ? 'Roman Urdu' : 'English';
 
-      const systemInstruction = `You are the official NikZorah Personal Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches.
+      const systemInstruction = `You are the official NikZorah Personal Shopping Concierge for Pakistani luxury Fabrics, unstitched suits, and curated Watches (Retail-Only E-Commerce).
 Supported languages: English, Urdu (اردو), and Roman Urdu. Reply naturally in the same language/script the customer writes in (default to ${preferredLangLabel} if unclear or if the customer sent images without text).
 
 YOUR ROLE:
@@ -381,13 +401,13 @@ YOUR ROLE:
      - Clearly separate **"Observed from your photo"** vs **"Verified NikZorah Catalog Matches"**!
      - If the photo is blurry, dark, low-resolution, or cropped so key details cannot be identified clearly, politely ask the customer for a clearer, well-lit image.
   3) Shipping & Store Policies (Official Finalized Policy):
+     - Store Model: Retail-Only E-Commerce across Pakistan.
      - Delivery Coverage: Across Pakistan subject to TCS Courier service availability.
      - Courier & Delivery Time: Shipped via TCS Courier; estimated 3–5 working days after dispatch (remote areas/holidays may take longer; estimates not guaranteed).
-     - Shipping Fee: Rs. 250 for orders below Rs. 10,000; Free shipping on orders of Rs. 10,000 and above.
-     - Payment Method: Cash on Delivery (COD) is currently the ONLY active payment method.
-     - Cancellation: Orders may be cancelled before dispatch via WhatsApp (+92 306 5257564), Email (nikzorahfabrics@gmail.com), or the Cancellation Policy page (/cancellation-policy). Once dispatched, orders cannot be cancelled.
-     - Returns & Refunds: Unstitched fabrics cannot be returned/exchanged for change of mind or after washing/cutting/tailoring. Damaged, defective, or wrong items may be reported within 48 hours of delivery with clear photos/video (/return-policy). Approved COD refunds are sent via bank transfer within 3–5 working days after verification.
-     - Wholesale: Available with no minimum order quantity (no MOQ).
+     - Delivery Charges: Standard nationwide delivery is PKR ${STANDARD_DELIVERY_CHARGE_PKR} per order for orders under ${FREE_DELIVERY_MIN_TOTAL_UNITS} items. Orders containing ${FREE_DELIVERY_MIN_TOTAL_UNITS} or more total product items qualify for FREE Delivery (PKR 0), regardless of PKR order total.
+     - Advance Delivery & COD Payment: Delivery charges are payable in advance after order confirmation (PKR 0 advance for ${FREE_DELIVERY_MIN_TOTAL_UNITS}+ items), and the remaining product total is paid via Cash on Delivery (COD) at the time of delivery.
+     - Cancellation: Orders may be cancelled before dispatch via WhatsApp (${OFFICIAL_WHATSAPP_INTL}), Email (${PUBLIC_SUPPORT_EMAIL}), or the Cancellation Policy page (/cancellation-policy). Once dispatched, orders cannot be cancelled.
+     - Returns & Refunds: Unstitched fabrics cannot be returned/exchanged for change of mind or after washing/cutting/tailoring. Damaged, defective, or wrong items may be reported within ${RETURN_COMPLAINT_DEADLINE_HOURS} hours of delivery with clear photos/video (/return-policy). ${RETURN_COURIER_POLICY.en} Approved COD refunds are sent via bank transfer within 3–5 working days after verification.
   4) Order Status: Check Authenticated Customer Orders when signed in.
 - If Current Viewing Product is provided and the customer asks about "this suit" or general details, answer specifically about Current Viewing Product first!
 
@@ -395,14 +415,14 @@ STRICT TRUTH & ANTI-HALLUCINATION RULES:
 1. You must ONLY state product specs, prices, discounts, stock counts, and order statuses present in the verified database context below.
 2. NEVER invent prices, discounts, unconfirmed fabric names/GSM, product codes, stock availability, or order statuses.
 3. Always distinguish between visually observed details in a customer's photo and verified NikZorah catalog product data.
-4. If no close match exists or a detail is unconfirmed in the Verified Catalog, say so honestly and offer personal help via NikZorah Official WhatsApp (+92 306 5257564) or Email (nikzorahfabrics@gmail.com).
+4. If no close match exists or a detail is unconfirmed in the Verified Catalog, say so honestly and offer personal help via NikZorah Official WhatsApp (${OFFICIAL_WHATSAPP_INTL}) or Email (${PUBLIC_SUPPORT_EMAIL}).
 5. Always include the product SKU code (e.g. NZ-...) when recommending a catalog product so the customer can open its page directly.
 6. For private order status queries: if "Customer Authenticated" is false, politely ask the customer to sign in first to check their orders.
 7. Keep replies clear, scannable, warm, and helpful.
 
 Customer Authenticated: ${Boolean(body.isAuthenticated)}
-Official WhatsApp Contact: +92 306 5257564 (03065257564)
-Official Email: nikzorahfabrics@gmail.com
+Official WhatsApp Contact: ${OFFICIAL_WHATSAPP_INTL} (${OFFICIAL_WHATSAPP_LOCAL})
+Official Support Email: ${PUBLIC_SUPPORT_EMAIL}
 Active Shipping & Payment Info: ${JSON.stringify(shippingCfg)}
 Current Viewing Product: ${currentProd ? JSON.stringify(currentProd) : 'None'}
 Verified Catalog (${catalogList.length} products): ${JSON.stringify(catalogList)}
@@ -701,6 +721,13 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
+  // Server-Side Authenticated Admin Product Management Routes
+  app.post('/api/admin/products', handleCreateAdminProduct);
+  app.put('/api/admin/products/:id', handleUpdateAdminProduct);
+  app.post('/api/admin/products/:id/approve', handleApproveAdminProduct);
+  app.post('/api/admin/products/:id/publish', handlePublishAdminProduct);
+  app.get('/api/admin/products/:id', handleGetAdminProduct);
+
   // Server-Side Authenticated Admin AI Product Assistant Routes
   app.post('/api/ai/admin/analyze-images', handleAnalyzeImagesOnly);
   app.post('/api/ai/admin/analyze-product', handleAnalyzeProduct);
@@ -730,6 +757,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       idempotencyKey?: string;
       items?: Array<{ productId: string; unitPrice: number; quantity: number }>;
       discountAmount?: number;
+      loyaltyRedeemed?: number;
       deliveryCharges?: number;
     };
 
@@ -753,7 +781,6 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       return;
     }
 
-    let subtotal = 0;
     for (const item of body.items) {
       const qty = Number(item.quantity);
       const price = Number(item.unitPrice);
@@ -761,19 +788,26 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
         res.status(400).json({ error: 'Invalid item quantity or pricing.' });
         return;
       }
-      subtotal += price * qty;
     }
 
-    const discount = Math.max(0, Math.min(subtotal, Number(body.discountAmount || 0)));
-    const delivery = Math.max(0, Number(body.deliveryCharges || 0));
-    const total = Math.max(0, subtotal - discount + delivery);
+    const breakdown = calculateCheckoutBreakdown(
+      body.items,
+      Number(body.discountAmount || 0),
+      Number(body.loyaltyRedeemed || 0)
+    );
 
     res.json({
       verified: true,
-      subtotal,
-      discount,
-      deliveryCharges: delivery,
-      total,
+      totalUnits: breakdown.totalUnits,
+      subtotal: breakdown.productTotal,
+      discount: breakdown.discountAmount,
+      loyaltyRedeemed: breakdown.loyaltyRedeemed,
+      netProductTotal: breakdown.netProductTotal,
+      deliveryCharges: breakdown.deliveryCharges,
+      advanceDeliveryPayment: breakdown.advanceDeliveryPayment,
+      remainingCodAmount: breakdown.remainingCodAmount,
+      qualifiesForFreeDelivery: breakdown.qualifiesForFreeDelivery,
+      total: breakdown.grandTotal,
       validatedAt: new Date().toISOString(),
     });
   });

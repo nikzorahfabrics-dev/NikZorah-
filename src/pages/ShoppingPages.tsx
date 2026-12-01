@@ -31,6 +31,12 @@ import { useApp } from '../contexts/AppContext';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { SafeImage } from '../components/SafeImage';
+import {
+  ADVANCE_DELIVERY_CONFIRMATION_NOTE,
+  calculateCheckoutBreakdown,
+  FREE_DELIVERY_MIN_TOTAL_UNITS,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../../shared/businessPolicy';
 import type { CouponDoc, OrderDoc, PaymentMethod } from '../types/nikzorah';
 
 export const WishlistPage: React.FC = () => {
@@ -134,16 +140,15 @@ export const CartPage: React.FC = () => {
     saveForLater,
     moveSavedToCart,
     removeSavedForLater,
-    publicSettings,
     t,
     language,
   } = useApp();
 
   const isUr = language === 'ur';
-  const subtotal = cart.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
-  const freeThreshold = publicSettings.freeShippingThresholdPkr || 10000;
-  const delivery = subtotal >= freeThreshold || subtotal === 0 ? 0 : publicSettings.shippingFeePkr || 250;
-  const total = subtotal + delivery;
+  const breakdown = calculateCheckoutBreakdown(cart);
+  const subtotal = breakdown.productTotal;
+  const delivery = breakdown.deliveryCharges;
+  const total = breakdown.grandTotal;
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 space-y-10">
@@ -236,23 +241,37 @@ export const CartPage: React.FC = () => {
             <h2 className="font-display text-2xl font-semibold">{isUr ? 'خلاصہ' : 'Summary'}</h2>
             <div className="space-y-2 text-xs">
               <div className="flex justify-between">
-                <span className="text-[#64748B]">{t('subtotal')}</span>
+                <span className="text-[#64748B]">
+                  {isUr ? 'پروڈکٹ کل رقم' : 'Product Total'} ({breakdown.totalUnits} {isUr ? 'آئٹمز' : 'items'})
+                </span>
                 <span dir="ltr" className="font-mono-tabular">{t('pkr')} {subtotal.toLocaleString()}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#64748B]">{t('delivery')}</span>
+                <span className="text-[#64748B]">{isUr ? 'ڈیلیوری چارجز' : 'Delivery Charges'}</span>
                 <span dir="ltr" className="font-mono-tabular">
                   {delivery === 0 ? (isUr ? 'مفت' : 'Free') : `${t('pkr')} ${delivery}`}
                 </span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">{isUr ? 'ایڈوانس ڈیلیوری ادائیگی' : 'Advance Delivery Payment'}</span>
+                <span dir="ltr" className="font-mono-tabular">
+                  {t('pkr')} {breakdown.advanceDeliveryPayment.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">{isUr ? 'بقیہ کیش آن ڈیلیوری رقم' : 'Remaining COD Amount'}</span>
+                <span dir="ltr" className="font-mono-tabular">
+                  {t('pkr')} {breakdown.remainingCodAmount.toLocaleString()}
+                </span>
+              </div>
               <p className="text-[11px] text-[#64748B] pt-1">
-                {subtotal >= freeThreshold
+                {breakdown.qualifiesForFreeDelivery
                   ? isUr
-                    ? `ملک بھر میں مفت شپنگ فعال ہو گئی ہے (Rs. ${freeThreshold.toLocaleString()} یا زائد کے آرڈر پر)۔`
-                    : `Free nationwide shipping unlocked (orders of Rs. ${freeThreshold.toLocaleString()} and above).`
+                    ? `مفت ڈیلیوری فعال ہو گئی ہے (${FREE_DELIVERY_MIN_TOTAL_UNITS} یا زیادہ آئٹمز پر، آرڈر کی قیمت سے قطع نظر)۔`
+                    : `Free nationwide delivery unlocked (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ items total, regardless of order total).`
                   : isUr
-                  ? `مفت شپنگ کے لیے مزید Rs. ${(freeThreshold - subtotal).toLocaleString()} شامل کریں۔`
-                  : `Add Rs. ${(freeThreshold - subtotal).toLocaleString()} more for Free Shipping (Rs. 250 below Rs. ${freeThreshold.toLocaleString()}).`}
+                  ? `مفت ڈیلیوری کے لیے مزید ${breakdown.unitsNeededForFreeDelivery} آئٹم شامل کریں (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ آئٹمز پر مفت، ورنہ PKR ${STANDARD_DELIVERY_CHARGE_PKR})۔`
+                  : `Add ${breakdown.unitsNeededForFreeDelivery} more item(s) for Free Delivery (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ items total; PKR ${STANDARD_DELIVERY_CHARGE_PKR} standard below ${FREE_DELIVERY_MIN_TOTAL_UNITS} items).`}
               </p>
               <div className="flex justify-between text-sm font-semibold pt-3 border-t border-[#E5E7EB] dark:border-[#26313E]">
                 <span>{t('total')}</span>
@@ -456,15 +475,16 @@ export const CheckoutPage: React.FC = () => {
     return { ...item, unitPrice: eff.price, pricingTier: eff.tier };
   });
 
-  const subtotal = revalidatedItems.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+  const rawSubtotal = revalidatedItems.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
   const couponDiscount = appliedCoupon
     ? appliedCoupon.discountType === 'percentage'
-      ? Math.round((subtotal * appliedCoupon.value) / 100)
+      ? Math.round((rawSubtotal * appliedCoupon.value) / 100)
       : appliedCoupon.value
     : 0;
-  const freeThreshold = publicSettings.freeShippingThresholdPkr || 10000;
-  const deliveryCharges = subtotal >= freeThreshold ? 0 : publicSettings.shippingFeePkr || 250;
-  const finalTotal = Math.max(0, subtotal - couponDiscount + deliveryCharges);
+  const checkoutBreakdown = calculateCheckoutBreakdown(revalidatedItems, couponDiscount);
+  const subtotal = checkoutBreakdown.productTotal;
+  const deliveryCharges = checkoutBreakdown.deliveryCharges;
+  const finalTotal = checkoutBreakdown.grandTotal;
 
   const handleApplyCoupon = async () => {
     const code = couponInput.trim().toUpperCase();
@@ -624,10 +644,13 @@ export const CheckoutPage: React.FC = () => {
         deliveryInstructions: deliveryInstructions.trim(),
         courier: courier.slice(0, 60),
         items: revalidatedItems,
+        totalUnits: valData.totalUnits ?? checkoutBreakdown.totalUnits,
         subtotal: valData.subtotal,
         discount: valData.discount,
         couponCode: appliedCoupon?.code || '',
         deliveryCharges: valData.deliveryCharges,
+        advanceDeliveryPayment: valData.advanceDeliveryPayment ?? checkoutBreakdown.advanceDeliveryPayment,
+        remainingCodAmount: valData.remainingCodAmount ?? checkoutBreakdown.remainingCodAmount,
         total: valData.total,
         paymentMethod: resolvedMethod,
         paymentStatus: initialPaymentStatus,
@@ -761,7 +784,7 @@ export const CheckoutPage: React.FC = () => {
             <div className="p-6 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
-                  {isUr ? 'ڈلیوری کا پتہ' : 'Shipping Address'}
+                  {isUr ? 'ڈلیوری کا پتہ' : 'Delivery Address'}
                 </h2>
                 <button
                   type="button"
@@ -892,8 +915,8 @@ export const CheckoutPage: React.FC = () => {
               </div>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                 {isUr
-                  ? `Rs. ${freeThreshold.toLocaleString()} سے کم آرڈر پر Rs. ${(publicSettings.shippingFeePkr || 250).toLocaleString()} شپنگ · Rs. ${freeThreshold.toLocaleString()} یا زائد پر مفت شپنگ۔`
-                  : `Orders below Rs. ${freeThreshold.toLocaleString()}: Rs. ${(publicSettings.shippingFeePkr || 250).toLocaleString()} shipping · Orders of Rs. ${freeThreshold.toLocaleString()} and above: Free shipping.`}
+                  ? `${FREE_DELIVERY_MIN_TOTAL_UNITS} سے کم آئٹمز پر معیاری ڈیلیوری چارجز PKR ${STANDARD_DELIVERY_CHARGE_PKR} (آرڈر کنفرمیشن پر ایڈوانس) · ${FREE_DELIVERY_MIN_TOTAL_UNITS} یا زیادہ آئٹمز پر مفت ڈیلیوری۔`
+                  : `Orders under ${FREE_DELIVERY_MIN_TOTAL_UNITS} items: PKR ${STANDARD_DELIVERY_CHARGE_PKR} standard delivery (paid in advance after confirmation) · ${FREE_DELIVERY_MIN_TOTAL_UNITS}+ total items: Free Delivery regardless of PKR order total.`}
               </p>
               <div className="space-y-2.5 text-xs">
                 {availableCourierOptions.map((optLabel) => (
@@ -945,11 +968,11 @@ export const CheckoutPage: React.FC = () => {
                     id: 'COD' as PaymentMethod,
                     enabled: featureFlags.cod,
                     title: isUr
-                      ? 'کیش آن ڈلیوری (COD) — واحد فعال ادائیگی کا طریقہ'
-                      : 'Cash on Delivery (COD) — Only Active Payment Method',
+                      ? 'ایڈوانس ڈیلیوری چارجز + کیش آن ڈلیوری (COD)'
+                      : 'Advance Delivery + Cash on Delivery (COD)',
                     desc: isUr
-                      ? 'پاکستان بھر میں پارسل وصول کرتے وقت کوریئر کو نقد ادائیگی کریں۔ ڈسپیچ سے قبل فون یا واٹس ایپ کے ذریعے آرڈر کی تصدیق کی جا سکتی ہے۔'
-                      : 'Pay in cash directly to the TCS courier upon parcel delivery anywhere in Pakistan. Orders may be confirmed via phone/WhatsApp before dispatch.',
+                      ? `آرڈر کنفرمیشن کے بعد صرف ڈیلیوری چارجز (PKR ${checkoutBreakdown.advanceDeliveryPayment.toLocaleString()}) ایڈوانس ادا کیے جاتے ہیں اور پروڈکٹ کی بقیہ رقم (PKR ${checkoutBreakdown.remainingCodAmount.toLocaleString()}) پارسل وصول کرتے وقت کیش آن ڈیلیوری ادا کی جاتی ہے۔`
+                      : `Delivery charges (PKR ${checkoutBreakdown.advanceDeliveryPayment.toLocaleString()}) are paid in advance after order confirmation; the remaining product balance (PKR ${checkoutBreakdown.remainingCodAmount.toLocaleString()}) is paid via Cash on Delivery when you receive your parcel.`,
                   },
                   {
                     id: 'JazzCash' as PaymentMethod,
@@ -1021,9 +1044,7 @@ export const CheckoutPage: React.FC = () => {
               )}
 
               <p className="text-[11px] text-[#64748B]">
-                {isUr
-                  ? 'اس وقت صرف کیش آن ڈلیوری (COD) فعال ہے۔ پارسل وصول کرتے وقت تفصیلات ضرور چیک کریں۔'
-                  : 'Currently, Cash on Delivery (COD) is the only active payment method. Please check the parcel and order details upon receipt.'}
+                {ADVANCE_DELIVERY_CONFIRMATION_NOTE[isUr ? 'ur' : 'en']}
               </p>
             </div>
           </div>
@@ -1074,8 +1095,12 @@ export const CheckoutPage: React.FC = () => {
 
               <div className="space-y-2 text-xs pt-2 border-t border-[#E5E7EB] dark:border-[#26313E]">
                 <div className="flex justify-between">
-                  <span className="text-[#64748B]">{t('subtotal')}</span>
-                  <span dir="ltr" className="font-mono-tabular">{t('pkr')} {subtotal.toLocaleString()}</span>
+                  <span className="text-[#64748B]">
+                    {isUr ? 'پروڈکٹ کل رقم' : 'Product Total'} ({checkoutBreakdown.totalUnits} {isUr ? 'آئٹمز' : 'items'})
+                  </span>
+                  <span dir="ltr" className="font-mono-tabular">
+                    {t('pkr')} {checkoutBreakdown.productTotal.toLocaleString()}
+                  </span>
                 </div>
                 {couponDiscount > 0 && (
                   <div className="flex justify-between text-emerald-600">
@@ -1084,20 +1109,35 @@ export const CheckoutPage: React.FC = () => {
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-[#64748B]">{t('delivery')}</span>
+                  <span className="text-[#64748B]">{isUr ? 'ڈیلیوری چارجز' : 'Delivery Charges'}</span>
                   <span dir="ltr" className="font-mono-tabular">
-                    {deliveryCharges === 0 ? (isUr ? 'مفت' : 'Free') : `${t('pkr')} ${deliveryCharges}`}
+                    {deliveryCharges === 0 ? (isUr ? 'مفت (PKR 0)' : 'Free (PKR 0)') : `${t('pkr')} ${deliveryCharges}`}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#64748B]">{isUr ? 'ایڈوانس ڈیلیوری ادائیگی' : 'Advance Delivery Payment'}</span>
+                  <span dir="ltr" className="font-mono-tabular font-semibold">
+                    {t('pkr')} {checkoutBreakdown.advanceDeliveryPayment.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#64748B]">{isUr ? 'بقیہ کیش آن ڈیلیوری رقم' : 'Remaining Cash on Delivery Amount'}</span>
+                  <span dir="ltr" className="font-mono-tabular font-semibold">
+                    {t('pkr')} {checkoutBreakdown.remainingCodAmount.toLocaleString()}
                   </span>
                 </div>
                 <p className="text-[11px] text-[#64748B]">
-                  {deliveryCharges === 0
+                  {checkoutBreakdown.qualifiesForFreeDelivery
                     ? isUr
-                      ? `مفت شپنگ فعال (Rs. ${freeThreshold.toLocaleString()}+ آرڈرز پر)`
-                      : `Free Shipping Unlocked (orders Rs. ${freeThreshold.toLocaleString()}+)`
+                      ? `مفت ڈیلیوری فعال ہے (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ پروڈکٹس، آرڈر کی قیمت سے قطع نظر)۔`
+                      : `Free Delivery Unlocked (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ items total, regardless of order total).`
                     : isUr
-                    ? `مفت شپنگ کے لیے مزید Rs. ${(freeThreshold - subtotal).toLocaleString()} شامل کریں`
-                    : `Add Rs. ${(freeThreshold - subtotal).toLocaleString()} more for Free Shipping`}
+                    ? `مفت ڈیلیوری کے لیے مزید ${checkoutBreakdown.unitsNeededForFreeDelivery} آئٹم شامل کریں (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ آئٹمز پر مفت)۔`
+                    : `Add ${checkoutBreakdown.unitsNeededForFreeDelivery} more item(s) for Free Delivery (${FREE_DELIVERY_MIN_TOTAL_UNITS}+ items total).`}
                 </p>
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                  {ADVANCE_DELIVERY_CONFIRMATION_NOTE[isUr ? 'ur' : 'en']}
+                </div>
                 <div className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-sm font-semibold">
                   <span>{t('total')}</span>
                   <span dir="ltr" className="font-mono-tabular text-emerald-700 dark:text-emerald-400">
@@ -1268,7 +1308,7 @@ export const OrderConfirmationPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs py-4 border-y border-[#E5E7EB] dark:border-[#26313E]">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs py-4 border-y border-[#E5E7EB] dark:border-[#26313E]">
           <div>
             <p className="text-[#64748B]">{isUr ? 'اسٹیٹس' : 'Status'}</p>
             <p className="font-semibold">{order.orderStatus}</p>
@@ -1280,6 +1320,18 @@ export const OrderConfirmationPage: React.FC = () => {
           <div>
             <p className="text-[#64748B]">{isUr ? 'شہر' : 'City'}</p>
             <p className="font-semibold">{order.city}</p>
+          </div>
+          <div>
+            <p className="text-[#64748B]">{isUr ? 'ایڈوانس ڈیلیوری ادائیگی' : 'Advance Delivery'}</p>
+            <p dir="ltr" className="font-semibold font-mono-tabular inline-block">
+              {t('pkr')} {(order.advanceDeliveryPayment ?? order.deliveryCharges ?? 0).toLocaleString()}
+            </p>
+          </div>
+          <div>
+            <p className="text-[#64748B]">{isUr ? 'بقیہ COD رقم' : 'Remaining COD'}</p>
+            <p dir="ltr" className="font-semibold font-mono-tabular inline-block">
+              {t('pkr')} {(order.remainingCodAmount ?? Math.max(0, order.total - (order.deliveryCharges || 0))).toLocaleString()}
+            </p>
           </div>
           <div>
             <p className="text-[#64748B]">{t('total')}</p>

@@ -73,7 +73,7 @@ const IMAGE_ROLES: ProductImageRole[] = [
 ];
 
 const FIVE_STAGE_LABELS = [
-  'Uploading Media',
+  'Preparing Media & Input',
   'Analyzing Product Images',
   'Reading Supplier Details',
   'Generating Product Information',
@@ -172,9 +172,7 @@ function emptyForm(defaultCategorySlug: string, defaultCollectionSlug: string) {
     dupattaDesign: '',
     trouserDesign: '',
     // Commercial (blank unless supplied)
-    wholesalePrice: '',
     retailPrice: '',
-    resellerPrice: '',
     salePrice: '',
     stockQuantity: '',
     lowStockThreshold: '5',
@@ -220,7 +218,7 @@ export const AiProductAssistantTab: React.FC<{
   onProductSaved,
   onAudit,
 }) => {
-  const { user, staffRole, isSuperAdmin, language, categories, collections, tierPricing, showToast, hasStaffPermission } = useApp();
+  const { user, staffRole, isSuperAdmin, language, categories, collections, showToast, hasStaffPermission } = useApp();
 
   const catOptions = useMemo(() => {
     if (allCategories.length > 0) return allCategories;
@@ -365,7 +363,6 @@ export const AiProductAssistantTab: React.FC<{
   // Sync external editingProduct prop (from Catalog "Edit") into Review workspace
   useEffect(() => {
     if (!editingProduct) return;
-    const tp = tierPricing[editingProduct.id];
     setEditingProductId(editingProduct.id);
     setSupplierDetails(editingProduct.originalSupplierDetails || '');
     setVisualAnalysis(editingProduct.aiVisualAnalysis || null);
@@ -467,9 +464,7 @@ export const AiProductAssistantTab: React.FC<{
       backDesign: editingProduct.backDesign || '',
       dupattaDesign: editingProduct.dupattaDesign || '',
       trouserDesign: editingProduct.trouserDesign || '',
-      wholesalePrice: tp?.wholesale?.price ? String(tp.wholesale.price) : '',
       retailPrice: Number(editingProduct.retailPrice) > 0 ? String(editingProduct.retailPrice) : '',
-      resellerPrice: tp?.reseller?.price ? String(tp.reseller.price) : '',
       salePrice: Number(editingProduct.salePrice) > 0 ? String(editingProduct.salePrice) : '',
       stockQuantity: String(editingProduct.stockQuantity ?? ''),
       lowStockThreshold: String(editingProduct.lowStockThreshold ?? 5),
@@ -498,7 +493,7 @@ export const AiProductAssistantTab: React.FC<{
     });
     setInlineEditing(true);
     setStage('review');
-  }, [editingProduct, tierPricing, catOptions]);
+  }, [editingProduct, catOptions]);
 
   const selectedCatObj = catOptions.find((c) => c.slug === form.categorySlug);
   const activeSubOptions = selectedCatObj?.subcategories || [];
@@ -648,18 +643,10 @@ export const AiProductAssistantTab: React.FC<{
       backDesign: ext.backDesign || prev.backDesign,
       dupattaDesign: ext.dupattaDesign || prev.dupattaDesign,
       trouserDesign: ext.trouserDesign || prev.trouserDesign,
-      wholesalePrice:
-        typeof ext.wholesalePrice === 'number' && ext.wholesalePrice > 0
-          ? String(ext.wholesalePrice)
-          : prev.wholesalePrice,
       retailPrice:
         typeof ext.retailPrice === 'number' && ext.retailPrice > 0
           ? String(ext.retailPrice)
           : prev.retailPrice,
-      resellerPrice:
-        typeof ext.resellerPrice === 'number' && ext.resellerPrice > 0
-          ? String(ext.resellerPrice)
-          : prev.resellerPrice,
       salePrice:
         typeof ext.discountPrice === 'number' && ext.discountPrice > 0
           ? String(ext.discountPrice)
@@ -1098,6 +1085,14 @@ export const AiProductAssistantTab: React.FC<{
     }
   };
 
+  const handleRetryAllFailed = async () => {
+    const failedItems = uploadQueue.filter((q) => q.status === 'failed');
+    if (failedItems.length === 0) return;
+    for (const item of failedItems) {
+      await handleRetryQueueItem(item.id);
+    }
+  };
+
   const processIncomingFiles = async (rawFiles: File[]) => {
     const validatedImages: File[] = [];
     const validatedVideos: File[] = [];
@@ -1415,7 +1410,7 @@ export const AiProductAssistantTab: React.FC<{
     setAiErrorBanner(null);
     setAiStageIndex(1);
     setAiStatusStep(FIVE_STAGE_LABELS[0]);
-    setActiveJobStatus('Queued');
+    setActiveJobStatus('Processing');
 
     try {
       const imagePayload = await Promise.all(
@@ -1911,17 +1906,11 @@ export const AiProductAssistantTab: React.FC<{
         },
       };
 
-      const wholesaleNum = parseMoney(form.wholesalePrice);
-      const resellerNum = parseMoney(form.resellerPrice);
-
       const savedId = await saveInventoryProduct(
         editingProductId,
         payload,
         undefined,
-        {
-          wholesalePrice: wholesaleNum > 0 ? wholesaleNum : undefined,
-          resellerPrice: resellerNum > 0 ? resellerNum : undefined,
-        },
+        undefined,
         {
           onProductDocSaved: (persistedId) => {
             setEditingProductId(persistedId);
@@ -2203,17 +2192,29 @@ export const AiProductAssistantTab: React.FC<{
                       ? 'اپلوڈ اسٹیٹس'
                       : 'Upload Status'}
                   </span>
-                  {uploadQueue.some((q) => q.status === 'completed') && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setUploadQueue((prev) => prev.filter((q) => q.status !== 'completed'))
-                      }
-                      className="text-[11px] font-medium text-[#6366F1] hover:underline"
-                    >
-                      {isUr ? 'مکمل صاف کریں' : 'Clear completed'}
-                    </button>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {uploadQueue.some((q) => q.status === 'failed') && (
+                      <button
+                        type="button"
+                        onClick={handleRetryAllFailed}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F06A28] hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{isUr ? 'تمام ناکام دوبارہ کوشش کریں' : 'Retry All Failed'}</span>
+                      </button>
+                    )}
+                    {uploadQueue.some((q) => q.status === 'completed') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUploadQueue((prev) => prev.filter((q) => q.status !== 'completed'))
+                        }
+                        className="text-[11px] font-medium text-[#6366F1] hover:underline"
+                      >
+                        {isUr ? 'مکمل صاف کریں' : 'Clear completed'}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {uploadQueue.map((item) => {
@@ -2525,7 +2526,7 @@ export const AiProductAssistantTab: React.FC<{
               value={supplierDetails}
               onChange={(e) => setSupplierDetails(e.target.value)}
               rows={13}
-              placeholder={`Paste supplier details in any format (English or اردو)...\n\nExample:\nHussain Rehar Velvet Collection 2026\n03 Pieces Unstitched Suit\nShirt: Velvet Micro 9000\nDupatta: Velvet Shawl\nTrouser: Velvet\nNeck: Sequence Embroidered\nFront: Embroidered · Back: Plain · Sleeves: Embroidered\nPrice: Rs. 6,850 · Wholesale Price: Rs. 5,500 · Stock: 20 Pieces`}
+              placeholder={`Paste supplier details in any format (English or اردو)...\n\nExample:\nHussain Rehar Velvet Collection 2026\n03 Pieces Unstitched Suit\nShirt: Velvet Micro 9000\nDupatta: Velvet Shawl\nTrouser: Velvet\nNeck: Sequence Embroidered\nFront: Embroidered · Back: Plain · Sleeves: Embroidered\nPrice: Rs. 6,850 · Stock: 20 Pieces`}
               className="flex-1 w-full min-h-[270px] p-4 text-xs leading-relaxed rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1] resize-y"
             />
           </section>
@@ -3165,7 +3166,7 @@ export const AiProductAssistantTab: React.FC<{
                 </div>
 
                 {/* Commercial Pricing & Stock */}
-                <div className="pt-3 border-t border-[#E5E7EB] dark:border-white/10 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                <div className="pt-3 border-t border-[#E5E7EB] dark:border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
                     <label className="text-[11px] text-[#64748B] block mb-1">Retail Price (PKR) *</label>
                     <input
@@ -3185,28 +3186,6 @@ export const AiProductAssistantTab: React.FC<{
                       value={form.salePrice}
                       onChange={(e) => setForm({ ...form, salePrice: e.target.value })}
                       placeholder="Optional"
-                      className={`${inputCls} font-mono-tabular`}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Wholesale Price</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.wholesalePrice}
-                      onChange={(e) => setForm({ ...form, wholesalePrice: e.target.value })}
-                      placeholder="If supplied"
-                      className={`${inputCls} font-mono-tabular`}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-[#64748B] block mb-1">Reseller Price</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.resellerPrice}
-                      onChange={(e) => setForm({ ...form, resellerPrice: e.target.value })}
-                      placeholder="If supplied"
                       className={`${inputCls} font-mono-tabular`}
                     />
                   </div>
@@ -3283,28 +3262,12 @@ export const AiProductAssistantTab: React.FC<{
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#E5E7EB] dark:border-white/10 text-xs" dir="ltr">
+                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#E5E7EB] dark:border-white/10 text-xs" dir="ltr">
                   <div>
                     <p className="text-[11px] text-[#64748B]">Retail Price</p>
                     <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
                       {Number(form.retailPrice) > 0
                         ? `PKR ${Number(form.retailPrice).toLocaleString()}`
-                        : 'Not Provided'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-[#64748B]">Wholesale Price</p>
-                    <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
-                      {Number(form.wholesalePrice) > 0
-                        ? `PKR ${Number(form.wholesalePrice).toLocaleString()}`
-                        : 'Not Provided'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-[#64748B]">Reseller Price</p>
-                    <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
-                      {Number(form.resellerPrice) > 0
-                        ? `PKR ${Number(form.resellerPrice).toLocaleString()}`
                         : 'Not Provided'}
                     </p>
                   </div>
@@ -3716,8 +3679,6 @@ export const AiProductAssistantTab: React.FC<{
           variants: parsedVariants,
           retailPrice: Number(form.retailPrice) || 0,
           salePrice: Number(form.salePrice) || 0,
-          wholesalePrice: Number(form.wholesalePrice) || undefined,
-          resellerPrice: Number(form.resellerPrice) || undefined,
           stockQuantity: Number(form.stockQuantity) || 0,
           shortDescriptionEn: form.shortDescriptionEn,
           shortDescriptionUr: form.shortDescriptionUr,

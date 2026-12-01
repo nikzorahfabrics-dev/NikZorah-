@@ -21,6 +21,7 @@ import {
   type VisionMediaInput,
 } from './services/productVisionService.js';
 import type { AiProductJobStatus } from '../src/types/nikzorah';
+import { PRIMARY_ADMIN_EMAIL } from '../shared/businessPolicy.js';
 
 const __filename =
   typeof import.meta !== 'undefined' && import.meta.url
@@ -46,7 +47,7 @@ function loadFirebaseConfig(): FirebaseClientConfig {
   }
 }
 
-const firebaseConfig = loadFirebaseConfig();
+export const firebaseConfig = loadFirebaseConfig();
 
 // Cache Google x509 public certs for Firebase ID token cryptographic verification
 let cachedCerts: Record<string, string> = {};
@@ -148,7 +149,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   };
 }
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'nikzorahfabrics@gmail.com';
+const BOOTSTRAPPED_ADMIN_EMAIL = PRIMARY_ADMIN_EMAIL;
 const PRODUCT_STAFF_ROLES = new Set(['super_admin', 'product_manager']);
 
 export type ProductAdminAuthResult =
@@ -251,7 +252,7 @@ export async function verifyProductAdminCaller(
 }
 
 // --- Firestore REST Commit Sync for Persistent Background Jobs ---
-function toFirestoreValue(val: unknown): Record<string, unknown> {
+export function toFirestoreValue(val: unknown): Record<string, unknown> {
   if (val === null || val === undefined) return { nullValue: null };
   if (typeof val === 'string') return { stringValue: val };
   if (typeof val === 'boolean') return { booleanValue: val };
@@ -342,7 +343,7 @@ async function persistAiJobToFirestore(
   }
 }
 
-function fromFirestoreValue(val: unknown): unknown {
+export function fromFirestoreValue(val: unknown): unknown {
   if (!val || typeof val !== 'object') return undefined;
   const v = val as Record<string, unknown>;
   if ('nullValue' in v) return null;
@@ -711,9 +712,9 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
     jobId,
     inputHash,
     createdBy: caller.uid,
-    status: 'Queued',
+    status: 'Processing',
     stageIndex: 1,
-    stageLabel: 'Queued for AI Analysis',
+    stageLabel: 'Preparing Media & Supplier Details',
     cancelled: false,
     cacheHit: false,
     durationMs: 0,
@@ -740,9 +741,9 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
       jobId,
       inputHash,
       createdBy: caller.uid,
-      status: 'Queued',
+      status: 'Processing',
       stageIndex: 1,
-      stageLabel: 'Queued for AI Analysis',
+      stageLabel: 'Preparing Media & Supplier Details',
       supplierDetails,
       mediaItems: mediaItemsSummary,
       cacheHit: false,
@@ -914,7 +915,7 @@ export async function handleRetryAiProductJob(req: Request, res: Response): Prom
   }
 
   job.cancelled = false;
-  job.status = 'Queued';
+  job.status = 'Processing';
   job.stageIndex = 1;
   job.stageLabel = 'Retrying AI Analysis';
   job.errorCode = undefined;

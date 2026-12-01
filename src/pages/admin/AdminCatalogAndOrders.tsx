@@ -33,6 +33,7 @@ import {
   OperationType,
 } from '../../lib/firebase';
 import {
+  publishAdminProduct,
   removeCatalogCategory,
   removeInventoryProduct,
   saveCategoryWithSubcategories,
@@ -1015,16 +1016,7 @@ export const AdminProductsTab: React.FC<{
       }
     }
     try {
-      await saveInventoryProduct(p.id, {
-        published: nextPublished,
-        approvalStatus: nextPublished ? 'approved' : 'draft',
-        ...(nextPublished
-          ? {
-              approvedBy: (user?.uid || '').slice(0, 128),
-              approvedAt: new Date().toISOString().slice(0, 40),
-            }
-          : {}),
-      });
+      await publishAdminProduct(p.id, nextPublished);
       onAudit(
         nextPublished ? 'PUBLISH_PRODUCT' : 'UNPUBLISH_PRODUCT',
         `products/${p.id}`,

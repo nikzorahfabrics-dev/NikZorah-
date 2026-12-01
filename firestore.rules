@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email.lower() == 'nikzorahfabrics@gmail.com';
+      return isVerified() && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
 
     function hasStaffRole(allowedRoles) {
@@ -293,10 +293,11 @@ service cloud.firestore {
       return data.keys().hasAll(['orderNumber', 'userId', 'orderType', 'customerName', 'phone', 'city', 'address', 'items', 'subtotal', 'deliveryCharges', 'total', 'paymentMethod', 'paymentStatus', 'orderStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'orderNumber', 'userId', 'orderType', 'customerName', 'phone', 'email', 'city', 'address',
-          'postalCode', 'deliveryInstructions', 'courier', 'items', 'subtotal', 'discount', 'couponCode',
-          'loyaltyRedeemed', 'deliveryCharges', 'total', 'paymentMethod', 'paymentStatus', 'paymentReference',
-          'bankProofUrl', 'orderStatus', 'tcsConsignmentNumber', 'trackingHistory', 'cancellationRequested',
-          'cancellationReason', 'returnRequested', 'returnReason', 'resellerReferralCode', 'createdAt', 'updatedAt'
+          'postalCode', 'deliveryInstructions', 'courier', 'items', 'totalUnits', 'subtotal', 'discount', 'couponCode',
+          'loyaltyRedeemed', 'deliveryCharges', 'advanceDeliveryPayment', 'remainingCodAmount', 'total',
+          'paymentMethod', 'paymentStatus', 'paymentReference', 'bankProofUrl', 'orderStatus',
+          'tcsConsignmentNumber', 'trackingHistory', 'cancellationRequested', 'cancellationReason',
+          'returnRequested', 'returnReason', 'resellerReferralCode', 'createdAt', 'updatedAt'
         ])
         && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 40
         && isValidId(data.userId)
@@ -310,11 +311,14 @@ service cloud.firestore {
         && optStr(data, 'deliveryInstructions', 400)
         && optStr(data, 'courier', 60)
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
+        && optNum(data, 'totalUnits')
         && data.subtotal is number && data.subtotal >= 0
         && optNum(data, 'discount')
         && optStr(data, 'couponCode', 40)
         && optNum(data, 'loyaltyRedeemed')
         && data.deliveryCharges is number && data.deliveryCharges >= 0
+        && optNum(data, 'advanceDeliveryPayment')
+        && optNum(data, 'remainingCodAmount')
         && data.total is number && data.total >= 0
         && data.paymentMethod in ['COD', 'JazzCash', 'Easypaisa', 'BankTransfer', 'Card', 'Raast']
         && data.paymentStatus in ['Unpaid', 'PendingVerification', 'Paid', 'Failed', 'Refunded']
@@ -388,12 +392,12 @@ service cloud.firestore {
     function isValidReturnRequest(data) {
       return data.keys().hasAll([
           'referenceNumber', 'orderNumber', 'userId', 'customerName', 'phone',
-          'issueType', 'complaintDetails', 'unusedConfirmed', 'within48HoursConfirmed',
+          'issueType', 'complaintDetails', 'unusedConfirmed',
           'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'referenceNumber', 'orderNumber', 'userId', 'customerName', 'phone', 'email',
-          'issueType', 'complaintDetails', 'unusedConfirmed', 'within48HoursConfirmed',
+          'issueType', 'complaintDetails', 'unusedConfirmed', 'within24HoursConfirmed', 'within48HoursConfirmed',
           'photoUrls', 'videoUrls', 'status', 'adminNote', 'createdAt', 'updatedAt'
         ])
         && data.referenceNumber is string && data.referenceNumber.size() >= 4 && data.referenceNumber.size() <= 40
@@ -405,7 +409,9 @@ service cloud.firestore {
         && data.issueType in ['damaged', 'defective', 'wrong_item']
         && data.complaintDetails is string && data.complaintDetails.size() >= 10 && data.complaintDetails.size() <= 3000
         && data.unusedConfirmed is bool
-        && data.within48HoursConfirmed is bool
+        && ((data.keys().hasAny(['within24HoursConfirmed']) && data.within24HoursConfirmed is bool) || (data.keys().hasAny(['within48HoursConfirmed']) && data.within48HoursConfirmed is bool))
+        && optBool(data, 'within24HoursConfirmed')
+        && optBool(data, 'within48HoursConfirmed')
         && (!data.keys().hasAny(['photoUrls']) || (data.photoUrls is list && data.photoUrls.size() <= 6 && (data.photoUrls.size() == 0 || data.photoUrls[0] is string)))
         && (!data.keys().hasAny(['videoUrls']) || (data.videoUrls is list && data.videoUrls.size() <= 2 && (data.videoUrls.size() == 0 || data.videoUrls[0] is string)))
         && data.status in ['submitted', 'acknowledged', 'in_review', 'approved', 'rejected', 'refunded']

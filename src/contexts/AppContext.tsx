@@ -52,6 +52,11 @@ import type {
   UserPrivateProfile,
 } from '../types/nikzorah';
 import { DEFAULT_POLICIES, DEFAULT_PUBLICATION_INFO } from '../data/finalizedPolicies';
+import {
+  PUBLIC_SUPPORT_EMAIL,
+  RETAIL_ONLY_MODE,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../../shared/businessPolicy';
 
 export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
   announcementEn: 'NikZorah · Luxury Pakistani Fabrics & Timeless Watches · Cash on Delivery Nationwide · WhatsApp 03065257564',
@@ -64,13 +69,13 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
     'نک زورا کے ساتھ خالص پاکستانی فیبرکس، ان سٹچڈ سوٹ اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔',
   logoUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg',
   whatsappNumber: OFFICIAL_WHATSAPP,
-  contactEmail: 'nikzorahfabrics@gmail.com',
+  contactEmail: PUBLIC_SUPPORT_EMAIL,
   aboutUsEn:
     'NikZorah is an official Pakistani fashion and lifestyle store dedicated to fine unstitched fabrics and timeless wristwatches, crafted for effortless everyday elegance.',
   aboutUsUr:
     'نک زورا پاکستان کا ایک معیاری آن لائن فیشن اسٹور ہے جو خالص فیبرکس اور لگژری گھڑیوں کے لیے جانا جاتا ہے۔',
-  shippingFeePkr: 250,
-  freeShippingThresholdPkr: 10000,
+  shippingFeePkr: STANDARD_DELIVERY_CHARGE_PKR,
+  freeShippingThresholdPkr: 0,
   loyaltyEarnRate: 1,
   manualCourierOptions: DEFAULT_MANUAL_COURIER_OPTIONS,
   featureFlags: DEFAULT_FEATURE_FLAGS,
@@ -469,12 +474,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user?.uid, user?.emailVerified, user?.email]);
 
   const isApprovedWholesale = useMemo(
-    () => Boolean(user?.emailVerified && userAccount?.accountType === 'wholesale' && userAccount?.approvalStatus === 'approved'),
+    () =>
+      !RETAIL_ONLY_MODE &&
+      Boolean(user?.emailVerified && userAccount?.accountType === 'wholesale' && userAccount?.approvalStatus === 'approved'),
     [user, userAccount]
   );
 
   const isApprovedReseller = useMemo(
-    () => Boolean(user?.emailVerified && userAccount?.accountType === 'reseller' && userAccount?.approvalStatus === 'approved'),
+    () =>
+      !RETAIL_ONLY_MODE &&
+      Boolean(user?.emailVerified && userAccount?.accountType === 'reseller' && userAccount?.approvalStatus === 'approved'),
     [user, userAccount]
   );
 
@@ -578,9 +587,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Load trade tier pricing in parallel batches ONLY if authorized wholesale/reseller/staff
+  // Load trade tier pricing ONLY if Retail-Only mode is disabled and user is authorized wholesale/reseller/staff
   useEffect(() => {
-    if (products.length === 0) return;
+    if (RETAIL_ONLY_MODE || products.length === 0) {
+      setTierPricing({});
+      return;
+    }
     if (!isApprovedWholesale && !isApprovedReseller && !isAnyStaff) {
       setTierPricing({});
       return;
@@ -758,21 +770,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const getEffectivePrice = (product: ProductDoc) => {
-    const tiers = tierPricing[product.id];
-    if (isApprovedWholesale && tiers?.wholesale) {
-      return {
-        price: tiers.wholesale.price,
-        originalPrice: product.retailPrice,
-        tier: 'wholesale' as const,
-      };
-    }
-    if (isApprovedReseller && tiers?.reseller) {
-      return {
-        price: tiers.reseller.price,
-        originalPrice: product.retailPrice,
-        tier: 'reseller' as const,
-        suggestedSellingPrice: tiers.reseller.suggestedSellingPrice,
-      };
+    if (!RETAIL_ONLY_MODE) {
+      const tiers = tierPricing[product.id];
+      if (isApprovedWholesale && tiers?.wholesale) {
+        return {
+          price: tiers.wholesale.price,
+          originalPrice: product.retailPrice,
+          tier: 'wholesale' as const,
+        };
+      }
+      if (isApprovedReseller && tiers?.reseller) {
+        return {
+          price: tiers.reseller.price,
+          originalPrice: product.retailPrice,
+          tier: 'reseller' as const,
+          suggestedSellingPrice: tiers.reseller.suggestedSellingPrice,
+        };
+      }
     }
     const hasSale = typeof product.salePrice === 'number' && product.salePrice > 0 && product.salePrice < product.retailPrice;
     return {

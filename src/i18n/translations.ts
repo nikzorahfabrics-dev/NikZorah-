@@ -79,7 +79,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     color: 'Color',
     sizeOption: 'Size / Option',
     viewFullDetails: 'View Full Product Details',
-    freeShippingUnlocked: 'You qualify for complimentary nationwide Cash on Delivery shipping.',
+    freeShippingUnlocked: 'Free nationwide delivery unlocked (5+ items total)! Delivery PKR 0 · Remaining via COD.',
     relatedProducts: 'You May Also Like',
   },
   ur: {
@@ -160,7 +160,7 @@ export const TRANSLATIONS: Record<Language, Record<string, string>> = {
     color: 'رنگ',
     sizeOption: 'سائز / آپشن',
     viewFullDetails: 'پروڈکٹ کی مکمل تفصیل دیکھیں',
-    freeShippingUnlocked: 'آپ ملک بھر میں مفت کیش آن ڈلیوری شپنگ کے اہل ہیں۔',
+    freeShippingUnlocked: '5 یا اس سے زائد مصنوعات پر ملک بھر میں مفت ڈلیوری ان لاک ہو گئی ہے (ڈلیوری چارجز 0 روپے · باقی کیش آن ڈلیوری)۔',
     relatedProducts: 'آپ کو یہ بھی پسند آ سکتے ہیں',
   },
 };

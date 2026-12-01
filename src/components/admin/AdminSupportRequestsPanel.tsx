@@ -25,7 +25,7 @@ export const AdminSupportRequestsPanel: React.FC<{
 
   return (
     <div className="space-y-6">
-      {/* Return & Refund Requests (with 48h Photo/Video Evidence) */}
+      {/* Return & Refund Requests (with 24h Photo/Video Evidence) */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
@@ -36,7 +36,7 @@ export const AdminSupportRequestsPanel: React.FC<{
             </span>
           </h3>
           <span className="text-[11px] text-[#64748B]">
-            {isUr ? '48 گھنٹے نقصان/غلط آئٹم کی تصدیق' : '48-hour damaged/defective/wrong item verification'}
+            {isUr ? '24 گھنٹے نقصان/غلط آئٹم کی تصدیق' : '24-hour damaged/defective/wrong item verification'}
           </span>
         </div>
 
@@ -57,7 +57,7 @@ export const AdminSupportRequestsPanel: React.FC<{
                       {req.customerName} · {req.phone} · Issue: <span className="capitalize font-medium">{req.issueType.replace('_', ' ')}</span>
                     </p>
                     <p className="text-[11px] text-[#64748B]">
-                      48h Confirmed: {req.within48HoursConfirmed ? 'Yes' : 'No'} · Unused Confirmed: {req.unusedConfirmed ? 'Yes' : 'No'}
+                      24h Confirmed: {(req.within24HoursConfirmed ?? req.within48HoursConfirmed) ? 'Yes' : 'No'} · Unused Confirmed: {req.unusedConfirmed ? 'Yes' : 'No'}
                     </p>
                   </div>
                   <select

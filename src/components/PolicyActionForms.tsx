@@ -78,7 +78,7 @@ export const ReturnRefundRequestForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang
   const [email, setEmail] = useState(privateProfile?.email || user?.email || '');
   const [issueType, setIssueType] = useState<'damaged' | 'defective' | 'wrong_item'>('damaged');
   const [complaintDetails, setComplaintDetails] = useState('');
-  const [within48Hours, setWithin48Hours] = useState(false);
+  const [within24Hours, setWithin24Hours] = useState(false);
   const [unusedConfirmed, setUnusedConfirmed] = useState(false);
 
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
@@ -176,8 +176,8 @@ export const ReturnRefundRequestForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang
       showToast('Please verify your email address before submitting under your account.', 'error');
       return;
     }
-    if (!within48Hours || !unusedConfirmed) {
-      showToast('Please confirm the 48-hour reporting window and unused/unwashed condition.', 'error');
+    if (!within24Hours || !unusedConfirmed) {
+      showToast('Please confirm the 24-hour reporting window and unused/unwashed condition.', 'error');
       return;
     }
     if (complaintDetails.trim().length < 10) {
@@ -199,7 +199,7 @@ export const ReturnRefundRequestForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang
         issueType,
         complaintDetails: complaintDetails.trim(),
         unusedConfirmed,
-        within48HoursConfirmed: within48Hours,
+        within24HoursConfirmed: within24Hours,
         photoUrls: photoUrls.slice(0, 6),
         videoUrls: videoUrls.slice(0, 2),
         status: 'submitted' as const,
@@ -224,7 +224,7 @@ export const ReturnRefundRequestForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang
   };
 
   return (
-    <div id="return-request-form" className="rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5">
+    <div id="return-request-form" tabIndex={-1} className="scroll-mt-24 sm:scroll-mt-28 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5 focus:outline-none">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#26313E] pb-4">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-xl bg-[#FFF7ED] dark:bg-[#F06A28]/15 text-[#F06A28] flex items-center justify-center shrink-0">
@@ -236,8 +236,8 @@ export const ReturnRefundRequestForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang
             </h2>
             <p className={`text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 ${isUr ? 'font-urdu-policy' : ''}`} dir={isUr ? 'rtl' : 'ltr'}>
               {isUr
-                ? 'صرف خراب، ناقص یا غلط ڈیلیور شدہ پروڈکٹ کی شکایت پارسل وصولی کے 48 گھنٹوں کے اندر درج کروائیں۔'
-                : 'Report damaged, defective, or incorrectly delivered items within 48 hours of parcel receipt with clear photos and video.'}
+                ? 'صرف خراب، ناقص یا غلط ڈیلیور شدہ پروڈکٹ کی شکایت پارسل وصولی کے 24 گھنٹوں کے اندر درج کروائیں۔'
+                : 'Report damaged, defective, or incorrectly delivered items within 24 hours of parcel receipt with clear photos and video.'}
             </p>
           </div>
         </div>
@@ -480,14 +480,14 @@ export const ReturnRefundRequestForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang
             <input
               type="checkbox"
               required
-              checked={within48Hours}
-              onChange={(e) => setWithin48Hours(e.target.checked)}
+              checked={within24Hours}
+              onChange={(e) => setWithin24Hours(e.target.checked)}
               className="mt-0.5 accent-[#F06A28]"
             />
             <span>
               {isUr
-                ? 'میں تصدیق کرتا ہوں کہ پارسل وصول کرنے کے 48 گھنٹوں کے اندر شکایت درج کروا رہا ہوں۔'
-                : 'I am reporting this issue within 48 hours of receiving the parcel.'}
+                ? 'میں تصدیق کرتا ہوں کہ پارسل وصول کرنے کے 24 گھنٹوں کے اندر شکایت درج کروا رہا ہوں۔'
+                : 'I am reporting this issue within 24 hours of receiving the parcel.'}
             </span>
           </label>
           <label className="flex items-start gap-2.5 cursor-pointer">
@@ -660,7 +660,7 @@ export const PreDispatchCancellationForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ 
   };
 
   return (
-    <div id="cancellation-request-form" className="rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5">
+    <div id="cancellation-request-form" tabIndex={-1} className="scroll-mt-24 sm:scroll-mt-28 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5 focus:outline-none">
       <div className="flex items-start gap-3 border-b border-[#E5E7EB] dark:border-[#26313E] pb-4">
         <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
           <Ban className="w-4 h-4" />
@@ -900,7 +900,7 @@ export const CustomerComplaintForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang =
   };
 
   return (
-    <div id="customer-complaint-form" className="rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5">
+    <div id="customer-complaint-form" tabIndex={-1} className="scroll-mt-24 sm:scroll-mt-28 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-6 space-y-5 focus:outline-none">
       <div className="flex items-start gap-3 border-b border-[#E5E7EB] dark:border-[#26313E] pb-4">
         <div className="w-9 h-9 rounded-xl bg-[#EEF2FF] dark:bg-[#6366F1]/20 text-[#3B5BDB] dark:text-[#818CF8] flex items-center justify-center shrink-0">
           <FileWarning className="w-4 h-4" />

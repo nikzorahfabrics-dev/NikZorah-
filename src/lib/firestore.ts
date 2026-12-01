@@ -16,6 +16,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   extractFirebaseErrorCode,
   formatFirestoreErrorMessage,
@@ -24,6 +25,7 @@ import {
 } from './firebase';
 import { DEFAULT_CATEGORIES } from '../i18n/translations';
 import type { CategoryDoc, ProductDoc, SubcategoryDoc } from '../types/nikzorah';
+import { RETAIL_ONLY_MODE } from '../../shared/businessPolicy';
 
 export const PRODUCTS_COLLECTION = 'products';
 export const CATEGORIES_COLLECTION = 'categories';
@@ -500,6 +502,66 @@ export function validateProductPayloadForRules(
   return { valid: true };
 }
 
+export async function approveAdminProduct(productId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('[unauthenticated] Please sign in as Admin before approving products.');
+  }
+  const token = await user.getIdToken();
+  const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/approve`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    success?: boolean;
+    error?: string;
+    code?: string;
+    failedField?: string;
+  };
+  if (!resp.ok || !data.success) {
+    throw new Error(
+      `[${data.code || `HTTP_${resp.status}`}] ${data.error || 'Failed to approve product.'}${
+        data.failedField ? ` (${data.failedField})` : ''
+      }`
+    );
+  }
+}
+
+export async function publishAdminProduct(productId: string, published: boolean): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('[unauthenticated] Please sign in as Admin before changing publish state.');
+  }
+  const token = await user.getIdToken();
+  const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/publish`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ published }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    success?: boolean;
+    error?: string;
+    code?: string;
+    failedField?: string;
+  };
+  if (!resp.ok || !data.success) {
+    throw new Error(
+      `[${data.code || `HTTP_${resp.status}`}] ${data.error || 'Failed to update publish status.'}${
+        data.failedField ? ` (${data.failedField})` : ''
+      }`
+    );
+  }
+}
+
 export async function saveInventoryProduct(
   productId: string | null,
   payload: Record<string, unknown>,
@@ -516,160 +578,92 @@ export async function saveInventoryProduct(
   const docPath = productId ? `${PRODUCTS_COLLECTION}/${productId}` : PRODUCTS_COLLECTION;
   const diag = options?.diagnosticContext;
 
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('[unauthenticated] Authentication session missing. Please sign in again before saving.');
+  }
+
+  // Strip any wholesale/reseller keys in retail-only mode before validation/submission
+  if (RETAIL_ONLY_MODE) {
+    delete cleanPayload.wholesalePrice;
+    delete cleanPayload.resellerPrice;
+  }
+
   try {
-    if (productId) {
-      const docRef = doc(db, PRODUCTS_COLLECTION, productId);
-      const legacyCleanup: Record<string, unknown> = {};
-      const cleanedLegacyKeys: string[] = [];
-      const cleanedNullKeys: string[] = [];
-      let needsCreatedAtBackfill = false;
-      let existingData: Record<string, unknown> | null = null;
-
-      try {
-        const existingSnap = await getDoc(docRef);
-        if (existingSnap.exists()) {
-          existingData = existingSnap.data() as Record<string, unknown>;
-          if (!isFirestoreTimestampLike(existingData.createdAt)) {
-            needsCreatedAtBackfill = true;
-          }
-          for (const existingKey of Object.keys(existingData)) {
-            if (!PRODUCT_ALLOWED_FIELDS.has(existingKey)) {
-              legacyCleanup[existingKey] = deleteField();
-              cleanedLegacyKeys.push(existingKey);
-            } else if (existingData[existingKey] === null && !(existingKey in cleanPayload)) {
-              legacyCleanup[existingKey] = deleteField();
-              cleanedNullKeys.push(existingKey);
-            }
-          }
-        }
-      } catch (preReadErr) {
-        console.warn('[ProductSaveTrace] update_preread_skipped', {
-          docPath,
-          errorCode: extractFirebaseErrorCode(preReadErr),
-          error: preReadErr instanceof Error ? preReadErr.message : String(preReadErr),
-        });
-      }
-
-      if (existingData) {
-        const mergedCandidate: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(existingData)) {
-          if (
-            PRODUCT_ALLOWED_FIELDS.has(k) &&
-            v !== null &&
-            k !== 'createdAt' &&
-            k !== 'updatedAt'
-          ) {
-            mergedCandidate[k] = v;
-          }
-        }
-        Object.assign(mergedCandidate, cleanPayload);
-        const validation = validateProductPayloadForRules(mergedCandidate, {
-          requireAllRequiredFields: true,
-        });
-        console.info('[ProductSaveTrace]', {
-          stage: 'payload_validation',
-          operation: op,
-          docPath,
-          needsCreatedAtBackfill,
-          cleanedLegacyKeys,
-          cleanedNullKeys,
-          payloadKeys: Object.keys(cleanPayload),
-          validation,
-        });
-        if (!validation.valid) {
-          throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
-        }
-      } else {
-        const validation = validateProductPayloadForRules(cleanPayload, {
-          requireAllRequiredFields: false,
-        });
-        console.info('[ProductSaveTrace]', {
-          stage: 'payload_validation',
-          operation: op,
-          docPath,
-          payloadKeys: Object.keys(cleanPayload),
-          validation,
-        });
-        if (!validation.valid) {
-          throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
-        }
-      }
-
-      await updateDoc(docRef, {
-        ...cleanPayload,
-        ...legacyCleanup,
-        ...(needsCreatedAtBackfill ? { createdAt: serverTimestamp() } : {}),
-        updatedAt: serverTimestamp(),
-      });
-      console.info('[ProductSaveTrace]', {
-        stage: 'firestore_write_success',
-        operation: op,
-        docPath,
-        savedId: productId,
-      });
-      options?.onProductDocSaved?.(productId);
-    } else {
-      const validation = validateProductPayloadForRules(cleanPayload, {
-        requireAllRequiredFields: true,
-      });
-      console.info('[ProductSaveTrace]', {
-        stage: 'payload_validation',
-        operation: op,
-        docPath,
-        payloadKeys: Object.keys(cleanPayload),
-        code: cleanPayload.code,
-        categorySlug: cleanPayload.categorySlug,
-        retailPrice: cleanPayload.retailPrice,
-        stockQuantity: cleanPayload.stockQuantity,
-        published: cleanPayload.published,
-        approvalStatus: cleanPayload.approvalStatus,
-        imagesCount: Array.isArray(cleanPayload.images) ? cleanPayload.images.length : 0,
-        featuresCount: Array.isArray(cleanPayload.features) ? cleanPayload.features.length : 0,
-        validation,
-      });
-      if (!validation.valid) {
-        throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
-      }
-
-      const refDoc = await addDoc(collection(db, PRODUCTS_COLLECTION), {
-        ...cleanPayload,
-        salesCount: 0,
-        viewsCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      savedId = refDoc.id;
-      console.info('[ProductSaveTrace]', {
-        stage: 'firestore_write_success',
-        operation: op,
-        docPath: `${PRODUCTS_COLLECTION}/${savedId}`,
-        savedId,
-      });
-      options?.onProductDocSaved?.(savedId);
+    const validation = validateProductPayloadForRules(cleanPayload, {
+      requireAllRequiredFields: !productId,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
     }
+
+    const idToken = await currentUser.getIdToken();
+    const idempotencyKey = `prod_${productId || 'new'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const endpoint = productId
+      ? `/api/admin/products/${encodeURIComponent(productId)}`
+      : '/api/admin/products';
+
+    const resp = await fetch(endpoint, {
+      method: productId ? 'PUT' : 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-idempotency-key': idempotencyKey,
+      },
+      body: JSON.stringify({ product: cleanPayload, idempotencyKey }),
+    });
+
+    const rawText = await resp.text();
+    let parsed: {
+      success?: boolean;
+      id?: string;
+      error?: string;
+      code?: string;
+      failedField?: string;
+    } = {};
+    try {
+      parsed = JSON.parse(rawText) as typeof parsed;
+    } catch {
+      throw new Error(`[HTTP_${resp.status}] Unexpected non-JSON response from product save endpoint.`);
+    }
+
+    if (!resp.ok || !parsed.success || !parsed.id) {
+      const code = parsed.code || `HTTP_${resp.status}`;
+      const fieldHint = parsed.failedField ? ` (Field: ${parsed.failedField})` : '';
+      const details = parsed.error || `Failed to save product (HTTP ${resp.status}).`;
+      throw new Error(`[${code}] ${details}${fieldHint}`);
+    }
+
+    savedId = parsed.id;
+    options?.onProductDocSaved?.(savedId);
   } catch (err) {
     const firebaseCode = extractFirebaseErrorCode(err);
     const firebaseMessage = err instanceof Error ? err.message : String(err);
     console.error('[ProductSaveError]', {
-      stage: 'firestore_write_failed',
+      stage: 'api_product_save_failed',
       firebaseCode,
       firebaseMessage,
       operation: op,
       path: docPath,
-      uid: diag?.uid ?? null,
-      email: diag?.email ?? null,
-      emailVerified: diag?.emailVerified ?? null,
+      uid: diag?.uid ?? currentUser.uid ?? null,
+      email: diag?.email ?? currentUser.email ?? null,
+      emailVerified: diag?.emailVerified ?? currentUser.emailVerified ?? null,
       isSuperAdmin: diag?.isSuperAdmin ?? null,
       staffRole: diag?.staffRole ?? null,
       hasProductManagerPermission: diag?.hasProductManagerPermission ?? null,
     });
     if (
-      firebaseMessage.startsWith('[invalid-product-payload]') ||
-      firebaseMessage.startsWith('[missing-required-field]')
+      firebaseMessage.startsWith('[') ||
+      firebaseMessage.startsWith('Failed to')
     ) {
       throw err;
     }
     handleFirestoreError(err, op, docPath);
+  }
+
+  if (RETAIL_ONLY_MODE) {
+    return savedId as string;
   }
 
   const wholesalePrice =
@@ -714,7 +708,7 @@ export async function saveInventoryProduct(
       firebaseMessage: tierErr instanceof Error ? tierErr.message : String(tierErr),
     });
     throw new Error(
-      `Product saved (ID: ${savedId}), but wholesale/reseller trade pricing failed to save: ${formatFirestoreErrorMessage(
+      `Product saved (ID: ${savedId}), but tier pricing failed to save: ${formatFirestoreErrorMessage(
         tierErr
       )}`
     );

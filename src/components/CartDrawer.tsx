@@ -3,6 +3,11 @@ import { Link } from 'react-router-dom';
 import { X, Trash2, Plus, Minus, ShoppingBag, Bookmark } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { SafeImage } from './SafeImage';
+import {
+  calculateCheckoutBreakdown,
+  FREE_DELIVERY_MIN_TOTAL_UNITS,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../../shared/businessPolicy';
 
 export const CartDrawer: React.FC = () => {
   const {
@@ -12,16 +17,15 @@ export const CartDrawer: React.FC = () => {
     updateCartQty,
     removeFromCart,
     saveForLater,
-    publicSettings,
     language,
     t,
   } = useApp();
 
   if (!cartDrawerOpen) return null;
 
-  const subtotal = cart.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
-  const freeThreshold = publicSettings.freeShippingThresholdPkr || 10000;
-  const remainingForFree = Math.max(0, freeThreshold - subtotal);
+  const breakdown = calculateCheckoutBreakdown(cart);
+  const subtotal = breakdown.productTotal;
+  const remainingUnits = breakdown.unitsNeededForFreeDelivery;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/45">
@@ -45,7 +49,7 @@ export const CartDrawer: React.FC = () => {
 
         {subtotal > 0 && (
           <div className="px-6 py-2.5 bg-[#F8F9FB] dark:bg-[#161D24] border-b border-[#E5E7EB] dark:border-[#26313E] text-xs">
-            {remainingForFree === 0 ? (
+            {remainingUnits === 0 ? (
               <p className="text-emerald-700 dark:text-emerald-400 font-medium">
                 {t('freeShippingUnlocked')}
               </p>
@@ -53,19 +57,19 @@ export const CartDrawer: React.FC = () => {
               <p className="text-[#64748B] dark:text-[#94A3B8]">
                 {language === 'ur' ? (
                   <>
-                    مفت شپنگ کے لیے مزید{' '}
+                    مفت ڈیلیوری کے لیے مزید{' '}
                     <strong className="font-mono-tabular text-[#1E242B] dark:text-white">
-                      PKR {remainingForFree.toLocaleString()}
+                      {remainingUnits}
                     </strong>{' '}
-                    کی خریداری کریں۔
+                    آئٹم شامل کریں ({FREE_DELIVERY_MIN_TOTAL_UNITS}+ پروڈکٹس پر مفت، ورنہ PKR {STANDARD_DELIVERY_CHARGE_PKR})۔
                   </>
                 ) : (
                   <>
                     Add{' '}
                     <strong className="font-mono-tabular text-[#1E242B] dark:text-white">
-                      PKR {remainingForFree.toLocaleString()}
+                      {remainingUnits}
                     </strong>{' '}
-                    more for free shipping.
+                    more item(s) for Free Delivery ({FREE_DELIVERY_MIN_TOTAL_UNITS}+ items total · PKR {STANDARD_DELIVERY_CHARGE_PKR} standard).
                   </>
                 )}
               </p>
@@ -163,11 +167,19 @@ export const CartDrawer: React.FC = () => {
 
         {cart.length > 0 && (
           <div className="p-6 border-t border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] dark:bg-[#161D24] space-y-3">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#64748B] dark:text-[#94A3B8]">{t('subtotal')}</span>
-              <span className="font-mono-tabular font-bold text-base">
-                {t('pkr')} {subtotal.toLocaleString()}
-              </span>
+            <div className="space-y-1.5 text-sm">
+              <div className="flex items-center justify-between text-xs text-[#64748B] dark:text-[#94A3B8]">
+                <span>{t('delivery')} ({breakdown.totalUnits} {language === 'ur' ? 'آئٹمز' : 'items'})</span>
+                <span dir="ltr" className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                  {breakdown.deliveryCharges === 0 ? (language === 'ur' ? 'مفت' : 'Free') : `${t('pkr')} ${breakdown.deliveryCharges}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#64748B] dark:text-[#94A3B8]">{t('subtotal')}</span>
+                <span className="font-mono-tabular font-bold text-base">
+                  {t('pkr')} {subtotal.toLocaleString()}
+                </span>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <Link

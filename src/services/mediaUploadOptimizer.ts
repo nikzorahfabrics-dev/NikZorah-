@@ -12,7 +12,10 @@ export const MAX_IMAGE_BYTES = 18 * 1024 * 1024; // 18 MB untouched original lim
 export const MAX_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB original video limit
 export const MAX_VISION_VIDEO_INLINE_BYTES = 5 * 1024 * 1024; // Send keyframes instead of large videos
 export const SERVERLESS_SAFE_IMAGE_BYTES = 3.6 * 1024 * 1024; // Safe margin under Vercel 4.5 MB gateway cap
-export const CHUNK_THRESHOLD_BYTES = 16 * 1024 * 1024; // Use chunked transfer above 16 MB
+export const CLIENT_FAST_IMAGE_THRESHOLD_BYTES = 300 * 1024; // Pre-optimize heavy photos above 300 KB to WebP
+export const CLIENT_TARGET_IMAGE_BYTES = 1.8 * 1024 * 1024; // Target ~1.8 MB WebP payload
+export const VERCEL_SERVERLESS_BODY_CAP_BYTES = 4.2 * 1024 * 1024; // Safe single-request cap on serverless hosts
+export const CHUNK_THRESHOLD_BYTES = 16 * 1024 * 1024; // Use chunked transfer above 16 MB on persistent hosts
 export const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB chunks (well below 32 MB proxy limit)
 export const UPLOAD_CONCURRENCY_IMAGES = 3;
 export const UPLOAD_CONCURRENCY_VIDEOS = 2;
@@ -594,11 +597,17 @@ function sendXhrFormData(
 function isVercelHostedOrigin(): boolean {
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname.toLowerCase();
-  return host.endsWith('.vercel.app') || host.endsWith('.vercel.sh');
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') return false;
+  return host.endsWith('.vercel.app') || host.endsWith('.vercel.sh') || !host.endsWith('.run.app');
 }
 
-async function optimizeImageUnderBytes(file: File, targetBytes = SERVERLESS_SAFE_IMAGE_BYTES): Promise<File> {
-  if (file.size <= targetBytes) return file;
+async function optimizeImageUnderBytes(
+  file: File,
+  targetBytes = CLIENT_TARGET_IMAGE_BYTES
+): Promise<File> {
+  if (file.size <= CLIENT_FAST_IMAGE_THRESHOLD_BYTES && file.type === 'image/webp') {
+    return file;
+  }
   return new Promise((resolve) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
@@ -610,12 +619,12 @@ async function optimizeImageUnderBytes(file: File, targetBytes = SERVERLESS_SAFE
       try {
         const w0 = img.naturalWidth || img.width || 1200;
         const h0 = img.naturalHeight || img.height || 1200;
-        const maxSide = 2200;
+        const maxSide = 2048;
         const baseScale = Math.min(1, maxSide / Math.max(w0, h0));
-        const qualities = [0.92, 0.85, 0.78, 0.7];
+        const qualities = [0.85, 0.78, 0.72, 0.65];
 
         for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
-          const dimFactor = qIdx === 3 ? 0.82 : 1;
+          const dimFactor = qIdx === 3 ? 0.8 : 1;
           const w = Math.max(1, Math.round(w0 * baseScale * dimFactor));
           const h = Math.max(1, Math.round(h0 * baseScale * dimFactor));
           const canvas = document.createElement('canvas');
@@ -629,6 +638,10 @@ async function optimizeImageUnderBytes(file: File, targetBytes = SERVERLESS_SAFE
             canvas.toBlob((b) => res(b), 'image/webp', qualities[qIdx])
           );
           if (blob && (blob.size <= targetBytes || qIdx === qualities.length - 1)) {
+            if (file.size <= SERVERLESS_SAFE_IMAGE_BYTES && blob.size >= file.size) {
+              resolve(file);
+              return;
+            }
             const cleanBase = file.name.replace(/\.[^.]+$/, '') || 'image';
             resolve(new File([blob], `${cleanBase}.webp`, { type: 'image/webp' }));
             return;
@@ -645,6 +658,58 @@ async function optimizeImageUnderBytes(file: File, targetBytes = SERVERLESS_SAFE
   });
 }
 
+async function tryCheckDuplicateMedia(
+  sha256: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<(NormalizedBackendMediaData & { deduplicated: boolean }) | null> {
+  if (!/^[a-f0-9]{64}$/i.test(sha256)) return null;
+  try {
+    const res = await fetch('/api/media/check-duplicate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ sha256: sha256.toLowerCase() }),
+      signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      exists?: boolean;
+      media?: Partial<NormalizedBackendMediaData> & {
+        originalUrl?: string;
+        thumbUrl?: string;
+        createdAt?: string;
+      };
+    };
+    if (!json?.exists || !json.media) return null;
+    const m = json.media;
+    const resolvedUrl = m.originalUrl || m.url || '';
+    const resolvedHash = m.hash || sha256.toLowerCase();
+    if (!resolvedUrl) return null;
+    return {
+      fileName: m.fileName || 'existing-media',
+      url: resolvedUrl,
+      originalUrl: resolvedUrl,
+      thumbUrl: m.thumbUrl || resolvedUrl,
+      storageKey: m.storageKey || '',
+      hash: resolvedHash,
+      kind: (m.kind || 'image') as 'image' | 'video',
+      mimeType: m.mimeType || 'image/webp',
+      size: Number(m.sizeBytes ?? m.size ?? 0),
+      sizeBytes: Number(m.sizeBytes ?? m.size ?? 0),
+      thumbSizeBytes: m.thumbSizeBytes,
+      thumbnailStatus: m.thumbnailStatus,
+      uploadedAt: m.createdAt || m.uploadedAt,
+      deduplicated: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function uploadSingleRequestWithAuthRetry(
   file: File,
   kind: 'image' | 'video',
@@ -656,8 +721,11 @@ async function uploadSingleRequestWithAuthRetry(
   }
 ): Promise<NormalizedBackendMediaData & { deduplicated: boolean }> {
   let uploadCandidate = file;
-  if (kind === 'image' && isVercelHostedOrigin() && file.size > SERVERLESS_SAFE_IMAGE_BYTES) {
-    uploadCandidate = await optimizeImageUnderBytes(file, SERVERLESS_SAFE_IMAGE_BYTES);
+  if (kind === 'image' && file.size > CLIENT_FAST_IMAGE_THRESHOLD_BYTES) {
+    uploadCandidate = await optimizeImageUnderBytes(file, CLIENT_TARGET_IMAGE_BYTES);
+    if (uploadCandidate.size > SERVERLESS_SAFE_IMAGE_BYTES) {
+      uploadCandidate = await optimizeImageUnderBytes(uploadCandidate, SERVERLESS_SAFE_IMAGE_BYTES);
+    }
   }
 
   const buildForm = (targetFile: File) => {
@@ -708,6 +776,15 @@ async function uploadSingleRequestWithAuthRetry(
 
   let attempt = 1;
   let token = await getFreshAuthToken(false);
+
+  const candidateHash = await computeFileSha256(uploadCandidate);
+  const existingDup = await tryCheckDuplicateMedia(candidateHash, token, options.signal);
+  if (existingDup) {
+    const resolvedBytes = existingDup.sizeBytes || uploadCandidate.size;
+    options.onProgress?.(resolvedBytes, resolvedBytes, 100, 0);
+    return existingDup;
+  }
+
   let res = await attemptUpload(token, attempt, uploadCandidate);
 
   if (res.status === 401) {
@@ -852,10 +929,25 @@ async function uploadMediaAdaptive(
     onStageChange?: (stage: 'uploading' | 'processing') => void;
   }
 ): Promise<NormalizedBackendMediaData & { deduplicated: boolean }> {
-  const effectiveThreshold = isVercelHostedOrigin()
-    ? SERVERLESS_SAFE_IMAGE_BYTES
-    : CHUNK_THRESHOLD_BYTES;
-  if (file.size > effectiveThreshold && !(kind === 'image' && isVercelHostedOrigin())) {
+  const onServerless = isVercelHostedOrigin();
+  if (kind === 'video' && onServerless && file.size > VERCEL_SERVERLESS_BODY_CAP_BYTES) {
+    throw new Error(
+      `Video "${file.name}" (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds the 4.2 MB serverless upload limit on Vercel. Compress or trim the video under 4 MB before uploading.`
+    );
+  }
+  if (!onServerless && file.size > CHUNK_THRESHOLD_BYTES) {
+    try {
+      const token = await getFreshAuthToken(false);
+      const sha = await computeFileSha256(file);
+      const existingDup = await tryCheckDuplicateMedia(sha, token, options.signal);
+      if (existingDup) {
+        const resolvedBytes = existingDup.sizeBytes || file.size;
+        options.onProgress?.(resolvedBytes, resolvedBytes, 100, 0);
+        return existingDup;
+      }
+    } catch {
+      // Proceed with chunked upload if pre-check fails
+    }
     return uploadChunkedWithAuthRetry(file, kind, options);
   }
   return uploadSingleRequestWithAuthRetry(file, kind, options);

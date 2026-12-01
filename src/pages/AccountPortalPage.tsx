@@ -668,7 +668,7 @@ export const AccountPortalPage: React.FC<{
                           to="/return-policy#return-request-form"
                           className="px-3 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 dark:text-amber-400"
                         >
-                          {isUr ? 'واپسی / تصویر ثبوت جمع کریں (48 گھنٹے)' : 'Submit Return / Photo Evidence (48h)'}
+                          {isUr ? 'واپسی / تصویر ثبوت جمع کریں (24 گھنٹے)' : 'Submit Return / Photo Evidence (24h)'}
                         </Link>
                       )}
                     </div>
@@ -841,8 +841,8 @@ export const AccountPortalPage: React.FC<{
                 </h1>
                 <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
                   {isUr
-                    ? 'غیر سلے ہوئے کپڑے صرف خراب، ناقص یا غلط ہونے کی صورت میں واپسی کے اہل ہیں، بشرطیکہ ڈیلیوری کے 48 گھنٹوں کے اندر تصاویر/ویڈیو کے ساتھ اور غیر استعمال شدہ حالت میں رپورٹ کیا جائے۔ منظور شدہ کیش آن ڈیلیوری ریفنڈ تصدیق کے بعد 3 تا 5 کاروباری دنوں میں بینک ٹرانسفر کے ذریعے ادا کیے جاتے ہیں۔'
-                    : 'Unstitched fabrics are eligible for return only when damaged, defective, or incorrect, reported within 48 hours of delivery with photos/video and unused condition. Approved COD refunds are processed via bank transfer within 3–5 working days after verification.'}
+                    ? 'غیر سلے ہوئے کپڑے صرف خراب، ناقص یا غلط ہونے کی صورت میں واپسی کے اہل ہیں، بشرطیکہ ڈیلیوری کے 24 گھنٹوں کے اندر تصاویر/ویڈیو کے ساتھ اور غیر استعمال شدہ حالت میں رپورٹ کیا جائے۔ ذاتی پسند کی تبدیلی پر استثنائی واپسی کی صورت میں کورئیر چارجز صارف ادا کرے گا، جبکہ نک زورا کی غلطی ثابت ہونے پر واپسی کے کورئیر چارجز نک زورا برداشت کرے گا۔ منظور شدہ ریفنڈ تصدیق کے بعد 3 تا 5 کاروباری دنوں میں بینک ٹرانسفر کے ذریعے ادا کیے جاتے ہیں۔'
+                    : 'Unstitched fabrics are eligible for return only when damaged, defective, or incorrect, reported within 24 hours of delivery with photos/video and unused condition. Customers cover return courier for approved change-of-mind exceptions, while NikZorah covers return courier charges for verified store mistakes. Approved COD refunds are processed via bank transfer within 3–5 working days after verification.'}
                 </p>
                 <div className="flex flex-wrap gap-3">
                   <Link
