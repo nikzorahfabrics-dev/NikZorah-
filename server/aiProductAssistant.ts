@@ -240,7 +240,7 @@ export async function verifyProductAdminCaller(
   res: Response
 ): Promise<VerifiedFirebaseUser | null> {
   const result = await authenticateProductAdmin(req);
-  if (!result.ok) {
+  if ('status' in result) {
     res.status(result.status).json({ error: result.details, code: result.code });
     return null;
   }

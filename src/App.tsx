@@ -6,13 +6,20 @@ import { LanguageProvider } from './contexts/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
-import { CartDrawer } from './components/CartDrawer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { WhatsAppButton } from './components/WhatsAppButton';
-import { AiAssistantWidget } from './components/AiAssistantWidget';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { HomePage } from './pages/HomePage';
-import { ShopPage } from './pages/ShopPage';
+
+const ShopPage = lazy(() =>
+  import('./pages/ShopPage').then((m) => ({ default: m.ShopPage }))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
+);
+const AiAssistantWidget = lazy(() =>
+  import('./components/AiAssistantWidget').then((m) => ({ default: m.AiAssistantWidget }))
+);
 
 const ProductDetailsPage = lazy(() =>
   import('./pages/ProductDetailsPage').then((m) => ({ default: m.ProductDetailsPage }))
@@ -138,9 +145,15 @@ const AppShell: React.FC = () => {
       </motion.div>
       {!isAdminRoute && <Footer />}
       {!isAdminRoute && <MobileBottomNav />}
-      {!isAdminRoute && <AiAssistantWidget />}
+      {!isAdminRoute && (
+        <Suspense fallback={null}>
+          <AiAssistantWidget />
+        </Suspense>
+      )}
       <WhatsAppButton />
-      <CartDrawer />
+      <Suspense fallback={null}>
+        <CartDrawer />
+      </Suspense>
       {!isAdminRoute && <CookieConsentBanner />}
       <ToastBanner />
     </div>

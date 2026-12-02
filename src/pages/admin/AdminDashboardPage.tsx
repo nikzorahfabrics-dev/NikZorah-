@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -65,12 +65,36 @@ import {
   resolveFeatureFlags,
   type IntegrationFeatureFlags,
 } from '../../config/featureFlags';
-import { AdminCategoriesTab, AdminOrdersTab, AdminProductsTab } from './AdminCatalogAndOrders';
-import { AiProductAssistantTab } from '../../components/admin/AiProductAssistantTab';
-import { SalesOverviewDashboard } from '../../components/admin/SalesOverviewDashboard';
-import { AdminPoliciesManager } from '../../components/admin/AdminPoliciesManager';
-import { AdminSupportRequestsPanel } from '../../components/admin/AdminSupportRequestsPanel';
-import { PerformanceMonitorPanel } from '../../components/admin/PerformanceMonitorPanel';
+const AdminCategoriesTab = lazy(() =>
+  import('./AdminCatalogAndOrders').then((m) => ({ default: m.AdminCategoriesTab }))
+);
+const AdminOrdersTab = lazy(() =>
+  import('./AdminCatalogAndOrders').then((m) => ({ default: m.AdminOrdersTab }))
+);
+const AdminProductsTab = lazy(() =>
+  import('./AdminCatalogAndOrders').then((m) => ({ default: m.AdminProductsTab }))
+);
+const AiProductAssistantTab = lazy(() =>
+  import('../../components/admin/AiProductAssistantTab').then((m) => ({ default: m.AiProductAssistantTab }))
+);
+const SalesOverviewDashboard = lazy(() =>
+  import('../../components/admin/SalesOverviewDashboard').then((m) => ({ default: m.SalesOverviewDashboard }))
+);
+const AdminPoliciesManager = lazy(() =>
+  import('../../components/admin/AdminPoliciesManager').then((m) => ({ default: m.AdminPoliciesManager }))
+);
+const AdminSupportRequestsPanel = lazy(() =>
+  import('../../components/admin/AdminSupportRequestsPanel').then((m) => ({ default: m.AdminSupportRequestsPanel }))
+);
+const PerformanceMonitorPanel = lazy(() =>
+  import('../../components/admin/PerformanceMonitorPanel').then((m) => ({ default: m.PerformanceMonitorPanel }))
+);
+
+const AdminTabLoader: React.FC = () => (
+  <div className="min-h-[240px] flex items-center justify-center rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10">
+    <div className="w-6 h-6 rounded-full border-2 border-[#E5E7EB] border-t-[#6366F1] animate-spin" />
+  </div>
+);
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../../lib/i18nHelpers';
 import type {
   BannerDoc,
@@ -1342,12 +1366,14 @@ export const AdminDashboardPage: React.FC = () => {
                   </section>
 
                   {/* Recharts Sales Overview: Daily Order Volume & Top-Selling Categories */}
-                  <SalesOverviewDashboard
-                    orders={orders}
-                    products={allProducts}
-                    categories={allCategories}
-                    onViewFinance={() => setTab('finance')}
-                  />
+                  <Suspense fallback={<AdminTabLoader />}>
+                    <SalesOverviewDashboard
+                      orders={orders}
+                      products={allProducts}
+                      categories={allCategories}
+                      onViewFinance={() => setTab('finance')}
+                    />
+                  </Suspense>
                 </div>
 
                 {/* Right 4 Columns: Top Customers + Recent Activities */}
@@ -1612,47 +1638,57 @@ export const AdminDashboardPage: React.FC = () => {
           )}
 
           {tab === 'ai-assistant' && (
-            <AiProductAssistantTab
-              allProducts={allProducts}
-              allCategories={allCategories}
-              geminiConfigured={Boolean(integrationStatus?.geminiAi?.configured)}
-              editingProduct={editingProduct}
-              onClearEditingProduct={() => setEditingProduct(null)}
-              onProductSaved={() => {
-                setEditingProduct(null);
-                setTab('products');
-              }}
-              onAudit={recordAudit}
-            />
+            <Suspense fallback={<AdminTabLoader />}>
+              <AiProductAssistantTab
+                allProducts={allProducts}
+                allCategories={allCategories}
+                geminiConfigured={Boolean(integrationStatus?.geminiAi?.configured)}
+                editingProduct={editingProduct}
+                onClearEditingProduct={() => setEditingProduct(null)}
+                onProductSaved={() => {
+                  setEditingProduct(null);
+                  setTab('products');
+                }}
+                onAudit={recordAudit}
+              />
+            </Suspense>
           )}
 
           {tab === 'categories' && (
-            <AdminCategoriesTab allCategories={allCategories} onAudit={recordAudit} />
+            <Suspense fallback={<AdminTabLoader />}>
+              <AdminCategoriesTab allCategories={allCategories} onAudit={recordAudit} />
+            </Suspense>
           )}
 
           {tab === 'products' && (
-            <AdminProductsTab
-              allProducts={allProducts}
-              allCategories={allCategories}
-              searchQuery={headerSearch}
-              onAddNewProduct={() => {
-                setEditingProduct(null);
-                setTab('ai-assistant');
-              }}
-              onEditProduct={(prod) => {
-                setEditingProduct(prod);
-                setTab('ai-assistant');
-              }}
-              onAudit={recordAudit}
-            />
+            <Suspense fallback={<AdminTabLoader />}>
+              <AdminProductsTab
+                allProducts={allProducts}
+                allCategories={allCategories}
+                searchQuery={headerSearch}
+                onAddNewProduct={() => {
+                  setEditingProduct(null);
+                  setTab('ai-assistant');
+                }}
+                onEditProduct={(prod) => {
+                  setEditingProduct(prod);
+                  setTab('ai-assistant');
+                }}
+                onAudit={recordAudit}
+              />
+            </Suspense>
           )}
 
           {tab === 'orders' && (
-            <AdminOrdersTab orders={orders} searchQuery={headerSearch} onAudit={recordAudit} />
+            <Suspense fallback={<AdminTabLoader />}>
+              <AdminOrdersTab orders={orders} searchQuery={headerSearch} onAudit={recordAudit} />
+            </Suspense>
           )}
 
           {tab === 'performance' && (
-            <PerformanceMonitorPanel allProducts={allProducts} />
+            <Suspense fallback={<AdminTabLoader />}>
+              <PerformanceMonitorPanel allProducts={allProducts} />
+            </Suspense>
           )}
 
           {tab === 'inventory' && (
@@ -2247,17 +2283,21 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </form>
 
-              <AdminPoliciesManager onAudit={recordAudit} />
+              <Suspense fallback={<AdminTabLoader />}>
+                <AdminPoliciesManager onAudit={recordAudit} />
+              </Suspense>
             </div>
           )}
 
           {tab === 'support' && (
             <div className="space-y-8">
-              <AdminSupportRequestsPanel
-                complaints={complaints}
-                returnRequests={returnRequests}
-                cancellationRequests={cancellationRequests}
-              />
+              <Suspense fallback={<AdminTabLoader />}>
+                <AdminSupportRequestsPanel
+                  complaints={complaints}
+                  returnRequests={returnRequests}
+                  cancellationRequests={cancellationRequests}
+                />
+              </Suspense>
 
               <div className="space-y-4">
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">

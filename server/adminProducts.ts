@@ -366,7 +366,7 @@ async function authenticateAndLog(
   );
 
   const authResult = await authenticateProductAdmin(req);
-  if (!authResult.ok) {
+  if ('status' in authResult) {
     console.info(
       '[PRODUCT_SAVE] AUTH_CHECK',
       JSON.stringify({ ok: false, status: authResult.status, code: authResult.code })

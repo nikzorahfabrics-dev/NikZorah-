@@ -747,7 +747,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   // Exclusive Super Admin Session Verification
   app.get('/api/admin/auth/verify', async (req: Request, res: Response) => {
     const authResult = await authenticateProductAdmin(req);
-    if (!authResult.ok) {
+    if ('status' in authResult) {
       res.status(authResult.status).json({
         authorized: false,
         error: authResult.details,

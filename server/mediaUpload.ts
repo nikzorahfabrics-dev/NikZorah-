@@ -526,7 +526,7 @@ function sendJsonSuccess(
 
 async function verifyUploadAdmin(req: Request, res: Response): Promise<VerifiedFirebaseUser | null> {
   const authResult = await authenticateProductAdmin(req);
-  if (!authResult.ok) {
+  if ('status' in authResult) {
     sendJsonError(res, authResult.status, authResult.code, authResult.details, 'Authentication required');
     return null;
   }
