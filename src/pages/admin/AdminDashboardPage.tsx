@@ -30,7 +30,10 @@ import {
   Sparkles,
   Activity,
   Languages,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
+import { sendEmailVerification } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -49,6 +52,7 @@ import { BrandLogo } from '../../components/BrandLogo';
 import {
   ADMIN_NOTIFICATION_EMAIL,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
+  isAuthorizedAdminEmail,
   PRIMARY_ADMIN_EMAIL,
   PUBLIC_SUPPORT_EMAIL,
   RETURN_COMPLAINT_DEADLINE_HOURS,
@@ -127,6 +131,8 @@ const primaryBtnCls =
 export const AdminDashboardPage: React.FC = () => {
   const {
     user,
+    authReady,
+    refreshAuthUser,
     isAnyStaff,
     isSuperAdmin,
     hasStaffPermission,
@@ -140,6 +146,18 @@ export const AdminDashboardPage: React.FC = () => {
     showToast,
   } = useApp();
   const isUr = language === 'ur';
+
+  const [serverVerifyState, setServerVerifyState] = useState<'idle' | 'verifying' | 'verified' | 'denied'>('idle');
+  const [serverVerifyError, setServerVerifyError] = useState<string | null>(null);
+  const [serverVerifyInfo, setServerVerifyInfo] = useState<{
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+    adminEnvMismatch: boolean;
+    supportEmail: string;
+  } | null>(null);
+  const [verifyNonce, setVerifyNonce] = useState(0);
+  const [verifyingAction, setVerifyingAction] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [editingProduct, setEditingProduct] = useState<ProductDoc | null>(null);
@@ -200,7 +218,78 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!isAnyStaff) return;
+    if (!authReady) return;
+    if (!user || !isAnyStaff) {
+      setServerVerifyState('idle');
+      setServerVerifyError(null);
+      setServerVerifyInfo(null);
+      return;
+    }
+
+    let cancelled = false;
+    setServerVerifyState('verifying');
+    setServerVerifyError(null);
+
+    (async () => {
+      try {
+        const freshToken = await user.getIdToken(true);
+        const resp = await fetch('/api/admin/auth/verify', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${freshToken}`,
+            Accept: 'application/json',
+          },
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          authorized?: boolean;
+          uid?: string;
+          email?: string;
+          emailVerified?: boolean;
+          adminEnvMismatch?: boolean;
+          supportEmail?: string;
+          error?: string;
+        };
+
+        if (cancelled) return;
+
+        if (
+          resp.ok &&
+          data.authorized === true &&
+          data.emailVerified === true &&
+          isAuthorizedAdminEmail(data.email)
+        ) {
+          setServerVerifyInfo({
+            uid: String(data.uid || user.uid),
+            email: String(data.email || user.email || PRIMARY_ADMIN_EMAIL),
+            emailVerified: true,
+            adminEnvMismatch: Boolean(data.adminEnvMismatch),
+            supportEmail: String(data.supportEmail || PUBLIC_SUPPORT_EMAIL),
+          });
+          setServerVerifyState('verified');
+        } else {
+          setServerVerifyError(
+            data.error ||
+              `Server authorization denied for ${user.email || user.uid}. Only verified ${PRIMARY_ADMIN_EMAIL} is permitted.`
+          );
+          setServerVerifyState('denied');
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setServerVerifyError(
+          err instanceof Error ? err.message : 'Unable to verify Admin session with backend API.'
+        );
+        setServerVerifyState('denied');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAnyStaff, verifyNonce]);
+
+  useEffect(() => {
+    if (!isAnyStaff || serverVerifyState !== 'verified') return;
 
     const unsubs: Array<() => void> = [];
 
@@ -348,7 +437,7 @@ export const AdminDashboardPage: React.FC = () => {
       .catch(() => {});
 
     return () => unsubs.forEach((u) => u());
-  }, [isAnyStaff, isSuperAdmin]);
+  }, [isAnyStaff, isSuperAdmin, serverVerifyState]);
 
   // Real Financial & Order Metrics
   const metrics = useMemo(() => {
@@ -529,10 +618,31 @@ export const AdminDashboardPage: React.FC = () => {
     return [...list].sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0)).slice(0, 10);
   }, [allProducts, headerSearch]);
 
-  if (!user || !isAnyStaff) {
+  if (!authReady || (Boolean(user) && isAnyStaff && (serverVerifyState === 'idle' || serverVerifyState === 'verifying'))) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0D1117] flex items-center justify-center px-4 py-16">
+        <div className="max-w-sm w-full p-8 rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 text-center space-y-4 shadow-sm">
+          <div className="w-10 h-10 rounded-full border-2 border-[#E5E7EB] border-t-[#6366F1] animate-spin mx-auto" />
+          <div className="space-y-1">
+            <h1 className="text-base font-semibold text-[#1E242B] dark:text-white">
+              {isUr ? 'ایڈمن سیشن کی تصدیق جاری ہے...' : 'Verifying Admin Session'}
+            </h1>
+            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
+              {isUr
+                ? 'سرور پر محفوظ فائر بیس ٹوکن چیک کیا جا رہا ہے۔'
+                : 'Validating fresh Firebase ID token and server authorization...'}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || !isAnyStaff || serverVerifyState !== 'verified') {
     const signedInEmail = (user?.email || '').trim().toLowerCase();
-    const isUnverifiedPrimary = Boolean(user && signedInEmail === PRIMARY_ADMIN_EMAIL && !user.emailVerified);
+    const isUnverifiedPrimary = Boolean(user && isAuthorizedAdminEmail(signedInEmail) && !user.emailVerified);
     const isSupportOnlyAccount = Boolean(user && signedInEmail === PUBLIC_SUPPORT_EMAIL);
+    const isServerDenied = Boolean(user && isAnyStaff && serverVerifyState === 'denied');
 
     return (
       <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0D1117] flex items-center justify-center px-4 py-16">
@@ -560,7 +670,9 @@ export const AdminDashboardPage: React.FC = () => {
                 : 'Protected NikZorah Admin'}
             </h1>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] leading-relaxed">
-              {isUnverifiedPrimary ? (
+              {isServerDenied ? (
+                <span>{serverVerifyError || 'Server authorization rejected this Admin session.'}</span>
+              ) : isUnverifiedPrimary ? (
                 isUr ? (
                   <>
                     آپ کا ای میل (<span className="font-mono-tabular">{user?.email}</span>) ابھی تک تصدیق شدہ نہیں ہے۔ ایڈمن ڈیش بورڈ کھولنے کے لیے اپنا ای میل تصدیق کریں یا گوگل سے سائن ان کریں۔
@@ -607,14 +719,77 @@ export const AdminDashboardPage: React.FC = () => {
               )}
             </p>
           </div>
+          {isUnverifiedPrimary && user && (
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                disabled={verifyingAction}
+                onClick={async () => {
+                  setVerifyingAction(true);
+                  const verified = await refreshAuthUser();
+                  setVerifyingAction(false);
+                  if (verified) {
+                    showToast(
+                      isUr ? 'ای میل تصدیق ہو گئی! ایڈمن پینل کھل رہا ہے۔' : 'Email verified! Activating Admin Panel.',
+                      'success'
+                    );
+                    setVerifyNonce((n) => n + 1);
+                  } else {
+                    showToast(
+                      isUr ? 'ای میل ابھی تصدیق نہیں ہوئی۔ ان باکس لنک پر کلک کریں۔' : 'Email not verified yet. Please click the link in your inbox.',
+                      'info'
+                    );
+                  }
+                }}
+                className={`${primaryBtnCls} justify-center w-full`}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${verifyingAction ? 'animate-spin' : ''}`} />
+                <span>{isUr ? 'تصدیق مکمل — اسٹیٹس ریفریش کریں' : "I've Verified — Refresh Status"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={verifyingAction}
+                onClick={async () => {
+                  setVerifyingAction(true);
+                  try {
+                    await sendEmailVerification(user);
+                    showToast(
+                      isUr ? 'تصدیقی ای میل دوبارہ بھیج دی گئی۔' : 'Verification email sent.',
+                      'success'
+                    );
+                  } catch {
+                    showToast(
+                      isUr ? 'دوبارہ بھیجنے سے پہلے ایک منٹ انتظار کریں۔' : 'Please wait a moment before resending verification.',
+                      'error'
+                    );
+                  } finally {
+                    setVerifyingAction(false);
+                  }
+                }}
+                className="inline-flex items-center justify-center px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white"
+              >
+                {isUr ? 'تصدیقی ای میل دوبارہ بھیجیں' : 'Resend Verification Email'}
+              </button>
+            </div>
+          )}
           <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
+            {isServerDenied && (
+              <button
+                type="button"
+                onClick={() => setVerifyNonce((n) => n + 1)}
+                className={primaryBtnCls}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{isUr ? 'دوبارہ تصدیق کریں' : 'Retry Verification'}</span>
+              </button>
+            )}
             {user ? (
               <button
                 type="button"
                 onClick={async () => {
                   await logout();
                 }}
-                className={primaryBtnCls}
+                className={isServerDenied ? 'inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white' : primaryBtnCls}
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{isUr ? 'سائن آؤٹ کر کے ایڈمن اکاؤنٹ سے لاگ ان کریں' : 'Sign Out & Switch Account'}</span>
@@ -1636,6 +1811,11 @@ export const AdminDashboardPage: React.FC = () => {
                     <p className="text-[#64748B]">
                       {isUr ? 'تصدیق شدہ ای میل لازمی · مکمل اختیارات' : 'Email verification required · Full Admin & API access'}
                     </p>
+                    {serverVerifyInfo && (
+                      <p dir="ltr" className="font-mono-tabular text-[11px] text-emerald-700 dark:text-emerald-300 pt-1">
+                        Verified UID: {serverVerifyInfo.uid}
+                      </p>
+                    )}
                   </div>
 
                   <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] space-y-1.5">
@@ -1662,6 +1842,35 @@ export const AdminDashboardPage: React.FC = () => {
                     </p>
                   </div>
                 </div>
+
+                {serverVerifyInfo?.adminEnvMismatch && (
+                  <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">
+                        {isUr
+                          ? 'ورسل ماحول متغیر ADMIN_EMAIL پرانی قدر پر سیٹ ہے'
+                          : 'Hosting Environment Variable Warning (ADMIN_EMAIL mismatch)'}
+                      </p>
+                      <p>
+                        {isUr ? (
+                          <>
+                            سرور نے متضاد ADMIN_EMAIL قدر کو مسترد کر دیا ہے، لیکن برائے مہربانی ورسل ڈیش بورڈ میں{' '}
+                            <code dir="ltr" className="font-mono-tabular">ADMIN_EMAIL={PRIMARY_ADMIN_EMAIL}</code> اور{' '}
+                            <code dir="ltr" className="font-mono-tabular">SUPPORT_EMAIL={PUBLIC_SUPPORT_EMAIL}</code> اپ ڈیٹ کر کے نیا پروڈکشن ڈیپلائے کریں۔
+                          </>
+                        ) : (
+                          <>
+                            Server authorization enforced <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> and ignored the outdated{' '}
+                            <code className="font-mono-tabular">ADMIN_EMAIL</code> env variable. Update{' '}
+                            <code className="font-mono-tabular">ADMIN_EMAIL={PRIMARY_ADMIN_EMAIL}</code> and{' '}
+                            <code className="font-mono-tabular">SUPPORT_EMAIL={PUBLIC_SUPPORT_EMAIL}</code> in Vercel Environment Variables and redeploy.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className={`${cardCls} p-6 space-y-3`}>

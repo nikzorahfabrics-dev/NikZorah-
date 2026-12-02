@@ -518,7 +518,7 @@ export async function approveAdminProduct(productId: string): Promise<void> {
   if (!user) {
     throw new Error('[unauthenticated] Please sign in as Admin before approving products.');
   }
-  const token = await user.getIdToken();
+  const token = await user.getIdToken(true);
   const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/approve`, {
     method: 'POST',
     headers: {
@@ -548,7 +548,7 @@ export async function publishAdminProduct(productId: string, published: boolean)
   if (!user) {
     throw new Error('[unauthenticated] Please sign in as Admin before changing publish state.');
   }
-  const token = await user.getIdToken();
+  const token = await user.getIdToken(true);
   const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/publish`, {
     method: 'POST',
     headers: {
@@ -608,7 +608,7 @@ export async function saveInventoryProduct(
       throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
     }
 
-    const idToken = await currentUser.getIdToken();
+    const idToken = await currentUser.getIdToken(true);
     const idempotencyKey = `prod_${productId || 'new'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const endpoint = productId
       ? `/api/admin/products/${encodeURIComponent(productId)}`
@@ -757,7 +757,7 @@ export async function removeInventoryProduct(productId: string): Promise<void> {
   if (!user) {
     throw new Error('[unauthenticated] Please sign in as Admin before deleting products.');
   }
-  const token = await user.getIdToken();
+  const token = await user.getIdToken(true);
   const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
     method: 'DELETE',
     headers: {

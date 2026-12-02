@@ -263,6 +263,13 @@ export function createApiApp(): Express {
   const app = express();
   app.use(express.json({ limit: '45mb' }));
 
+  app.use(['/api/admin', '/api/ai/admin', '/api/media', '/api/integrations'], (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
+
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({

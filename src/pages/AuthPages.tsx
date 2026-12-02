@@ -9,6 +9,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
+  signOut,
   updateProfile,
   type ConfirmationResult,
 } from 'firebase/auth';
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { isAuthorizedAdminEmail, PRIMARY_ADMIN_EMAIL } from '../../shared/businessPolicy';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from '../components/BrandLogo';
 
@@ -141,11 +143,12 @@ function formatAuthError(err: unknown, isUr: boolean): {
 }
 
 export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'login' }) => {
-  const { user, showToast, language } = useApp();
+  const { user, refreshAuthUser, logout, showToast, language } = useApp();
   const isUr = language === 'ur';
   const navigate = useNavigate();
   const location = useLocation();
   const redirectPath = new URLSearchParams(location.search).get('redirect') || '/account';
+  const isAdminRedirect = redirectPath.startsWith('/admin');
 
   const [tab, setTab] = useState<AuthTab>(initialTab);
   const [name, setName] = useState('');
@@ -234,10 +237,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   }, [disposeRecaptcha]);
 
   useEffect(() => {
-    if (user && (user.emailVerified || !user.email)) {
+    if (!user) return;
+    if (isAdminRedirect && !isAuthorizedAdminEmail(user.email)) {
+      return;
+    }
+    if (user.emailVerified || !user.email) {
       navigate(redirectPath, { replace: true });
     }
-  }, [user, navigate, redirectPath]);
+  }, [user, isAdminRedirect, navigate, redirectPath]);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);
@@ -246,9 +253,20 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     setProviderDisabledNotice(null);
     setDomainNotice(false);
     try {
+      if (isAdminRedirect && auth.currentUser && !isAuthorizedAdminEmail(auth.currentUser.email)) {
+        await signOut(auth);
+      }
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
+      const cred = await signInWithPopup(auth, provider);
+      if (isAdminRedirect && !isAuthorizedAdminEmail(cred.user.email)) {
+        const deniedMsg = isUr
+          ? `اکاؤنٹ ${cred.user.email || cred.user.uid} ایڈمن پینل کے لیے مجاز نہیں ہے۔ صرف ${PRIMARY_ADMIN_EMAIL} سے سائن ان کریں۔`
+          : `Account ${cred.user.email || cred.user.uid} is not authorized for Admin access. Please sign in with ${PRIMARY_ADMIN_EMAIL}.`;
+        setErrorMsg(deniedMsg);
+        showToast(deniedMsg, 'error');
+        return;
+      }
       showToast(
         language === 'ur' ? 'نک زورا میں خوش آمدید۔' : 'Signed in to NikZorah.',
         'success'
@@ -278,8 +296,19 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
 
     setLoading(true);
     try {
+      if (isAdminRedirect && auth.currentUser && !isAuthorizedAdminEmail(auth.currentUser.email)) {
+        await signOut(auth);
+      }
       if (tab === 'login') {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        if (isAdminRedirect && !isAuthorizedAdminEmail(cred.user.email)) {
+          const deniedMsg = isUr
+            ? `اکاؤنٹ ${cred.user.email || cred.user.uid} ایڈمن پینل کے لیے مجاز نہیں ہے۔ صرف ${PRIMARY_ADMIN_EMAIL} سے سائن ان کریں۔`
+            : `Account ${cred.user.email || cred.user.uid} is not authorized for Admin access. Sign in with ${PRIMARY_ADMIN_EMAIL}.`;
+          setErrorMsg(deniedMsg);
+          showToast(deniedMsg, 'error');
+          return;
+        }
         if (!cred.user.emailVerified) {
           showToast(
             isUr ? 'چیک آؤٹ کھولنے کے لیے اپنا ای میل تصدیق کریں۔' : 'Please verify your email address to unlock checkout.',
@@ -388,6 +417,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   };
 
   if (user && !user.emailVerified && user.email) {
+    const nonAdminRedirectBlock = isAdminRedirect && !isAuthorizedAdminEmail(user.email);
     return (
       <div className="min-h-[75vh] bg-[#F8F9FB] dark:bg-[#0F1419] py-14 px-4 flex items-center justify-center">
         <div className="max-w-md w-full p-8 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-sm space-y-5 text-center">
@@ -396,10 +426,26 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           </div>
           <div className="space-y-1.5">
             <h1 className="font-display text-2xl font-semibold">
-              {isUr ? 'اپنا ای میل تصدیق کریں' : 'Verify Your Email'}
+              {nonAdminRedirectBlock
+                ? isUr
+                  ? 'ایڈمن اکاؤنٹ درکار ہے'
+                  : 'Admin Account Required'
+                : isUr
+                ? 'اپنا ای میل تصدیق کریں'
+                : 'Verify Your Email'}
             </h1>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-              {isUr ? (
+              {nonAdminRedirectBlock ? (
+                isUr ? (
+                  <>
+                    آپ فی الحال غیر تصدیق شدہ اکاؤنٹ <strong dir="ltr" className="text-[#1E242B] dark:text-white">{user.email}</strong> سے سائن ان ہیں جو ایڈمن نہیں ہے۔ صرف <strong dir="ltr" className="text-[#1E242B] dark:text-white">{PRIMARY_ADMIN_EMAIL}</strong> ایڈمن پینل کھول سکتا ہے۔
+                  </>
+                ) : (
+                  <>
+                    You are currently signed in with non-admin account <strong className="text-[#1E242B] dark:text-white">{user.email}</strong>. Sign out below to log in with exclusive primary admin <strong className="text-[#1E242B] dark:text-white">{PRIMARY_ADMIN_EMAIL}</strong>.
+                  </>
+                )
+              ) : isUr ? (
                 <>
                   ہم نے <strong dir="ltr" className="text-[#1E242B] dark:text-white">{user.email}</strong> پر تصدیقی لنک بھیجا ہے۔ آرڈر دینے اور ڈلیوری ٹریک کرنے کے لیے ای میل کی تصدیق کریں۔
                 </>
@@ -413,58 +459,80 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             </p>
           </div>
           <div className="space-y-2.5">
+            {!nonAdminRedirectBlock && (
+              <>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={async () => {
+                    setLoading(true);
+                    const verified = await refreshAuthUser();
+                    if (verified || auth.currentUser?.emailVerified) {
+                      showToast(isUr ? 'ای میل تصدیق ہو گیا! آگے بڑھ رہے ہیں...' : 'Email verified! Redirecting...', 'success');
+                      navigate(redirectPath, { replace: true });
+                    } else {
+                      showToast(
+                        isUr ? 'ابھی تک تصدیق نہیں ہوئی۔ برائے مہربانی ای میل لنک پر کلک کریں۔' : 'Not verified yet. Please click the link in your email.',
+                        'info'
+                      );
+                    }
+                    setLoading(false);
+                  }}
+                  className="w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isUr ? 'میں نے تصدیق کر دی ہے — جاری رکھیں' : "I've Verified — Continue"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={resending}
+                  onClick={async () => {
+                    setResending(true);
+                    try {
+                      await sendEmailVerification(user);
+                      showToast(isUr ? 'تصدیقی ای میل دوبارہ بھیج دی گئی۔' : 'Verification email resent.', 'success');
+                    } catch {
+                      showToast(isUr ? 'دوبارہ بھیجنے سے پہلے ایک منٹ انتظار کریں۔' : 'Please wait a minute before resending.', 'error');
+                    } finally {
+                      setResending(false);
+                    }
+                  }}
+                  className="w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:bg-[#F8F9FB] dark:hover:bg-[#1A222B] disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>
+                    {resending
+                      ? isUr
+                        ? 'بھیجا جا رہا ہے...'
+                        : 'Sending...'
+                      : isUr
+                      ? 'تصدیقی ای میل دوبارہ بھیجیں'
+                      : 'Resend Verification Email'}
+                  </span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               disabled={loading}
               onClick={async () => {
                 setLoading(true);
-                await user.reload();
-                if (auth.currentUser?.emailVerified) {
-                  showToast(isUr ? 'ای میل تصدیق ہو گیا! آگے بڑھ رہے ہیں...' : 'Email verified! Redirecting...', 'success');
-                  navigate(redirectPath, { replace: true });
-                } else {
-                  showToast(
-                    isUr ? 'ابھی تک تصدیق نہیں ہوئی۔ برائے مہربانی ای میل لنک پر کلک کریں۔' : 'Not verified yet. Please click the link in your email.',
-                    'info'
-                  );
-                }
+                await logout();
                 setLoading(false);
               }}
-              className="w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] disabled:opacity-50"
+              className={`w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-semibold rounded-lg ${
+                nonAdminRedirectBlock
+                  ? 'bg-[#F06A28] text-white hover:bg-[#D9581A]'
+                  : 'border border-[#E5E7EB] dark:border-[#26313E] text-[#1E242B] dark:text-white hover:bg-[#F8F9FB] dark:hover:bg-[#1A222B]'
+              } disabled:opacity-50`}
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{isUr ? 'میں نے تصدیق کر دی ہے — جاری رکھیں' : "I've Verified — Continue"}</span>
+              <span>{isUr ? 'سائن آؤٹ کریں / اکاؤنٹ تبدیل کریں' : 'Sign Out & Switch Account'}</span>
             </button>
-            <button
-              type="button"
-              disabled={resending}
-              onClick={async () => {
-                setResending(true);
-                try {
-                  await sendEmailVerification(user);
-                  showToast(isUr ? 'تصدیقی ای میل دوبارہ بھیج دی گئی۔' : 'Verification email resent.', 'success');
-                } catch {
-                  showToast(isUr ? 'دوبارہ بھیجنے سے پہلے ایک منٹ انتظار کریں۔' : 'Please wait a minute before resending.', 'error');
-                } finally {
-                  setResending(false);
-                }
-              }}
-              className="w-full py-2.5 inline-flex items-center justify-center gap-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:bg-[#F8F9FB] dark:hover:bg-[#1A222B] disabled:opacity-50"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>
-                {resending
-                  ? isUr
-                    ? 'بھیجا جا رہا ہے...'
-                    : 'Sending...'
-                  : isUr
-                  ? 'تصدیقی ای میل دوبارہ بھیجیں'
-                  : 'Resend Verification Email'}
-              </span>
-            </button>
-            <Link to="/account" className="block text-xs text-[#64748B] hover:text-[#1E242B] pt-1">
-              {isUr ? 'اکاؤنٹ پورٹل پر جائیں' : 'Go to Account Portal'}
-            </Link>
+            {!nonAdminRedirectBlock && (
+              <Link to="/account" className="block text-xs text-[#64748B] hover:text-[#1E242B] pt-1">
+                {isUr ? 'اکاؤنٹ پورٹل پر جائیں' : 'Go to Account Portal'}
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -604,6 +672,46 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 : 'Sign in quickly with Google or use your email and password.'}
             </p>
           </div>
+
+          {isAdminRedirect && (
+            <div className="p-3.5 rounded-xl bg-[#EEF2FF] dark:bg-[#1E293B] border border-[#C7D2FE] dark:border-[#3730A3] text-xs space-y-2">
+              <p className="font-semibold text-[#1E242B] dark:text-white">
+                {isUr ? 'محفوظ ایڈمن سائن ان' : 'Exclusive Primary Admin Sign-In'}
+              </p>
+              <p className="text-[#475569] dark:text-[#CBD5E1] leading-relaxed">
+                {user && !isAuthorizedAdminEmail(user.email) ? (
+                  isUr ? (
+                    <>
+                      آپ فی الحال <span dir="ltr" className="font-mono-tabular font-semibold">{user.email || user.uid}</span> سے سائن ان ہیں جو ایڈمن نہیں ہے۔ صرف{' '}
+                      <span dir="ltr" className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> ایڈمن پینل کھول سکتا ہے۔
+                    </>
+                  ) : (
+                    <>
+                      Currently signed in as <span className="font-mono-tabular font-semibold">{user.email || user.uid}</span> (non-admin). Sign in with{' '}
+                      <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> below to switch accounts.
+                    </>
+                  )
+                ) : isUr ? (
+                  <>
+                    فوری تصدیق کے لیے <span dir="ltr" className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> کے ساتھ گوگل سائن ان استعمال کریں۔
+                  </>
+                ) : (
+                  <>
+                    Sign in with <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> using Google for instant verified Admin activation, or register/sign in with Email &amp; Password below.
+                  </>
+                )}
+              </p>
+              {user && !isAuthorizedAdminEmail(user.email) && (
+                <button
+                  type="button"
+                  onClick={() => logout()}
+                  className="px-3 py-1 rounded-md bg-white dark:bg-[#0F1419] border border-[#E5E7EB] dark:border-[#26313E] text-[11px] font-semibold text-[#1E242B] dark:text-white hover:border-[#F06A28]"
+                >
+                  {isUr ? 'موجودہ سیشن سائن آؤٹ کریں' : 'Sign Out Current Account'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Social Login Section */}
           <div className="space-y-2.5" role="region" aria-label="Social login options">

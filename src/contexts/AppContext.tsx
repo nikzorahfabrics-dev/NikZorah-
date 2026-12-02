@@ -105,6 +105,7 @@ interface AppContextValue {
   t: (key: string) => string;
   user: User | null;
   authReady: boolean;
+  refreshAuthUser: () => Promise<boolean>;
   userAccount: UserAccount | null;
   privateProfile: UserPrivateProfile | null;
   staffRole: StaffRoleDoc | null;
@@ -180,6 +181,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authRevision, setAuthRevision] = useState(0);
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
   const [privateProfile, setPrivateProfile] = useState<UserPrivateProfile | null>(null);
   const [staffRole, setStaffRole] = useState<StaffRoleDoc | null>(null);
@@ -326,43 +328,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setTheme = (mode: ThemeMode) => setThemeState(mode);
   const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
+  const refreshAuthUser = async (): Promise<boolean> => {
+    const current = auth.currentUser;
+    if (!current) return false;
+    try {
+      await current.reload();
+      await current.getIdToken(true);
+      setUser(auth.currentUser);
+      setAuthRevision((r) => r + 1);
+      return Boolean(auth.currentUser?.emailVerified);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (
+        code.includes('user-token-expired') ||
+        code.includes('id-token-revoked') ||
+        code.includes('user-disabled') ||
+        code.includes('user-not-found')
+      ) {
+        await signOut(auth).catch(() => {});
+        setUser(null);
+        setAuthRevision((r) => r + 1);
+      }
+      return false;
+    }
+  };
+
   // Auth listener & User Bootstrap
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
       if (!firebaseUser) {
+        setUser(null);
+        setAuthReady(true);
+        setAuthRevision((r) => r + 1);
         setUserAccount(null);
         setPrivateProfile(null);
         setStaffRole(null);
         return;
       }
 
-      if (firebaseUser.emailVerified) {
-        const userRef = doc(db, 'users', firebaseUser.uid);
+      let activeUser: User | null = firebaseUser;
+      try {
+        if (!firebaseUser.emailVerified || isAuthorizedAdminEmail(firebaseUser.email)) {
+          await firebaseUser.reload();
+          await firebaseUser.getIdToken(true);
+          activeUser = auth.currentUser || firebaseUser;
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (
+          code.includes('user-token-expired') ||
+          code.includes('id-token-revoked') ||
+          code.includes('user-disabled') ||
+          code.includes('user-not-found')
+        ) {
+          await signOut(auth).catch(() => {});
+          setUser(null);
+          setAuthReady(true);
+          setAuthRevision((r) => r + 1);
+          setUserAccount(null);
+          setPrivateProfile(null);
+          setStaffRole(null);
+          return;
+        }
+      }
+
+      setUser(activeUser);
+      setAuthReady(true);
+      setAuthRevision((r) => r + 1);
+
+      if (activeUser.emailVerified) {
+        const userRef = doc(db, 'users', activeUser.uid);
         try {
           const snap = await getDoc(userRef);
           if (!snap.exists()) {
             await setDoc(userRef, {
-              uid: firebaseUser.uid,
-              displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'NikZorah Guest',
-              photoURL: firebaseUser.photoURL || '',
+              uid: activeUser.uid,
+              displayName: activeUser.displayName || activeUser.email?.split('@')[0] || 'NikZorah Guest',
+              photoURL: activeUser.photoURL || '',
               accountType: 'customer',
               approvalStatus: 'approved',
               vipTier: 'Standard',
               loyaltyPoints: 0,
-              referralCode: generateReferralCode(firebaseUser.uid),
+              referralCode: generateReferralCode(activeUser.uid),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           }
-          const privRef = doc(db, 'users', firebaseUser.uid, 'private', 'profile');
+          const privRef = doc(db, 'users', activeUser.uid, 'private', 'profile');
           const privSnap = await getDoc(privRef);
           if (!privSnap.exists()) {
             await setDoc(privRef, {
-              userId: firebaseUser.uid,
-              email: firebaseUser.email || '',
-              phone: firebaseUser.phoneNumber || '',
+              userId: activeUser.uid,
+              email: activeUser.email || '',
+              phone: activeUser.phoneNumber || '',
               addresses: [],
               language,
               theme,
@@ -433,7 +491,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isSuperAdmin = useMemo(() => {
     if (!user?.emailVerified) return false;
     return isAuthorizedAdminEmail(user.email);
-  }, [user]);
+  }, [user, authRevision]);
 
   const isAnyStaff = useMemo(() => {
     return isSuperAdmin;
@@ -850,6 +908,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         t,
         user,
         authReady,
+        refreshAuthUser,
         userAccount,
         privateProfile,
         staffRole,
