@@ -170,9 +170,7 @@ export function sanitizeProductPayload(raw: Record<string, unknown>): Record<str
     }
     delete obj.imageUrl;
   }
-  if (obj.published === undefined) {
-    obj.published = false;
-  }
+  // Do not automatically override published to false if omitted in a partial update patch
 
   // Strip any legacy wholesale/reseller pricing fields and timestamps injected by client
   delete obj.wholesalePrice;
@@ -477,6 +475,9 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     const rawBody = isPlainObject(req.body) ? req.body : {};
     const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
     const cleanPayload = sanitizeProductPayload(productRaw);
+    if (cleanPayload.published === undefined) {
+      cleanPayload.published = false;
+    }
 
     if (!cleanPayload.createdBy) {
       cleanPayload.createdBy = caller.uid;
