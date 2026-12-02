@@ -18,6 +18,7 @@ import {
   OFFICIAL_WHATSAPP,
   OperationType,
 } from '../lib/firebase';
+import { isAuthorizedAdminEmail } from '../../shared/businessPolicy';
 import {
   initializeCatalogCollections,
   subscribeStorefrontCatalog,
@@ -444,7 +445,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isSuperAdmin = useMemo(() => {
     if (!user?.emailVerified) return false;
-    return (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+    return isAuthorizedAdminEmail(user.email);
   }, [user]);
 
   const isAnyStaff = useMemo(() => {
@@ -456,20 +457,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const initializeCatalogSchema = async (force = false) => {
-    const canWrite = Boolean(
-      user?.emailVerified &&
-        ((user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ||
-          (staffRole?.active && (staffRole.role === 'super_admin' || staffRole.role === 'product_manager')))
-    );
+    const canWrite = Boolean(user?.emailVerified && isAuthorizedAdminEmail(user.email));
     await initializeCatalogCollections({ force, allowSeedWrites: canWrite });
   };
 
   // Verify Firestore schema collections ('products', 'categories', 'subcategories') on startup,
   // and seed structural categories/subcategories once verified owner signs in (with zero fake products).
   useEffect(() => {
-    const isVerifiedOwner = Boolean(
-      user?.emailVerified && (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
-    );
+    const isVerifiedOwner = Boolean(user?.emailVerified && isAuthorizedAdminEmail(user.email));
     initializeCatalogCollections({
       force: false,
       allowSeedWrites: isVerifiedOwner,

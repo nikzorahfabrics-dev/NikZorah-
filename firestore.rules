@@ -32,46 +32,45 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
+      return isVerified() 
+        && (request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com'
+            || request.auth.token.email.lower() == 'nikzораhgroupofcompanies@gmail.com');
     }
 
     function hasStaffRole(allowedRoles) {
-      return isVerified()
-        && exists(/databases/$(database)/documents/staffRoles/$(request.auth.uid))
-        && get(/databases/$(database)/documents/staffRoles/$(request.auth.uid)).data.active == true
-        && get(/databases/$(database)/documents/staffRoles/$(request.auth.uid)).data.role in allowedRoles;
+      return false;
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin() || hasStaffRole(['super_admin']);
+      return isBootstrappedAdmin();
     }
 
     function isProductStaff() {
-      return isSuperAdmin() || hasStaffRole(['product_manager']);
+      return isBootstrappedAdmin();
     }
 
     function isOrderStaff() {
-      return isSuperAdmin() || hasStaffRole(['order_manager']);
+      return isBootstrappedAdmin();
     }
 
     function isInventoryStaff() {
-      return isSuperAdmin() || hasStaffRole(['inventory_manager']);
+      return isBootstrappedAdmin();
     }
 
     function isSupportStaff() {
-      return isSuperAdmin() || hasStaffRole(['customer_support']);
+      return isBootstrappedAdmin();
     }
 
     function isMarketingStaff() {
-      return isSuperAdmin() || hasStaffRole(['marketing_manager']);
+      return isBootstrappedAdmin();
     }
 
     function isAccountantStaff() {
-      return isSuperAdmin() || hasStaffRole(['accountant']);
+      return isBootstrappedAdmin();
     }
 
     function isAnyStaff() {
-      return isSuperAdmin() || hasStaffRole(['product_manager', 'order_manager', 'inventory_manager', 'customer_support', 'marketing_manager', 'accountant']);
+      return isBootstrappedAdmin();
     }
 
     function isApprovedWholesale() {

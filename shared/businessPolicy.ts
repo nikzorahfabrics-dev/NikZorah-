@@ -3,6 +3,27 @@ export const PUBLIC_SUPPORT_EMAIL = 'nikzorahfabrics@gmail.com';
 export const OFFICIAL_WHATSAPP_LOCAL = '03065257564';
 export const OFFICIAL_WHATSAPP_INTL = '+92 306 5257564';
 
+export function normalizeEmail(email: string | null | undefined): string {
+  if (!email || typeof email !== 'string') return '';
+  const trimmed = email.trim().toLowerCase();
+  const cyrillicToLatin: Record<string, string> = {
+    'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x',
+    'і': 'i', 'ј': 'j', 'к': 'k', 'м': 'm', 'н': 'h', 'т': 't',
+    'у': 'y', 'в': 'b',
+  };
+  let normalized = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const char = trimmed[i];
+    normalized += cyrillicToLatin[char] || char;
+  }
+  return normalized;
+}
+
+export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
+  const norm = normalizeEmail(email);
+  return norm === normalizeEmail(PRIMARY_ADMIN_EMAIL);
+}
+
 export const STANDARD_DELIVERY_CHARGE_PKR = 300;
 export const FREE_DELIVERY_MIN_TOTAL_UNITS = 5;
 export const RETURN_COMPLAINT_DEADLINE_HOURS = 24;

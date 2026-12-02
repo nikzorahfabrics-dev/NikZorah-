@@ -21,7 +21,7 @@ import {
   type VisionMediaInput,
 } from './services/productVisionService.js';
 import type { AiProductJobStatus } from '../src/types/nikzorah';
-import { PRIMARY_ADMIN_EMAIL } from '../shared/businessPolicy.js';
+import { PRIMARY_ADMIN_EMAIL, isAuthorizedAdminEmail } from '../shared/businessPolicy.js';
 
 const __filename =
   typeof import.meta !== 'undefined' && import.meta.url
@@ -191,7 +191,7 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
     };
   }
 
-  if (caller.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
+  if (!isAuthorizedAdminEmail(caller.email)) {
     return {
       ok: false,
       status: 403,
