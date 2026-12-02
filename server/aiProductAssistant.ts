@@ -191,52 +191,15 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
     };
   }
 
-  if (caller.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-    return { ok: true, caller };
-  }
-
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const staffUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    firebaseConfig.projectId
-  )}/databases/${encodeURIComponent(dbId)}/documents/staffRoles/${encodeURIComponent(caller.uid)}`;
-
-  try {
-    const roleResp = await fetch(staffUrl, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    if (!roleResp.ok) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'ADMIN_ROLE_REQUIRED',
-        details: `Access denied for ${caller.email || caller.uid}. Sign in with ${BOOTSTRAPPED_ADMIN_EMAIL} or an active staff account with product_manager/super_admin role.`,
-      };
-    }
-    const roleDoc = (await roleResp.json()) as {
-      fields?: {
-        active?: { booleanValue?: boolean };
-        role?: { stringValue?: string };
-      };
-    };
-    const isActive = Boolean(roleDoc.fields?.active?.booleanValue);
-    const roleName = roleDoc.fields?.role?.stringValue || '';
-    if (!isActive || !PRODUCT_STAFF_ROLES.has(roleName)) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'INSUFFICIENT_ADMIN_ROLE',
-        details: `Account ${caller.email || caller.uid} lacks active super_admin or product_manager permissions (found role: "${roleName || 'none'}", active: ${isActive}).`,
-      };
-    }
-    return { ok: true, caller };
-  } catch {
+  if (caller.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
     return {
       ok: false,
       status: 403,
-      code: 'STAFF_ROLE_CHECK_FAILED',
-      details: 'Unable to verify staff permissions right now.',
+      code: 'ADMIN_EMAIL_REQUIRED',
+      details: `Access denied for ${caller.email || caller.uid}. Admin panel is exclusively restricted to ${BOOTSTRAPPED_ADMIN_EMAIL}.`,
     };
   }
+  return { ok: true, caller };
 }
 
 export async function verifyProductAdminCaller(

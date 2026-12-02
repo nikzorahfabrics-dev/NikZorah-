@@ -444,18 +444,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isSuperAdmin = useMemo(() => {
     if (!user?.emailVerified) return false;
-    if ((user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) return true;
-    return Boolean(staffRole?.active && staffRole.role === 'super_admin');
-  }, [user, staffRole]);
+    return (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+  }, [user]);
 
   const isAnyStaff = useMemo(() => {
-    if (isSuperAdmin) return true;
-    return Boolean(user?.emailVerified && staffRole?.active);
-  }, [isSuperAdmin, user, staffRole]);
+    return isSuperAdmin;
+  }, [isSuperAdmin]);
 
-  const hasStaffPermission = (roles: StaffRoleType[]) => {
-    if (isSuperAdmin) return true;
-    return Boolean(user?.emailVerified && staffRole?.active && roles.includes(staffRole.role));
+  const hasStaffPermission = (_roles: StaffRoleType[]) => {
+    return isSuperAdmin;
   };
 
   const initializeCatalogSchema = async (force = false) => {
