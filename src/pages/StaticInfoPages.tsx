@@ -5,6 +5,7 @@ import { useApp } from '../contexts/AppContext';
 import {
   FREE_DELIVERY_MIN_TOTAL_UNITS,
   RETURN_COMPLAINT_DEADLINE_HOURS,
+  sanitizePublicSupportEmail,
   STANDARD_DELIVERY_CHARGE_PKR,
 } from '../../shared/businessPolicy';
 import {
@@ -76,11 +77,11 @@ export const AboutPage: React.FC = () => {
 };
 
 export const ContactPage: React.FC = () => {
-  const { showToast, language } = useApp();
+  const { showToast, language, publicSettings } = useApp();
   const isUr = language === 'ur';
 
   const whatsapp = BUSINESS_WHATSAPP;
-  const contactEmail = BUSINESS_EMAIL;
+  const contactEmail = sanitizePublicSupportEmail(publicSettings?.contactEmail) || BUSINESS_EMAIL;
   const waHref = 'https://wa.me/923065257564';
 
   const copyContact = (value: string, label: string) => {
@@ -199,8 +200,10 @@ export const PolicyPage: React.FC<{
     setLanguage,
     policyDocs,
     publicationInfo,
+    publicSettings,
     setCookieBannerOpen,
   } = useApp();
+  const publicSupportEmail = sanitizePublicSupportEmail(publicSettings?.contactEmail) || BUSINESS_EMAIL;
   const location = useLocation();
 
   const [policyLang, setPolicyLang] = useState<'en' | 'ur'>(language);
@@ -575,11 +578,11 @@ export const PolicyPage: React.FC<{
               <p>
                 <strong>{isUr ? 'ای میل:' : 'Email:'}</strong>{' '}
                 <a
-                  href={`mailto:${OFFICIAL_BUSINESS_CONTACT.email}`}
+                  href={`mailto:${publicSupportEmail}`}
                   dir="ltr"
                   className="text-[#F06A28] hover:underline inline-block"
                 >
-                  {OFFICIAL_BUSINESS_CONTACT.email}
+                  {publicSupportEmail}
                 </a>
               </p>
               <p>

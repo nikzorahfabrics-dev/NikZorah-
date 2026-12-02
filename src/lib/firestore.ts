@@ -753,9 +753,24 @@ export async function removeCatalogCategory(categoryIdOrSlug: string): Promise<v
 }
 
 export async function removeInventoryProduct(productId: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, PRODUCTS_COLLECTION, productId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `${PRODUCTS_COLLECTION}/${productId}`);
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('[unauthenticated] Please sign in as Admin before deleting products.');
+  }
+  const token = await user.getIdToken();
+  const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    success?: boolean;
+    error?: string;
+    code?: string;
+  };
+  if (!resp.ok || !data.success) {
+    throw new Error(`[${data.code || `HTTP_${resp.status}`}] ${data.error || 'Failed to delete product.'}`);
   }
 }

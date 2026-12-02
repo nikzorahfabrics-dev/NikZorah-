@@ -1,6 +1,8 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
+  authenticateProductAdmin,
+  getServerAdminConfigStatus,
   handleAiCacheStats,
   handleAnalyzeImagesOnly,
   handleAnalyzeProduct,
@@ -11,6 +13,7 @@ import {
   handleRegenerateDescriptions,
   handleRetryAiProductJob,
   handleTranslateMissingFields,
+  verifyProductAdminCaller,
 } from './aiProductAssistant.js';
 import {
   createMediaServingRouter,
@@ -29,15 +32,18 @@ import {
 import {
   handleApproveAdminProduct,
   handleCreateAdminProduct,
+  handleDeleteAdminProduct,
   handleGetAdminProduct,
   handlePublishAdminProduct,
   handleUpdateAdminProduct,
 } from './adminProducts.js';
 import {
+  ADMIN_NOTIFICATION_EMAIL,
   calculateCheckoutBreakdown,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
   OFFICIAL_WHATSAPP_INTL,
   OFFICIAL_WHATSAPP_LOCAL,
+  PRIMARY_ADMIN_EMAIL,
   PUBLIC_SUPPORT_EMAIL,
   RETURN_COMPLAINT_DEADLINE_HOURS,
   RETURN_COURIER_POLICY,
@@ -662,8 +668,10 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
-  // Simple English Admin Product Copy Helper
+  // Simple English Admin Product Copy Helper (Protected: Exclusive Primary Super Admin)
   app.post('/api/ai/product-copy', async (req: Request, res: Response) => {
+    const caller = await verifyProductAdminCaller(req, res);
+    if (!caller) return;
     try {
       const body = req.body as {
         code?: string;
@@ -721,9 +729,35 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
+  // Exclusive Super Admin Session Verification
+  app.get('/api/admin/auth/verify', async (req: Request, res: Response) => {
+    const authResult = await authenticateProductAdmin(req);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({
+        authorized: false,
+        error: authResult.details,
+        code: authResult.code,
+      });
+      return;
+    }
+    const configStatus = getServerAdminConfigStatus();
+    res.json({
+      authorized: true,
+      role: 'super_admin',
+      uid: authResult.caller.uid,
+      email: authResult.caller.email,
+      emailVerified: authResult.caller.emailVerified,
+      adminEmail: PRIMARY_ADMIN_EMAIL,
+      notificationEmail: ADMIN_NOTIFICATION_EMAIL,
+      supportEmail: configStatus.supportEmail,
+      adminEnvMismatch: configStatus.adminEnvMismatch,
+    });
+  });
+
   // Server-Side Authenticated Admin Product Management Routes
   app.post('/api/admin/products', handleCreateAdminProduct);
   app.put('/api/admin/products/:id', handleUpdateAdminProduct);
+  app.delete('/api/admin/products/:id', handleDeleteAdminProduct);
   app.post('/api/admin/products/:id/approve', handleApproveAdminProduct);
   app.post('/api/admin/products/:id/publish', handlePublishAdminProduct);
   app.get('/api/admin/products/:id', handleGetAdminProduct);
@@ -989,6 +1023,8 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   });
 
   app.post('/api/whatsapp/send', async (req: Request, res: Response) => {
+    const caller = await verifyProductAdminCaller(req, res);
+    if (!caller) return;
     const { to, message } = req.body as { to?: string; message?: string };
     if (!process.env.WHATSAPP_ACCESS_TOKEN || !process.env.WHATSAPP_PHONE_NUMBER_ID) {
       res.status(503).json({

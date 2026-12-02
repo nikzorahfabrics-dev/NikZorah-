@@ -21,7 +21,13 @@ import {
   type VisionMediaInput,
 } from './services/productVisionService.js';
 import type { AiProductJobStatus } from '../src/types/nikzorah';
-import { PRIMARY_ADMIN_EMAIL, isAuthorizedAdminEmail } from '../shared/businessPolicy.js';
+import {
+  ADMIN_NOTIFICATION_EMAIL,
+  PRIMARY_ADMIN_EMAIL,
+  PUBLIC_SUPPORT_EMAIL,
+  isAuthorizedAdminEmail,
+  normalizeEmail,
+} from '../shared/businessPolicy.js';
 
 const __filename =
   typeof import.meta !== 'undefined' && import.meta.url
@@ -150,7 +156,26 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
 }
 
 const BOOTSTRAPPED_ADMIN_EMAIL = PRIMARY_ADMIN_EMAIL;
-const PRODUCT_STAFF_ROLES = new Set(['super_admin', 'product_manager']);
+
+export function getServerAdminConfigStatus() {
+  const configuredAdminEnv = normalizeEmail(process.env.ADMIN_EMAIL);
+  const configuredSupportEnv = normalizeEmail(process.env.SUPPORT_EMAIL);
+  const adminEnvMismatch = Boolean(configuredAdminEnv && configuredAdminEnv !== normalizeEmail(PRIMARY_ADMIN_EMAIL));
+  if (adminEnvMismatch) {
+    console.warn(
+      `[SECURITY_WARNING] process.env.ADMIN_EMAIL ("${configuredAdminEnv}") does not match exclusive primary admin "${PRIMARY_ADMIN_EMAIL}". Rejecting override and enforcing exclusive primary admin.`
+    );
+  }
+  return {
+    primaryAdminEmail: PRIMARY_ADMIN_EMAIL,
+    notificationEmail: ADMIN_NOTIFICATION_EMAIL,
+    supportEmail:
+      configuredSupportEnv && !isAuthorizedAdminEmail(configuredSupportEnv)
+        ? configuredSupportEnv
+        : PUBLIC_SUPPORT_EMAIL,
+    adminEnvMismatch,
+  };
+}
 
 export type ProductAdminAuthResult =
   | { ok: true; caller: VerifiedFirebaseUser }

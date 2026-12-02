@@ -32,9 +32,9 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() 
-        && (request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com'
-            || request.auth.token.email.lower() == 'nikzораhgroupofcompanies@gmail.com');
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
 
     function hasStaffRole(allowedRoles) {

@@ -20,7 +20,7 @@ The platform operates cleanly without fake data or mock credentials. Configure t
 ## Firebase Console Setup Notes
 1. **Google Sign-In**: Pre-configured via Firebase provisioning.
 2. **Email/Password, Phone OTP, and Facebook Sign-In**: Enable these providers in **Firebase Console → Authentication → Sign-in method** before using them in production.
-3. **Super Admin Access**: Sign in via Google using `nikzorahgroupofcompanies@gmail.com` and visit `/admin` to add products, upload original NikZorah product photos & logo, approve wholesale/reseller applications, and assign staff RBAC roles.
+3. **Super Admin Access**: Sign in via Google using `nikzorahgroupofcompanies@gmail.com` and visit `/admin` to add products, upload original NikZorah product photos & logo, manage retail orders, and configure storefront settings. Public customer support inquiries use `nikzorahfabrics@gmail.com` (zero admin privileges).
 
 ## Local & Production Commands
 - `npm run dev` — Run full-stack Express + Vite dev server on port 3000.

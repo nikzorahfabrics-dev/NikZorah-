@@ -5,6 +5,7 @@ import {
   GoogleAuthProvider,
   RecaptchaVerifier,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
@@ -158,6 +159,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [resending, setResending] = useState(false);
+  const [resetSending, setResetSending] = useState(false);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [providerDisabledNotice, setProviderDisabledNotice] = useState<'email' | 'phone' | null>(null);
   const [domainNotice, setDomainNotice] = useState(false);
@@ -307,6 +310,36 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       showToast(message, 'error');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const targetEmail = email.trim();
+    setErrorMsg(null);
+    setResetMessage(null);
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setErrorMsg(
+        isUr
+          ? 'پاس ورڈ ری سیٹ لنک حاصل کرنے کے لیے پہلے اوپر اپنا درست ای میل ایڈریس درج کریں۔'
+          : 'Enter your email address above first to receive a password reset link.'
+      );
+      return;
+    }
+    setResetSending(true);
+    try {
+      await sendPasswordResetEmail(auth, targetEmail);
+      const msg = isUr
+        ? `پاس ورڈ ری سیٹ لنک ${targetEmail} پر بھیج دیا گیا ہے۔ برائے مہربانی ان باکس اور اسپیم فولڈر چیک کریں۔`
+        : `Password reset link sent to ${targetEmail}. Check your inbox and spam folder.`;
+      setResetMessage(msg);
+      showToast(msg, 'success');
+    } catch (err) {
+      const { message, isUnauthorizedDomain } = formatAuthError(err, isUr);
+      setErrorMsg(message);
+      if (isUnauthorizedDomain) setDomainNotice(true);
+      showToast(message, 'error');
+    } finally {
+      setResetSending(false);
     }
   };
 
@@ -832,6 +865,29 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            {tab === 'login' && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={resetSending || loading}
+                  onClick={handleForgotPassword}
+                  className="text-[#F06A28] font-medium hover:underline disabled:opacity-50"
+                >
+                  {resetSending
+                    ? isUr
+                      ? 'ری سیٹ لنک بھیجا جا رہا ہے...'
+                      : 'Sending reset link...'
+                    : isUr
+                    ? 'پاس ورڈ بھول گئے؟'
+                    : 'Forgot password?'}
+                </button>
+              </div>
+            )}
+            {resetMessage && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
+                {resetMessage}
+              </div>
+            )}
             {tab === 'register' && (
               <div className="relative">
                 <Lock className="w-4 h-4 absolute start-3.5 top-3 text-[#64748B]" />

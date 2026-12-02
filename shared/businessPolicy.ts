@@ -1,27 +1,25 @@
 export const PRIMARY_ADMIN_EMAIL = 'nikzorahgroupofcompanies@gmail.com';
+export const ADMIN_NOTIFICATION_EMAIL = PRIMARY_ADMIN_EMAIL;
 export const PUBLIC_SUPPORT_EMAIL = 'nikzorahfabrics@gmail.com';
 export const OFFICIAL_WHATSAPP_LOCAL = '03065257564';
 export const OFFICIAL_WHATSAPP_INTL = '+92 306 5257564';
 
 export function normalizeEmail(email: string | null | undefined): string {
   if (!email || typeof email !== 'string') return '';
-  const trimmed = email.trim().toLowerCase();
-  const cyrillicToLatin: Record<string, string> = {
-    'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x',
-    'і': 'i', 'ј': 'j', 'к': 'k', 'м': 'm', 'н': 'h', 'т': 't',
-    'у': 'y', 'в': 'b',
-  };
-  let normalized = '';
-  for (let i = 0; i < trimmed.length; i++) {
-    const char = trimmed[i];
-    normalized += cyrillicToLatin[char] || char;
-  }
-  return normalized;
+  return email.trim().toLowerCase();
 }
 
 export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
   const norm = normalizeEmail(email);
-  return norm === normalizeEmail(PRIMARY_ADMIN_EMAIL);
+  return norm.length > 0 && norm === normalizeEmail(PRIMARY_ADMIN_EMAIL);
+}
+
+export function sanitizePublicSupportEmail(email: string | null | undefined): string {
+  const norm = normalizeEmail(email);
+  if (!norm || !norm.includes('@') || isAuthorizedAdminEmail(norm)) {
+    return PUBLIC_SUPPORT_EMAIL;
+  }
+  return email!.trim();
 }
 
 export const STANDARD_DELIVERY_CHARGE_PKR = 300;

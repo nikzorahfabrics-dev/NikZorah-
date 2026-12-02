@@ -109,4 +109,28 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
     expected: 'PERMISSION_DENIED',
     rationale: 'Financial expenses are restricted strictly to Accountant and Super Admin roles.',
   },
+  {
+    id: 'DD-13',
+    name: 'Public Support Email Attempting Admin Write',
+    path: '/products/prod1',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'nikzorahfabrics@gmail.com is public Customer Support only; isBootstrappedAdmin() only authorizes verified nikzorahgroupofcompanies@gmail.com.',
+  },
+  {
+    id: 'DD-14',
+    name: 'Cyrillic Homoglyph Admin Email Spoof',
+    path: '/appSettings/public',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'Exact ASCII email matching rejects homoglyph lookalike tokens such as nikzораhgroupofcompanies@gmail.com.',
+  },
+  {
+    id: 'DD-15',
+    name: 'Legacy staffRoles Privilege Escalation Blocked',
+    path: '/orders/ord1',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    rationale: 'hasStaffRole() unconditionally returns false so legacy or spoofed staffRoles docs grant zero admin permissions.',
+  },
 ];

@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db, storage } from '../lib/firebase';
+import { OFFICIAL_WHATSAPP_INTL, PUBLIC_SUPPORT_EMAIL } from '../../shared/businessPolicy';
 import type {
   CancellationRequestDoc,
   ComplaintDoc,
@@ -946,7 +947,7 @@ export const CustomerComplaintForm: React.FC<{ lang?: 'en' | 'ur' }> = ({ lang =
           <p className="text-emerald-900 dark:text-emerald-100 leading-relaxed">
             Thank you, <strong>{acknowledgement.customerName}</strong>. Your complaint regarding{' '}
             <strong>{acknowledgement.subject}</strong> has been logged under Reference{' '}
-            <strong className="font-mono-tabular">{acknowledgement.referenceNumber}</strong>. NikZorah Support (WhatsApp +92 306 5257564 · nikzorahfabrics@gmail.com) reviews all complaints promptly.
+            <strong className="font-mono-tabular">{acknowledgement.referenceNumber}</strong>. NikZorah Support (WhatsApp {OFFICIAL_WHATSAPP_INTL} · {PUBLIC_SUPPORT_EMAIL}) reviews all complaints promptly.
           </p>
         </div>
       )}

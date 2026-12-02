@@ -3,12 +3,17 @@ import { Link } from 'react-router-dom';
 import { Mail, MessageCircle, Phone } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { BrandLogo } from './BrandLogo';
+import {
+  OFFICIAL_WHATSAPP_LOCAL,
+  PUBLIC_SUPPORT_EMAIL,
+  sanitizePublicSupportEmail,
+} from '../../shared/businessPolicy';
 
-const BUSINESS_WHATSAPP = '03065257564';
-const BUSINESS_EMAIL = 'nikzorahfabrics@gmail.com';
+const BUSINESS_WHATSAPP = OFFICIAL_WHATSAPP_LOCAL;
 
 export const Footer: React.FC = () => {
-  const { t, language, activeCategories, setCookieBannerOpen } = useApp();
+  const { t, language, activeCategories, publicSettings, setCookieBannerOpen } = useApp();
+  const BUSINESS_EMAIL = sanitizePublicSupportEmail(publicSettings?.contactEmail) || PUBLIC_SUPPORT_EMAIL;
   const waHref = 'https://wa.me/923065257564';
 
   return (

@@ -47,9 +47,12 @@ import { useApp } from '../../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
+  ADMIN_NOTIFICATION_EMAIL,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
   PRIMARY_ADMIN_EMAIL,
+  PUBLIC_SUPPORT_EMAIL,
   RETURN_COMPLAINT_DEADLINE_HOURS,
+  sanitizePublicSupportEmail,
   STANDARD_DELIVERY_CHARGE_PKR,
 } from '../../../shared/businessPolicy';
 import {
@@ -77,7 +80,6 @@ import type {
   ReturnRequestDoc,
   ReviewDoc,
   StaffRoleDoc,
-  StaffRoleType,
   SupportTicketDoc,
 } from '../../types/nikzorah';
 
@@ -171,12 +173,6 @@ export const AdminDashboardPage: React.FC = () => {
   const [savingFlags, setSavingFlags] = useState(false);
   const [newCoupon, setNewCoupon] = useState({ code: '', discountType: 'percentage', value: 10, minOrderAmount: 0 });
   const [newBanner, setNewBanner] = useState({ titleEn: '', titleUr: '', subtitleEn: '', linkUrl: '/shop' });
-  const [newStaff, setNewStaff] = useState({
-    uid: '',
-    email: '',
-    displayName: '',
-    role: 'product_manager' as StaffRoleType,
-  });
   const [newExpense, setNewExpense] = useState({
     category: 'Product Purchase',
     description: '',
@@ -248,7 +244,7 @@ export const AdminDashboardPage: React.FC = () => {
         onSnapshot(
           collection(db, 'staffRoles'),
           (snap) => {
-            setStaffRoles(snap.docs.map((d) => d.data() as StaffRoleDoc));
+            setStaffRoles(snap.docs.map((d) => ({ ...(d.data() as StaffRoleDoc), uid: d.id })));
           },
           () => {}
         ),
@@ -534,18 +530,71 @@ export const AdminDashboardPage: React.FC = () => {
   }, [allProducts, headerSearch]);
 
   if (!user || !isAnyStaff) {
+    const signedInEmail = (user?.email || '').trim().toLowerCase();
+    const isUnverifiedPrimary = Boolean(user && signedInEmail === PRIMARY_ADMIN_EMAIL && !user.emailVerified);
+    const isSupportOnlyAccount = Boolean(user && signedInEmail === PUBLIC_SUPPORT_EMAIL);
+
     return (
       <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0D1117] flex items-center justify-center px-4 py-16">
         <div className="max-w-md w-full p-8 rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 text-center space-y-5 shadow-sm">
-          <div className="w-12 h-12 rounded-xl bg-[#EEF2FF] text-[#6366F1] flex items-center justify-center mx-auto">
+          <div
+            className={`w-12 h-12 rounded-xl flex items-center justify-center mx-auto ${
+              user ? 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-400' : 'bg-[#EEF2FF] text-[#6366F1]'
+            }`}
+          >
             <Shield className="w-6 h-6" />
           </div>
-          <div>
+          <div className="space-y-2">
+            {user && (
+              <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300 font-mono-tabular">
+                403 Forbidden
+              </span>
+            )}
             <h1 className="text-2xl font-semibold text-[#1E242B] dark:text-white">
-              {isUr ? 'محفوظ نک زورا ایڈمن پینل' : 'Protected NikZorah Admin'}
+              {user
+                ? isUr
+                  ? 'ایڈمن پینل تک رسائی ممنوع ہے'
+                  : 'Admin Access Denied'
+                : isUr
+                ? 'محفوظ نک زورا ایڈمن پینل'
+                : 'Protected NikZorah Admin'}
             </h1>
-            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-2 leading-relaxed">
-              {isUr ? (
+            <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] leading-relaxed">
+              {isUnverifiedPrimary ? (
+                isUr ? (
+                  <>
+                    آپ کا ای میل (<span className="font-mono-tabular">{user?.email}</span>) ابھی تک تصدیق شدہ نہیں ہے۔ ایڈمن ڈیش بورڈ کھولنے کے لیے اپنا ای میل تصدیق کریں یا گوگل سے سائن ان کریں۔
+                  </>
+                ) : (
+                  <>
+                    Your account (<span className="font-mono-tabular">{user?.email}</span>) requires email verification before accessing the Admin Panel. Verify your inbox link or sign in with Google.
+                  </>
+                )
+              ) : isSupportOnlyAccount ? (
+                isUr ? (
+                  <>
+                    ای میل <span className="font-mono-tabular">{PUBLIC_SUPPORT_EMAIL}</span> صرف عوامی کسٹمر سپورٹ کے لیے مختص ہے اور اسے ایڈمن پینل تک رسائی کی اجازت نہیں ہے۔ صرف{' '}
+                    <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span> مجاز ہے۔
+                  </>
+                ) : (
+                  <>
+                    <span className="font-mono-tabular font-semibold">{PUBLIC_SUPPORT_EMAIL}</span> is reserved strictly for public Customer Support and has zero Admin privileges. Only{' '}
+                    <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> can access Admin Dashboard.
+                  </>
+                )
+              ) : user ? (
+                isUr ? (
+                  <>
+                    موجودہ اکاؤنٹ (<span className="font-mono-tabular">{user.email || user.uid}</span>) کو ایڈمن پینل تک رسائی کی اجازت نہیں ہے۔ صرف{' '}
+                    <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span> مجاز ہے۔
+                  </>
+                ) : (
+                  <>
+                    Account <span className="font-mono-tabular font-semibold">{user.email || user.uid}</span> is not authorized for administrative access. Only{' '}
+                    <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> is permitted.
+                  </>
+                )
+              ) : isUr ? (
                 <>
                   اسٹور مینجمنٹ تک رسائی کے لیے اپنے مجاز نک زورا ایڈمن اکاؤنٹ (
                   <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span>) سے سائن ان کریں۔
@@ -559,9 +608,22 @@ export const AdminDashboardPage: React.FC = () => {
             </p>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
-            <Link to="/login?redirect=/admin" className={primaryBtnCls}>
-              {isUr ? 'ایڈمن سائن ان' : 'Admin Sign In'}
-            </Link>
+            {user ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout();
+                }}
+                className={primaryBtnCls}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{isUr ? 'سائن آؤٹ کر کے ایڈمن اکاؤنٹ سے لاگ ان کریں' : 'Sign Out & Switch Account'}</span>
+              </button>
+            ) : (
+              <Link to="/login?redirect=/admin" className={primaryBtnCls}>
+                {isUr ? 'ایڈمن سائن ان' : 'Admin Sign In'}
+              </Link>
+            )}
             <Link
               to="/"
               className="inline-flex items-center justify-center px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white"
@@ -582,6 +644,9 @@ export const AdminDashboardPage: React.FC = () => {
         .map((c) => c.trim().slice(0, 60))
         .filter(Boolean)
         .slice(0, 8);
+      const safeSupportEmail = sanitizePublicSupportEmail(cmsForm.contactEmail);
+      const blockedAdminInPublic =
+        (cmsForm.contactEmail || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
       const cleanCms = Object.fromEntries(
         Object.entries(cmsForm).filter(([, val]) => val !== undefined)
       );
@@ -589,6 +654,7 @@ export const AdminDashboardPage: React.FC = () => {
         doc(db, 'appSettings', 'public'),
         {
           ...cleanCms,
+          contactEmail: safeSupportEmail,
           featuredCollectionsTitleEn: (cmsForm.featuredCollectionsTitleEn || '').trim(),
           featuredCollectionsTitleUr: (cmsForm.featuredCollectionsTitleUr || '').trim(),
           shippingFeePkr: STANDARD_DELIVERY_CHARGE_PKR,
@@ -600,8 +666,15 @@ export const AdminDashboardPage: React.FC = () => {
         },
         { merge: true }
       );
-      recordAudit('UPDATE_CMS', 'appSettings/public', 'Updated storefront content, shipping rates & courier options');
-      showToast('Store settings & manual shipping configuration saved.', 'success');
+      recordAudit('UPDATE_CMS', 'appSettings/public', 'Updated storefront content, support email & shipping rates');
+      if (blockedAdminInPublic) {
+        showToast(
+          `${PRIMARY_ADMIN_EMAIL} is reserved for Super Admin only. Public support email remains ${safeSupportEmail}.`,
+          'info'
+        );
+      } else {
+        showToast('Store settings & manual shipping configuration saved.', 'success');
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
     }
@@ -714,7 +787,7 @@ export const AdminDashboardPage: React.FC = () => {
     },
     { id: 'performance', label: isUr ? 'پرفارمنس' : 'Performance', icon: Activity, allow: isSuperAdmin },
     { id: 'content', label: isUr ? 'ترتیبات' : 'Settings', icon: FileText, allow: isSuperAdmin },
-    { id: 'staff', label: isUr ? 'اسٹاف اور اختیارات' : 'Staff & RBAC', icon: Shield, allow: isSuperAdmin },
+    { id: 'staff', label: isUr ? 'سیکیورٹی اور رسائی' : 'Access & Security', icon: Shield, allow: isSuperAdmin },
     { id: 'integrations', label: isUr ? 'انٹیگریشنز' : 'Integrations', icon: Settings, allow: isSuperAdmin },
     { id: 'audit', label: isUr ? 'آڈٹ لاگز' : 'Audit Logs', icon: ClipboardList, allow: isSuperAdmin },
   ];
@@ -1540,77 +1613,106 @@ export const AdminDashboardPage: React.FC = () => {
 
           {tab === 'staff' && (
             <div className="space-y-6">
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  await setDoc(doc(db, 'staffRoles', newStaff.uid.trim()), {
-                    uid: newStaff.uid.trim(),
-                    email: newStaff.email.trim(),
-                    displayName: newStaff.displayName.trim(),
-                    role: newStaff.role,
-                    active: true,
-                    updatedAt: serverTimestamp(),
-                  });
-                  recordAudit('ASSIGN_ROLE', `staffRoles/${newStaff.uid}`, `${newStaff.email} -> ${newStaff.role}`);
-                  showToast(isUr ? 'اسٹاف RBAC کردار تفویض کر دیا گیا۔' : 'Staff RBAC role assigned.', 'success');
-                }}
-                className={`${cardCls} p-6 space-y-4`}
-              >
-                <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  {isUr ? 'اسٹاف کا کردار تفویض کریں (RBAC)' : 'Assign Staff Role (RBAC)'}
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <input
-                    required
-                    dir="ltr"
-                    value={newStaff.uid}
-                    onChange={(e) => setNewStaff({ ...newStaff, uid: e.target.value })}
-                    placeholder={isUr ? 'فائر بیس یوزر UID *' : 'Firebase User UID *'}
-                    className={`${inputCls} font-mono-tabular`}
-                  />
-                  <input
-                    required
-                    type="email"
-                    dir="ltr"
-                    value={newStaff.email}
-                    onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
-                    placeholder={isUr ? 'اسٹاف ای میل *' : 'Staff Email *'}
-                    className={inputCls}
-                  />
-                  <input
-                    value={newStaff.displayName}
-                    onChange={(e) => setNewStaff({ ...newStaff, displayName: e.target.value })}
-                    placeholder={isUr ? 'اسٹاف کا نام' : 'Staff Name'}
-                    className={inputCls}
-                  />
-                  <select
-                    value={newStaff.role}
-                    onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value as StaffRoleType })}
-                    className={inputCls}
-                  >
-                    <option value="super_admin">{isUr ? 'سپر ایڈمن' : 'Super Admin'}</option>
-                    <option value="product_manager">{isUr ? 'پروڈکٹ مینیجر' : 'Product Manager'}</option>
-                    <option value="order_manager">{isUr ? 'آرڈر مینیجر' : 'Order Manager'}</option>
-                    <option value="inventory_manager">{isUr ? 'انوینٹری مینیجر' : 'Inventory Manager'}</option>
-                    <option value="customer_support">{isUr ? 'کسٹمر سپورٹ' : 'Customer Support'}</option>
-                    <option value="marketing_manager">{isUr ? 'مارکیٹنگ مینیجر' : 'Marketing Manager'}</option>
-                    <option value="accountant">{isUr ? 'اکاؤنٹنٹ' : 'Accountant'}</option>
-                  </select>
+              <div className={`${cardCls} p-6 space-y-5`}>
+                <div>
+                  <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'ایڈمن سیکیورٹی اور ای میل علیحدگی پالیسی' : 'Exclusive Admin Security & Email Isolation Policy'}
+                  </h2>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    {isUr
+                      ? 'ایڈمن پینل، پروڈکٹ APIs اور سیکیورٹی ترتیبات صرف بنیادی سپر ایڈمن ای میل کے لیے مختص ہیں۔ دیگر تمام ای میلز (بشمول سپورٹ ای میل) HTTP 403 کے ساتھ بلاک رہتی ہیں۔'
+                      : 'Admin Dashboard, protected backend APIs, and store configuration are exclusively locked to the verified Primary Super Admin account. Secondary RBAC assignments are permanently disabled.'}
+                  </p>
                 </div>
-                <button type="submit" className={primaryBtnCls}>
-                  {isUr ? 'اسٹاف کردار محفوظ کریں' : 'Save Staff Role'}
-                </button>
-              </form>
 
-              <div className="space-y-2">
-                {staffRoles.map((sr) => (
-                  <div key={sr.uid} className={`${cardCls} p-4 flex justify-between items-center text-xs`}>
-                    <span className="font-medium">
-                      {sr.displayName || sr.email} <span className="text-[#6366F1]">({sr.role})</span>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                  <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/60 dark:bg-emerald-950/20 space-y-1.5">
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
+                      {isUr ? 'واحد سپر ایڈمن (فعال)' : 'Exclusive Super Admin'}
                     </span>
-                    <span dir="ltr" className="font-mono-tabular text-[#64748B]">{sr.uid}</span>
+                    <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white break-all">
+                      {PRIMARY_ADMIN_EMAIL}
+                    </p>
+                    <p className="text-[#64748B]">
+                      {isUr ? 'تصدیق شدہ ای میل لازمی · مکمل اختیارات' : 'Email verification required · Full Admin & API access'}
+                    </p>
                   </div>
-                ))}
+
+                  <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] space-y-1.5">
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4338CA] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
+                      {isUr ? 'سیکیورٹی اور ایڈمن الرٹس' : 'Admin Notifications'}
+                    </span>
+                    <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white break-all">
+                      {ADMIN_NOTIFICATION_EMAIL}
+                    </p>
+                    <p className="text-[#64748B]">
+                      {isUr ? 'آرڈر، سسٹم اور سیکیورٹی اطلاعات' : 'Receives admin security & audit notifications'}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 space-y-1.5">
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                      {isUr ? 'عوامی کسٹمر سپورٹ (غیر ایڈمن)' : 'Customer Support Only (No Admin)'}
+                    </span>
+                    <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white break-all">
+                      {PUBLIC_SUPPORT_EMAIL}
+                    </p>
+                    <p className="text-[#64748B]">
+                      {isUr ? 'فوٹر، رابطہ صفحہ اور شکایات · ایڈمن لاگ ان بلاک (403)' : 'Public storefront contact only · Blocked (HTTP 403) from /admin'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className={`${cardCls} p-6 space-y-3`}>
+                <div>
+                  <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'پرانے اسٹاف کردار ریکارڈز (غیر فعال / صفائی)' : 'Legacy Staff Role Records (Revoked & Cleanup)'}
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    {isUr
+                      ? 'فائر اسٹور رولز اور سرور APIs تمام پرانے staffRoles کو مسترد کرتے ہیں۔ آپ نیچے سے پرانے ریکارڈز حذف کر سکتے ہیں۔'
+                      : 'Firestore Security Rules and backend APIs ignore all staffRoles records. Remove any legacy records below to keep the database clean.'}
+                  </p>
+                </div>
+                {staffRoles.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-2">
+                    {isUr ? 'کوئی پرانا اسٹاف رول ریکارڈ موجود نہیں ہے۔' : 'No legacy staffRoles records found in Firestore.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {staffRoles.map((sr) => (
+                      <div
+                        key={sr.uid}
+                        className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 flex flex-wrap justify-between items-center gap-3 text-xs"
+                      >
+                        <div>
+                          <span className="font-medium text-[#1E242B] dark:text-white">
+                            {sr.displayName || sr.email || sr.uid}
+                          </span>{' '}
+                          <span className="text-[#64748B]">({sr.role} · revoked)</span>
+                          <p dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">
+                            UID: {sr.uid} {sr.email ? `· ${sr.email}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteDoc(doc(db, 'staffRoles', sr.uid));
+                            recordAudit('REVOKE_LEGACY_STAFF_ROLE', `staffRoles/${sr.uid}`, `Deleted legacy role doc for ${sr.email || sr.uid}`);
+                            showToast(
+                              isUr ? 'پرانا اسٹاف ریکارڈ حذف کر دیا گیا۔' : 'Legacy staff record removed.',
+                              'success'
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:text-red-400"
+                        >
+                          {isUr ? 'ریکارڈ حذف کریں' : 'Delete Legacy Record'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1862,6 +1964,31 @@ export const AdminDashboardPage: React.FC = () => {
                     placeholder={isUr ? 'کسٹمر کیئر واٹس ایپ (03065257564)' : 'Customer Care WhatsApp (03065257564)'}
                     className={`${inputCls} font-mono-tabular`}
                   />
+                  <div>
+                    <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                      {isUr ? 'عوامی کسٹمر سپورٹ ای میل (نان ایڈمن)' : 'Public Customer Support Email (Non-Admin)'}
+                    </label>
+                    <input
+                      type="email"
+                      dir="ltr"
+                      value={cmsForm.contactEmail || PUBLIC_SUPPORT_EMAIL}
+                      onChange={(e) => setCmsForm({ ...cmsForm, contactEmail: e.target.value })}
+                      placeholder={PUBLIC_SUPPORT_EMAIL}
+                      className={`${inputCls} w-full font-mono-tabular`}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-[#64748B] block mb-1">
+                      {isUr ? 'ایڈمن اور سیکیورٹی اطلاعات کا ای میل (مقفل)' : 'Admin & Security Alert Email (Locked)'}
+                    </label>
+                    <input
+                      type="email"
+                      dir="ltr"
+                      readOnly
+                      value={ADMIN_NOTIFICATION_EMAIL}
+                      className={`${inputCls} w-full font-mono-tabular bg-[#F4F2EE] dark:bg-[#161D24] opacity-80 cursor-not-allowed`}
+                    />
+                  </div>
                   <div className="sm:col-span-2 p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 text-xs space-y-1">
                     <p className="font-semibold text-[#1E242B] dark:text-white">
                       {isUr ? 'مرکزی کاروباری ڈیلیوری اور واپسی پالیسی (فعال)' : 'Centralized Delivery & Return Policy (Active)'}

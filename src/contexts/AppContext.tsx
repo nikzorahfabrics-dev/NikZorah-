@@ -12,13 +12,18 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
-  BOOTSTRAPPED_ADMIN_EMAIL,
   db,
   handleFirestoreError,
   OFFICIAL_WHATSAPP,
   OperationType,
 } from '../lib/firebase';
-import { isAuthorizedAdminEmail } from '../../shared/businessPolicy';
+import {
+  isAuthorizedAdminEmail,
+  PUBLIC_SUPPORT_EMAIL,
+  RETAIL_ONLY_MODE,
+  sanitizePublicSupportEmail,
+  STANDARD_DELIVERY_CHARGE_PKR,
+} from '../../shared/businessPolicy';
 import {
   initializeCatalogCollections,
   subscribeStorefrontCatalog,
@@ -53,11 +58,6 @@ import type {
   UserPrivateProfile,
 } from '../types/nikzorah';
 import { DEFAULT_POLICIES, DEFAULT_PUBLICATION_INFO } from '../data/finalizedPolicies';
-import {
-  PUBLIC_SUPPORT_EMAIL,
-  RETAIL_ONLY_MODE,
-  STANDARD_DELIVERY_CHARGE_PKR,
-} from '../../shared/businessPolicy';
 
 export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
   announcementEn: 'NikZorah · Luxury Pakistani Fabrics & Timeless Watches · Cash on Delivery Nationwide · WhatsApp 03065257564',
@@ -398,18 +398,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/profile`)
     );
 
-    const unsubRole = onSnapshot(
-      doc(db, 'staffRoles', user.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setStaffRole(snap.data() as StaffRoleDoc);
-        } else {
-          setStaffRole(null);
-        }
-      },
-      () => setStaffRole(null)
-    );
-
     const unsubWish = onSnapshot(
       doc(db, 'wishlists', user.uid),
       (snap) => {
@@ -437,7 +425,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubAcc();
       unsubPriv();
-      unsubRole();
       unsubWish();
       unsubCart();
     };
@@ -495,6 +482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPublicSettings({
             ...DEFAULT_PUBLIC_SETTINGS,
             ...data,
+            contactEmail: sanitizePublicSupportEmail(data.contactEmail),
             manualCourierOptions:
               Array.isArray(data.manualCourierOptions) && data.manualCourierOptions.length > 0
                 ? data.manualCourierOptions

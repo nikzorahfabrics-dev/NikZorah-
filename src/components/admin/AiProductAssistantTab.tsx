@@ -24,6 +24,7 @@ import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/f
 import { useApp } from '../../contexts/AppContext';
 import { db, formatFirestoreErrorMessage } from '../../lib/firebase';
 import { saveInventoryProduct } from '../../lib/firestore';
+import { PRIMARY_ADMIN_EMAIL } from '../../../shared/businessPolicy';
 import { DEFAULT_CATEGORIES, DEFAULT_COLLECTIONS } from '../../i18n/translations';
 import { SafeImage } from '../SafeImage';
 import { evaluateProductQuality } from './ProductQualityChecker';
@@ -1775,7 +1776,7 @@ export const AiProductAssistantTab: React.FC<{
     }
 
     if (!hasPerm) {
-      const msg = `[permission-denied] Account (${user.email || user.uid}) requires Super Admin or an active product_manager role in staffRoles.`;
+      const msg = `[permission-denied] Account (${user.email || user.uid}) is not authorized. Product management is exclusively restricted to the verified Primary Super Admin (${PRIMARY_ADMIN_EMAIL}).`;
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;

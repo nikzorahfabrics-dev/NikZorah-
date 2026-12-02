@@ -1,4 +1,5 @@
 import type { PolicyDocumentDoc, PolicySlug, PublicationInfoDoc } from '../types/nikzorah';
+import { OFFICIAL_WHATSAPP_INTL, OFFICIAL_WHATSAPP_LOCAL, PUBLIC_SUPPORT_EMAIL } from '../../shared/businessPolicy';
 
 export const POLICY_ORDER: PolicySlug[] = [
   'shipping',
@@ -11,9 +12,9 @@ export const POLICY_ORDER: PolicySlug[] = [
 
 export const OFFICIAL_BUSINESS_CONTACT = {
   brand: 'NikZorah Fabric',
-  whatsapp: '+92 306 5257564',
-  whatsappLocal: '03065257564',
-  email: 'nikzorahfabrics@gmail.com',
+  whatsapp: OFFICIAL_WHATSAPP_INTL,
+  whatsappLocal: OFFICIAL_WHATSAPP_LOCAL,
+  email: PUBLIC_SUPPORT_EMAIL,
   country: 'Pakistan',
   courier: 'TCS',
   supportHours: '24/7 Online Support',
@@ -267,7 +268,7 @@ These exclusions do not remove rights relating to defective or incorrectly suppl
 
 ### 3.11 Contact
 WhatsApp: +92 306 5257564
-Email: nikzorahfabrics@gmail.com`,
+Email: ${PUBLIC_SUPPORT_EMAIL}`,
     bodyUr: `### 3.1 ریٹرن کی اجازت
 صرف درج ذیل صورتوں میں ریٹرن کی درخواست قبول کی جائے گی:
 - پروڈکٹ خراب حالت میں موصول ہو۔
@@ -317,7 +318,7 @@ Email: nikzorahfabrics@gmail.com`,
 
 ### 3.10 رابطہ
 WhatsApp: +92 306 5257564
-Email: nikzorahfabrics@gmail.com`,
+Email: ${PUBLIC_SUPPORT_EMAIL}`,
   },
 
   privacy: {
@@ -397,7 +398,7 @@ Third-party service providers may process limited information to provide their s
 
 ### 4.11 Contact
 WhatsApp: +92 306 5257564
-Email: nikzorahfabrics@gmail.com`,
+Email: ${PUBLIC_SUPPORT_EMAIL}`,
     bodyUr: `### 4.1 تعارف
 NikZorah Fabric صارفین کی پرائیویسی کا احترام کرتا ہے اور ذاتی معلومات کی حفاظت کے لیے مناسب اقدامات کرتا ہے۔
 
@@ -450,7 +451,7 @@ NikZorah Fabric صارفین کی پرائیویسی کا احترام کرتا 
 
 ### 4.10 رابطہ
 WhatsApp: +92 306 5257564
-Email: nikzorahfabrics@gmail.com`,
+Email: ${PUBLIC_SUPPORT_EMAIL}`,
   },
 
   cancellation: {
@@ -577,7 +578,7 @@ Contact our support team to request an opt-out.
 
 **Q22. How can I contact NikZorah Fabric?**
 WhatsApp: +92 306 5257564
-Email: nikzorahfabrics@gmail.com`,
+Email: ${PUBLIC_SUPPORT_EMAIL}`,
     bodyUr: `### آرڈرز اور خریداری
 **سوال 1: کیا آپ پورے پاکستان میں ڈیلیوری کرتے ہیں؟**
 جی ہاں، TCS کورئیر سروس کی دستیابی کے مطابق پورے پاکستان میں ڈیلیوری کرتے ہیں۔
@@ -650,7 +651,7 @@ NikZorah Fabric خالصتاً ایک ریٹیل اسٹور ہے۔ تمام صا
 
 **سوال 22: NikZorah Fabric سے کیسے رابطہ کریں؟**
 واٹس ایپ: +92 306 5257564
-ای میل: nikzorahfabrics@gmail.com`,
+ای میل: ${PUBLIC_SUPPORT_EMAIL}`,
   },
 };
 

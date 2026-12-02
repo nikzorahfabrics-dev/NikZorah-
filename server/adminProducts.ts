@@ -7,7 +7,7 @@ import {
   toFirestoreValue,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
-import { PRIMARY_ADMIN_EMAIL } from '../shared/businessPolicy.js';
+import { isAuthorizedAdminEmail } from '../shared/businessPolicy.js';
 
 const PRODUCT_ALLOWED_FIELDS = new Set([
   'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
@@ -389,7 +389,7 @@ async function authenticateAndLog(
     JSON.stringify({
       ok: true,
       uid: caller.uid,
-      isBootstrappedAdmin: caller.email === PRIMARY_ADMIN_EMAIL,
+      isBootstrappedAdmin: isAuthorizedAdminEmail(caller.email),
     })
   );
   return caller;
@@ -756,4 +756,62 @@ export async function handlePublishAdminProduct(req: Request, res: Response): Pr
     published: publishFlag,
     ...(publishFlag ? { approvalStatus: 'approved', approvedAt: new Date().toISOString() } : {}),
   });
+}
+
+export async function handleDeleteAdminProduct(req: Request, res: Response): Promise<void> {
+  const productId = String(req.params.id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
+    res.status(400).json({ success: false, error: 'Invalid product ID.', code: 'INVALID_PRODUCT_ID' });
+    return;
+  }
+
+  const caller = await authenticateAndLog(req, res, 'delete', productId);
+  if (!caller) return;
+
+  if (!firebaseConfig.projectId) {
+    res.status(500).json({
+      success: false,
+      error: 'Firebase projectId is not configured.',
+      code: 'FIREBASE_CONFIG_MISSING',
+    });
+    return;
+  }
+
+  try {
+    const { baseUrl } = getFirestoreBaseUrl();
+    const url = `${baseUrl}/documents/products/${encodeURIComponent(productId)}`;
+    const delResp = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${caller.idToken}`,
+      },
+    });
+
+    if (delResp.status === 404) {
+      res.status(404).json({
+        success: false,
+        error: 'Product document not found.',
+        code: 'PRODUCT_NOT_FOUND',
+      });
+      return;
+    }
+
+    if (!delResp.ok) {
+      const rawText = await delResp.text();
+      const detail = parseFirestoreRestError(rawText, delResp.status);
+      res.status(delResp.status >= 400 ? delResp.status : 500).json({
+        success: false,
+        error: `Firestore rejected product deletion (HTTP ${delResp.status}): ${detail}`,
+        code: delResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_DELETE_REJECTED',
+      });
+      return;
+    }
+
+    console.info('[PRODUCT_SAVE] SUCCESS', JSON.stringify({ action: 'delete', productId, by: caller.email }));
+    res.json({ success: true, id: productId });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'delete', productId, error: msg }));
+    res.status(500).json({ success: false, error: msg, code: 'PRODUCT_DELETE_FAILED' });
+  }
 }

@@ -151,7 +151,7 @@ export function formatFirestoreErrorMessage(error: unknown): string {
     if (!currentUser.emailVerified) {
       return `[email-not-verified] Your account (${currentUser.email || currentUser.uid}) email is not verified. Verify your email or sign in with Google to save products.`;
     }
-    return `[permission-denied] Firestore rejected ${operation || 'write'}${path ? ` on ${path}` : ''} for ${currentUser.email || currentUser.uid}. Confirm an active Super Admin / Product Manager role in staffRoles and that all product fields match schema rules (${raw}).`;
+    return `[permission-denied] Firestore rejected ${operation || 'write'}${path ? ` on ${path}` : ''} for ${currentUser.email || currentUser.uid}. Administrative writes are exclusively restricted to the verified Primary Super Admin (${PRIMARY_ADMIN_EMAIL}) and valid schema rules (${raw}).`;
   }
 
   if (
