@@ -138,6 +138,42 @@ function sanitizeJsonValue(value: unknown): unknown {
 export function sanitizeProductPayload(raw: Record<string, unknown>): Record<string, unknown> {
   const cleaned = sanitizeJsonValue(raw);
   const obj = isPlainObject(cleaned) ? cleaned : {};
+
+  // Normalize friendly input aliases (title -> nameEn/title map, description -> descriptionEn)
+  if (typeof obj.title === 'string' && obj.title.trim()) {
+    const trimmedTitle = obj.title.trim();
+    if (!obj.nameEn) obj.nameEn = trimmedTitle;
+    obj.title = {
+      en: trimmedTitle,
+      ur: typeof obj.nameUr === 'string' ? obj.nameUr.trim() : '',
+    };
+  }
+  if (typeof obj.description === 'string' && obj.description.trim()) {
+    if (!obj.descriptionEn) obj.descriptionEn = obj.description.trim();
+    delete obj.description;
+  }
+  if (typeof obj.shortDescription === 'string' && obj.shortDescription.trim()) {
+    if (!obj.shortDescriptionEn) obj.shortDescriptionEn = obj.shortDescription.trim();
+    delete obj.shortDescription;
+  }
+  if (typeof obj.price === 'number' && Number.isFinite(obj.price) && obj.retailPrice === undefined) {
+    obj.retailPrice = obj.price;
+    delete obj.price;
+  }
+  if (typeof obj.stock === 'number' && Number.isFinite(obj.stock) && obj.stockQuantity === undefined) {
+    obj.stockQuantity = obj.stock;
+    delete obj.stock;
+  }
+  if (typeof obj.imageUrl === 'string' && obj.imageUrl.trim()) {
+    if (!obj.images || !Array.isArray(obj.images) || obj.images.length === 0) {
+      obj.images = [obj.imageUrl.trim()];
+    }
+    delete obj.imageUrl;
+  }
+  if (obj.published === undefined) {
+    obj.published = false;
+  }
+
   // Strip any legacy wholesale/reseller pricing fields and timestamps injected by client
   delete obj.wholesalePrice;
   delete obj.resellerPrice;

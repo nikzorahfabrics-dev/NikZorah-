@@ -1,6 +1,6 @@
 {
-  "name": "NikZorah — Luxury Pakistani Women's Fashion",
-  "description": "Official online retail store for NikZorah Pakistani fabrics, unstitched suits, and curated wristwatches.",
+  "name": "NikZorah — Luxury Pakistani Fabrics & Timeless Watches",
+  "description": "Shop official NikZorah Pakistani fabrics, unstitched suits, and curated wristwatches in PKR with Cash on Delivery nationwide across Pakistan.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

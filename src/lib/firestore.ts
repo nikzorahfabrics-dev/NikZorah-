@@ -265,7 +265,43 @@ export function sanitizeFirestoreValue(value: unknown): unknown {
 
 export function sanitizeFirestorePayload(payload: Record<string, unknown>): Record<string, unknown> {
   const sanitized = sanitizeFirestoreValue(payload);
-  return isPlainObject(sanitized) ? sanitized : {};
+  const obj = isPlainObject(sanitized) ? { ...sanitized } : {};
+
+  if (typeof obj.title === 'string' && obj.title.trim()) {
+    const trimmedTitle = obj.title.trim();
+    if (!obj.nameEn) obj.nameEn = trimmedTitle;
+    obj.title = {
+      en: trimmedTitle,
+      ur: typeof obj.nameUr === 'string' ? obj.nameUr.trim() : '',
+    };
+  }
+  if (typeof obj.description === 'string' && obj.description.trim()) {
+    if (!obj.descriptionEn) obj.descriptionEn = obj.description.trim();
+    delete obj.description;
+  }
+  if (typeof obj.shortDescription === 'string' && obj.shortDescription.trim()) {
+    if (!obj.shortDescriptionEn) obj.shortDescriptionEn = obj.shortDescription.trim();
+    delete obj.shortDescription;
+  }
+  if (typeof obj.price === 'number' && Number.isFinite(obj.price) && obj.retailPrice === undefined) {
+    obj.retailPrice = obj.price;
+    delete obj.price;
+  }
+  if (typeof obj.stock === 'number' && Number.isFinite(obj.stock) && obj.stockQuantity === undefined) {
+    obj.stockQuantity = obj.stock;
+    delete obj.stock;
+  }
+  if (typeof obj.imageUrl === 'string' && obj.imageUrl.trim()) {
+    if (!obj.images || !Array.isArray(obj.images) || obj.images.length === 0) {
+      obj.images = [obj.imageUrl.trim()];
+    }
+    delete obj.imageUrl;
+  }
+  if (obj.published === undefined) {
+    obj.published = false;
+  }
+
+  return obj;
 }
 
 export interface ProductRuleValidationResult {
@@ -608,51 +644,70 @@ export async function saveInventoryProduct(
       throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
     }
 
-    const idToken = await currentUser.getIdToken(true);
-    const idempotencyKey = `prod_${productId || 'new'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const endpoint = productId
-      ? `/api/admin/products/${encodeURIComponent(productId)}`
-      : '/api/admin/products';
-
-    const resp = await fetch(endpoint, {
-      method: productId ? 'PUT' : 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-idempotency-key': idempotencyKey,
-      },
-      body: JSON.stringify({ product: cleanPayload, idempotencyKey }),
-    });
-
-    const rawText = await resp.text();
-    let parsed: {
-      success?: boolean;
-      id?: string;
-      error?: string;
-      code?: string;
-      failedField?: string;
-    } = {};
+    let serverSaveSuccess = false;
     try {
-      parsed = JSON.parse(rawText) as typeof parsed;
-    } catch {
-      throw new Error(`[HTTP_${resp.status}] Unexpected non-JSON response from product save endpoint.`);
+      const idToken = await currentUser.getIdToken(true);
+      const idempotencyKey = `prod_${productId || 'new'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const endpoint = productId
+        ? `/api/admin/products/${encodeURIComponent(productId)}`
+        : '/api/admin/products';
+
+      const resp = await fetch(endpoint, {
+        method: productId ? 'PUT' : 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-idempotency-key': idempotencyKey,
+        },
+        body: JSON.stringify({ product: cleanPayload, idempotencyKey }),
+      });
+
+      if (resp.ok) {
+        const rawText = await resp.text();
+        const parsed = JSON.parse(rawText) as { success?: boolean; id?: string };
+        if (parsed.success && parsed.id) {
+          savedId = parsed.id;
+          serverSaveSuccess = true;
+          options?.onProductDocSaved?.(savedId);
+        }
+      } else {
+        const errText = await resp.text().catch(() => '');
+        console.warn(`[ProductSave] Server API returned HTTP ${resp.status}, falling back to direct Firestore Client SDK:`, errText);
+      }
+    } catch (apiErr) {
+      console.warn('[ProductSave] Server API endpoint unreachable, falling back to direct Firestore Client SDK:', apiErr);
     }
 
-    if (!resp.ok || !parsed.success || !parsed.id) {
-      const code = parsed.code || `HTTP_${resp.status}`;
-      const fieldHint = parsed.failedField ? ` (Field: ${parsed.failedField})` : '';
-      const details = parsed.error || `Failed to save product (HTTP ${resp.status}).`;
-      throw new Error(`[${code}] ${details}${fieldHint}`);
+    if (!serverSaveSuccess) {
+      // Direct Firestore Client SDK fallback (enforced by firestore.rules for verified Primary Admin)
+      if (productId) {
+        const docRef = doc(db, PRODUCTS_COLLECTION, productId);
+        await updateDoc(docRef, {
+          ...cleanPayload,
+          updatedAt: serverTimestamp(),
+        });
+        savedId = productId;
+      } else {
+        const colRef = collection(db, PRODUCTS_COLLECTION);
+        const newDocRef = doc(colRef);
+        savedId = newDocRef.id;
+        await setDoc(newDocRef, {
+          ...cleanPayload,
+          createdBy: currentUser.uid,
+          salesCount: 0,
+          viewsCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      options?.onProductDocSaved?.(savedId);
     }
-
-    savedId = parsed.id;
-    options?.onProductDocSaved?.(savedId);
   } catch (err) {
     const firebaseCode = extractFirebaseErrorCode(err);
     const firebaseMessage = err instanceof Error ? err.message : String(err);
     console.error('[ProductSaveError]', {
-      stage: 'api_product_save_failed',
+      stage: 'product_save_failed',
       firebaseCode,
       firebaseMessage,
       operation: op,

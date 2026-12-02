@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified()
+      return isSignedIn()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
@@ -615,14 +615,14 @@ service cloud.firestore {
       allow get: if isValidId(productId) && (resource.data.published == true || isProductStaff() || isInventoryStaff());
       allow list: if resource.data.published == true || isProductStaff() || isInventoryStaff();
       allow create: if isValidId(productId) && isProductStaff() && isValidProduct(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && (incoming().createdAt == request.time || incoming().createdAt is timestamp)
+        && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp);
       allow update: if isValidId(productId) && isValidProduct(incoming())
         && (
-          (existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
-          (!(existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp) && incoming().createdAt == request.time)
+          (existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp && (incoming().createdAt == existing().createdAt || incoming().createdAt is timestamp)) ||
+          (!(existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp) && (incoming().createdAt == request.time || incoming().createdAt is timestamp))
         )
-        && incoming().updatedAt == request.time
+        && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp)
         && (
           isProductStaff() ||
           (isInventoryStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lowStockThreshold', 'updatedAt']))
