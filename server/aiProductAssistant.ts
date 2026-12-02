@@ -41,16 +41,24 @@ interface FirebaseClientConfig {
 }
 
 function loadFirebaseConfig(): FirebaseClientConfig {
-  try {
-    const cfgPath = path.resolve(__dirname, '..', 'firebase-applet-config.json');
-    const raw = fs.readFileSync(cfgPath, 'utf-8');
-    return JSON.parse(raw) as FirebaseClientConfig;
-  } catch {
-    return {
-      projectId: process.env.FIREBASE_PROJECT_ID || '',
-      firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
-    };
+  const candidatePaths = [
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidatePaths) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = fs.readFileSync(cfgPath, 'utf-8');
+        return JSON.parse(raw) as FirebaseClientConfig;
+      }
+    } catch {
+      // try next candidate path
+    }
   }
+  return {
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
+  };
 }
 
 export const firebaseConfig = loadFirebaseConfig();

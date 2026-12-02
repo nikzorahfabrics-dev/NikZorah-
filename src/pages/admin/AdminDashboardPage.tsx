@@ -1145,7 +1145,10 @@ export const AdminDashboardPage: React.FC = () => {
                 {isUr ? `خوش آمدید، ${adminFirstName}` : `Hi, ${adminFirstName}`}
               </h1>
               <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-                {isUr ? 'نک زورا اسٹور ایڈمن پینل میں خوش آمدید' : 'Welcome back to NikZorah Store Admin'}
+                {isUr ? 'نک زورا اسٹور سپر ایڈمن پینل' : 'NikZorah Store Super Admin'} ·{' '}
+                <span dir="ltr" className="font-mono-tabular text-[#1E242B] dark:text-white font-medium">
+                  {serverVerifyInfo?.email || PRIMARY_ADMIN_EMAIL}
+                </span>
               </p>
             </div>
           </div>
