@@ -203,6 +203,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       if (container) {
         container.innerHTML = '';
       }
+      const badges = document.querySelectorAll('.grecaptcha-badge');
+      badges.forEach((b) => b.remove());
     }
   }, []);
 

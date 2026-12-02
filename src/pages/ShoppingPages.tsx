@@ -1149,11 +1149,17 @@ export const CheckoutPage: React.FC = () => {
                 <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
                   {ADVANCE_DELIVERY_CONFIRMATION_NOTE[isUr ? 'ur' : 'en']}
                 </div>
-                <div className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-sm font-semibold">
-                  <span>{t('total')}</span>
-                  <span dir="ltr" className="font-mono-tabular text-emerald-700 dark:text-emerald-400">
-                    {t('pkr')} {finalTotal.toLocaleString()}
-                  </span>
+                <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-2 text-[11px] text-[#475569] dark:text-[#94A3B8] leading-relaxed">
+                  <p className="font-semibold text-[#1E242B] dark:text-white">
+                    {isUr
+                      ? 'آپ کے آرڈر کے حتمی چارجز آرڈر کی تصدیق کے بعد اور ڈلیوری سے پہلے آپ کو بتائے جائیں گے۔ ڈیلیوری چارجز پیشگی ادا کیے جائیں گے، اور بقیہ پروڈکٹ کی رقم کیش آن ڈلیوری کے ذریعے قابلِ ادائیگی ہوگی۔'
+                      : 'Your final order charges will be shared with you after order confirmation and before dispatch. Delivery charges must be paid in advance. The remaining product amount will be payable through Cash on Delivery.'}
+                  </p>
+                  <p>
+                    {isUr
+                      ? 'آپ کو ایک تفصیلی بریک ڈاؤن موصول ہوگا جس میں شامل ہیں: پروڈکٹ کل رقم، ڈیلیوری چارجز، پیشگی ڈلیوری ادائیگی، اور بقیہ کیش آن ڈلیوری رقم۔'
+                      : 'You will receive a breakdown containing: Product total, Delivery charges, Advance delivery payment, and Remaining Cash on Delivery amount.'}
+                  </p>
                 </div>
               </div>
 
