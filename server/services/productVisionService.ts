@@ -293,44 +293,182 @@ export function classifyGeminiApiError(err: unknown): ClassifiedGeminiError {
   };
 }
 
-function safeParseGeminiJson<T>(rawText: string | undefined, contextLabel: string): T {
-  let cleaned = (rawText || '').trim();
+interface GeminiResponseDiagnostics {
+  finishReason?: string;
+  blockReason?: string;
+  partCount?: number;
+}
+
+function inspectGeminiResponse(response: unknown): {
+  text: string;
+  diagnostics: GeminiResponseDiagnostics;
+} {
+  const resp = response as {
+    text?: string;
+    promptFeedback?: { blockReason?: string };
+    candidates?: Array<{
+      finishReason?: string;
+      content?: {
+        parts?: Array<{ text?: string; thought?: boolean }>;
+      };
+    }>;
+  } | null;
+
+  const firstCandidate = resp?.candidates?.[0];
+  const parts = Array.isArray(firstCandidate?.content?.parts) ? firstCandidate.content.parts : [];
+  const diagnostics: GeminiResponseDiagnostics = {
+    finishReason: firstCandidate?.finishReason ? String(firstCandidate.finishReason) : undefined,
+    blockReason: resp?.promptFeedback?.blockReason ? String(resp.promptFeedback.blockReason) : undefined,
+    partCount: parts.length,
+  };
+
+  let text = typeof resp?.text === 'string' ? resp.text : '';
+  if (!text.trim() && parts.length > 0) {
+    text = parts
+      .filter((p) => !p?.thought && typeof p?.text === 'string')
+      .map((p) => p.text as string)
+      .join('');
+  }
+
+  return { text, diagnostics };
+}
+
+function repairJsonStringControlCharsAndCommas(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        out += ch;
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out += ' ';
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') {
+        inString = true;
+        out += ch;
+        continue;
+      }
+      if (ch === ',') {
+        let j = i + 1;
+        while (j < input.length && /\s/.test(input[j])) j++;
+        if (j < input.length && (input[j] === '}' || input[j] === ']')) {
+          continue;
+        }
+      }
+      out += ch;
+    }
+  }
+
+  return out;
+}
+
+function tryParseJsonCandidate<T>(candidate: string): T | null {
+  if (!candidate) return null;
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    const repaired = repairJsonStringControlCharsAndCommas(candidate);
+    if (repaired !== candidate) {
+      try {
+        return JSON.parse(repaired) as T;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export function safeParseGeminiJson<T>(
+  rawText: string | undefined,
+  contextLabel: string,
+  diagnostics?: GeminiResponseDiagnostics
+): T {
+  let cleaned = (rawText || '').replace(/^\uFEFF/, '').trim();
+  const diagSuffix = diagnostics
+    ? ` [finishReason=${diagnostics.finishReason || 'unknown'}${
+        diagnostics.blockReason ? `, blockReason=${diagnostics.blockReason}` : ''
+      }]`
+    : '';
+
   if (!cleaned) {
     throw new ProductAiError({
       httpStatus: 502,
       errorCode: 'AI_INVALID_JSON_RESPONSE',
       userMessage: 'AI returned an empty response. Please retry.',
       retryable: true,
-      rawMessage: `AI_INVALID_JSON_RESPONSE: Empty response in ${contextLabel}`,
+      rawMessage: `AI_INVALID_JSON_RESPONSE: Empty response in ${contextLabel}${diagSuffix}`,
     });
   }
 
-  // Strip optional markdown ```json fences
-  const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenceMatch) {
-    cleaned = fenceMatch[1].trim();
+  // Extract content inside markdown ```json ... ``` fences even when wrapped with prose
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenceMatch && fenceMatch[1]?.trim()) {
+    const insideFence = fenceMatch[1].trim();
+    const fromFence = tryParseJsonCandidate<T>(insideFence);
+    if (fromFence !== null) return fromFence;
+    cleaned = insideFence;
   }
 
-  try {
-    return JSON.parse(cleaned) as T;
-  } catch {
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      try {
-        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
-      } catch {
-        // Fall through to structured error
-      }
-    }
-    throw new ProductAiError({
-      httpStatus: 502,
-      errorCode: 'AI_INVALID_JSON_RESPONSE',
-      userMessage: 'AI returned an unexpected response format. Please retry.',
-      retryable: true,
-      rawMessage: `AI_INVALID_JSON_RESPONSE: Malformed JSON in ${contextLabel}: ${cleaned.slice(0, 180)}`,
-    });
+  const direct = tryParseJsonCandidate<T>(cleaned);
+  if (direct !== null) return direct;
+
+  const firstObj = cleaned.indexOf('{');
+  const lastObj = cleaned.lastIndexOf('}');
+  if (firstObj >= 0 && lastObj > firstObj) {
+    const objSlice = tryParseJsonCandidate<T>(cleaned.slice(firstObj, lastObj + 1));
+    if (objSlice !== null) return objSlice;
   }
+
+  const firstArr = cleaned.indexOf('[');
+  const lastArr = cleaned.lastIndexOf(']');
+  if (firstArr >= 0 && lastArr > firstArr) {
+    const arrSlice = tryParseJsonCandidate<T>(cleaned.slice(firstArr, lastArr + 1));
+    if (arrSlice !== null) return arrSlice;
+  }
+
+  throw new ProductAiError({
+    httpStatus: 502,
+    errorCode: 'AI_INVALID_JSON_RESPONSE',
+    userMessage: 'AI returned an unexpected response format. Please retry.',
+    retryable: true,
+    rawMessage: `AI_INVALID_JSON_RESPONSE: Malformed JSON in ${contextLabel}${diagSuffix}: ${cleaned.slice(
+      0,
+      200
+    )}`,
+  });
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -350,30 +488,58 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
   }
 }
 
+function getDefaultGeminiTimeoutMs(): number {
+  return process.env.VERCEL ? 22_000 : 32_000;
+}
+
+function getAlternateGeminiModel(model: string): string {
+  return model === 'gemini-3.1-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+}
+
+function resolveAttemptConfig(
+  baseConfig: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
+  useModel: string
+) {
+  if (!baseConfig) return baseConfig;
+  if (useModel === 'gemini-3.1-flash-lite') {
+    return {
+      ...baseConfig,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+    };
+  }
+  if (useModel.startsWith('gemini-4-')) {
+    const level = baseConfig.thinkingConfig?.thinkingLevel;
+    const safeLevel = level === ThinkingLevel.MINIMAL || !level ? ThinkingLevel.LOW : level;
+    return {
+      ...baseConfig,
+      thinkingConfig: { thinkingLevel: safeLevel },
+    };
+  }
+  return baseConfig;
+}
+
 export async function generateContentWithVisionFallback(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
-  timeoutMs = 52_000
+  timeoutMs = getDefaultGeminiTimeoutMs()
 ) {
-  // Exponential backoff schedule: immediate, ~1s, ~2.5s
-  const baseDelays = [0, 1000, 2500];
+  const baseDelays = [0, 600, 1400];
   let lastClassified: ClassifiedGeminiError | null = null;
+  let primaryNotFound = false;
 
   for (let attempt = 0; attempt < baseDelays.length; attempt++) {
     if (baseDelays[attempt] > 0) {
-      const jitter = Math.floor(Math.random() * 250);
+      const jitter = Math.floor(Math.random() * 200);
       await new Promise((r) => setTimeout(r, baseDelays[attempt] + jitter));
     }
 
-    const switchingToLite = attempt >= 1 && params.model === 'gemini-4-hydrogen';
-    const useModel = switchingToLite ? 'gemini-3.1-flash-lite' : params.model;
-    const adjustedConfig =
-      useModel === 'gemini-3.1-flash-lite' && params.config
-        ? {
-            ...params.config,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          }
-        : params.config;
+    const alternateModel = getAlternateGeminiModel(params.model);
+    const useModel = primaryNotFound
+      ? alternateModel
+      : attempt % 2 === 1
+      ? alternateModel
+      : params.model;
+    const adjustedConfig = resolveAttemptConfig(params.config, useModel);
 
     try {
       return await withTimeout(
@@ -389,6 +555,33 @@ export async function generateContentWithVisionFallback(
       const classified = classifyGeminiApiError(err);
       lastClassified = classified;
 
+      const canFallbackOnModelError =
+        classified.errorCode === 'GEMINI_MODEL_UNAVAILABLE' &&
+        (params.model === 'gemini-4-hydrogen' || params.model === 'gemini-3.1-flash-lite') &&
+        attempt === 0;
+
+      if (attempt === 0 && classified.errorCode === 'GEMINI_MODEL_UNAVAILABLE') {
+        primaryNotFound = true;
+      }
+
+      const willRetry = (classified.retryable || canFallbackOnModelError) && attempt < baseDelays.length - 1;
+      if (willRetry) {
+        const nextModel = primaryNotFound
+          ? alternateModel
+          : (attempt + 1) % 2 === 1
+          ? alternateModel
+          : params.model;
+        console.warn('[GeminiVision] Attempt failed, retrying with fallback', {
+          attempt: attempt + 1,
+          model: useModel,
+          nextModel,
+          httpStatus: classified.httpStatus,
+          errorCode: classified.errorCode,
+          detail: classified.rawMessage.slice(0, 240),
+        });
+        continue;
+      }
+
       console.error('[GeminiVision] API call failed', {
         attempt: attempt + 1,
         model: useModel,
@@ -398,17 +591,112 @@ export async function generateContentWithVisionFallback(
         detail: classified.rawMessage.slice(0, 320),
       });
 
-      const canFallbackOn404 =
+      aiRuntimeMetrics.apiErrors += 1;
+      aiRuntimeMetrics.lastError = `[${classified.errorCode}] ${classified.rawMessage}`.slice(0, 220);
+      aiRuntimeMetrics.lastErrorAt = new Date().toISOString();
+      throw new ProductAiError(classified);
+    }
+  }
+
+  throw new ProductAiError(
+    lastClassified || {
+      httpStatus: 503,
+      errorCode: 'GEMINI_SERVICE_UNAVAILABLE',
+      userMessage: 'AI service is temporarily unavailable. Your product data is preserved (محفوظ).',
+      retryable: true,
+      rawMessage: 'Exhausted Gemini retries',
+    }
+  );
+}
+
+export async function generateJsonWithVisionFallback<T>(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  contextLabel: string,
+  options?: {
+    timeoutMs?: number;
+    validate?: (parsed: T) => void;
+  }
+): Promise<T> {
+  const timeoutMs = options?.timeoutMs ?? getDefaultGeminiTimeoutMs();
+  const baseDelays = [0, 600, 1400];
+  let lastClassified: ClassifiedGeminiError | null = null;
+  let primaryNotFound = false;
+
+  for (let attempt = 0; attempt < baseDelays.length; attempt++) {
+    if (baseDelays[attempt] > 0) {
+      const jitter = Math.floor(Math.random() * 200);
+      await new Promise((r) => setTimeout(r, baseDelays[attempt] + jitter));
+    }
+
+    const alternateModel = getAlternateGeminiModel(params.model);
+    const useModel = primaryNotFound
+      ? alternateModel
+      : attempt % 2 === 1
+      ? alternateModel
+      : params.model;
+    const adjustedConfig = resolveAttemptConfig(params.config, useModel);
+
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          ...params,
+          model: useModel,
+          config: adjustedConfig,
+        }),
+        timeoutMs,
+        `Gemini AI call (${contextLabel})`
+      );
+      const { text, diagnostics } = inspectGeminiResponse(response);
+      const parsed = safeParseGeminiJson<T>(text, contextLabel, diagnostics);
+      options?.validate?.(parsed);
+      return parsed;
+    } catch (err) {
+      const classified = classifyGeminiApiError(err);
+      lastClassified = classified;
+
+      const canFallbackOnModelError =
         classified.errorCode === 'GEMINI_MODEL_UNAVAILABLE' &&
-        params.model === 'gemini-4-hydrogen' &&
+        (params.model === 'gemini-4-hydrogen' || params.model === 'gemini-3.1-flash-lite') &&
         attempt === 0;
 
-      if ((!classified.retryable && !canFallbackOn404) || attempt === baseDelays.length - 1) {
-        aiRuntimeMetrics.apiErrors += 1;
-        aiRuntimeMetrics.lastError = `[${classified.errorCode}] ${classified.rawMessage}`.slice(0, 220);
-        aiRuntimeMetrics.lastErrorAt = new Date().toISOString();
-        throw new ProductAiError(classified);
+      if (attempt === 0 && classified.errorCode === 'GEMINI_MODEL_UNAVAILABLE') {
+        primaryNotFound = true;
       }
+
+      const willRetry = (classified.retryable || canFallbackOnModelError) && attempt < baseDelays.length - 1;
+      if (willRetry) {
+        const nextModel = primaryNotFound
+          ? alternateModel
+          : (attempt + 1) % 2 === 1
+          ? alternateModel
+          : params.model;
+        console.warn('[GeminiVision] Attempt failed, retrying with fallback', {
+          contextLabel,
+          attempt: attempt + 1,
+          model: useModel,
+          nextModel,
+          httpStatus: classified.httpStatus,
+          errorCode: classified.errorCode,
+          detail: classified.rawMessage.slice(0, 240),
+        });
+        continue;
+      }
+
+      console.error('[GeminiVision] API call failed', {
+        contextLabel,
+        attempt: attempt + 1,
+        model: useModel,
+        httpStatus: classified.httpStatus,
+        errorCode: classified.errorCode,
+        retryable: classified.retryable,
+        detail: classified.rawMessage.slice(0, 320),
+      });
+
+      aiRuntimeMetrics.apiErrors += 1;
+      aiRuntimeMetrics.lastError = `[${classified.errorCode}] ${classified.rawMessage}`.slice(0, 220);
+      aiRuntimeMetrics.lastErrorAt = new Date().toISOString();
+      throw new ProductAiError(classified);
     }
   }
 
@@ -592,69 +880,70 @@ STRICT RULES (NON-NEGOTIABLE):
     parts.push({ text: `Uploaded Image Index ${img.index}:` });
     parts.push({ inlineData: img.inlineData });
   }
-  for (let i = 0; i < videoKeyframes.length; i++) {
+  const maxKeyframes = Math.max(0, 8 - images.length);
+  const cappedKeyframes = videoKeyframes.slice(0, maxKeyframes);
+  for (let i = 0; i < cappedKeyframes.length; i++) {
     parts.push({ text: `Video Preview Frame ${i + 1}:` });
-    parts.push({ inlineData: videoKeyframes[i].inlineData });
+    parts.push({ inlineData: cappedKeyframes[i].inlineData });
   }
 
-  const response = await generateContentWithVisionFallback(ai, {
-    model: 'gemini-4-hydrogen',
-    contents: [{ role: 'user', parts }],
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          visualObservations: {
-            type: Type.OBJECT,
-            properties: {
-              clothingType: { type: Type.STRING },
-              visibleFabricAppearance: { type: Type.STRING },
-              colors: { type: Type.ARRAY, items: { type: Type.STRING } },
-              visibleEmbroidery: { type: Type.STRING },
-              printedPatterns: { type: Type.STRING },
-              designStyle: { type: Type.STRING },
-              neckDesign: { type: Type.STRING },
-              sleeveDesign: { type: Type.STRING },
-              dupattaAppearance: { type: Type.STRING },
-              trouserAppearance: { type: Type.STRING },
-              presentationStyle: { type: Type.STRING },
-            },
-            required: [
-              'clothingType',
-              'visibleFabricAppearance',
-              'colors',
-              'visibleEmbroidery',
-              'printedPatterns',
-              'designStyle',
-              'neckDesign',
-              'sleeveDesign',
-              'dupattaAppearance',
-              'trouserAppearance',
-              'presentationStyle',
-            ],
-          },
-          imageAssignments: {
-            type: Type.ARRAY,
-            items: {
+  const parsed = await generateJsonWithVisionFallback<Partial<ImageOnlyVisionAnalysisOutput>>(
+    ai,
+    {
+      model: 'gemini-4-hydrogen',
+      contents: [{ role: 'user', parts }],
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            visualObservations: {
               type: Type.OBJECT,
               properties: {
-                index: { type: Type.INTEGER },
-                role: { type: Type.STRING },
-                caption: { type: Type.STRING },
+                clothingType: { type: Type.STRING },
+                visibleFabricAppearance: { type: Type.STRING },
+                colors: { type: Type.ARRAY, items: { type: Type.STRING } },
+                visibleEmbroidery: { type: Type.STRING },
+                printedPatterns: { type: Type.STRING },
+                designStyle: { type: Type.STRING },
+                neckDesign: { type: Type.STRING },
+                sleeveDesign: { type: Type.STRING },
+                dupattaAppearance: { type: Type.STRING },
+                trouserAppearance: { type: Type.STRING },
+                presentationStyle: { type: Type.STRING },
               },
-              required: ['index', 'role', 'caption'],
+              required: [
+                'clothingType',
+                'visibleFabricAppearance',
+                'colors',
+                'visibleEmbroidery',
+                'printedPatterns',
+                'designStyle',
+                'neckDesign',
+                'sleeveDesign',
+                'dupattaAppearance',
+                'trouserAppearance',
+                'presentationStyle',
+              ],
+            },
+            imageAssignments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  index: { type: Type.INTEGER },
+                  role: { type: Type.STRING },
+                  caption: { type: Type.STRING },
+                },
+                required: ['index', 'role', 'caption'],
+              },
             },
           },
+          required: ['visualObservations', 'imageAssignments'],
         },
-        required: ['visualObservations', 'imageAssignments'],
       },
     },
-  });
-
-  const parsed = safeParseGeminiJson<Partial<ImageOnlyVisionAnalysisOutput>>(
-    response.text,
     'analyzeUploadedImagesWithVision'
   );
   const rawObs = (parsed.visualObservations || {}) as AiVisualAnalysisResult;
@@ -807,65 +1096,76 @@ STRICT NON-FABRICATION RULES (NON-NEGOTIABLE):
   * titleEn: Clean, natural English title (translate if admin wrote in Urdu/Roman Urdu).
   * titleUr: Clean, natural Pakistani Urdu (اردو) title (preserve if written in Urdu, or translate faithfully from the title).
 - NEVER invent, guess, or assume ANY missing detail: no invented brand, collection, season, SKU, color, fabric composition, silk purity, yardage/measurements, components, tags, prices, or stock quantity.
-- Extract optional fields ONLY when explicitly stated in the admin's input. Leave missing text fields as "", missing arrays as [], and missing numbers as null.
+- Extract optional fields ONLY when explicitly stated in the admin's input. Leave missing text fields as "", missing arrays as [], and OMIT retailPrice, discountPrice, and stockQuantity completely unless a specific numeric value is explicitly written in the admin's input.
 - Only set categorySlug from availableCategories if the admin's text clearly specifies that category; otherwise leave categorySlug as "".
 - Extract concise bullet-style facts into features[] strictly from what the admin wrote.
+- Return valid JSON matching the schema only.
 
 Available Categories: ${JSON.stringify(availableCategories)}
 ${cleanTitle ? `Admin Product Title: ${cleanTitle}\n` : ''}
 Admin Input:
 ${combinedInput}`;
 
-  const response = await generateContentWithVisionFallback(ai, {
-    model: 'gemini-3.1-flash-lite',
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          titleEn: { type: Type.STRING },
-          titleUr: { type: Type.STRING },
-          brand: { type: Type.STRING },
-          collectionName: { type: Type.STRING },
-          season: { type: Type.STRING },
-          categorySlug: { type: Type.STRING },
-          subcategorySlug: { type: Type.STRING },
-          subcategorySuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-          productType: { type: Type.STRING },
-          pieceType: { type: Type.STRING },
-          sku: { type: Type.STRING },
-          tags: { type: Type.ARRAY, items: { type: Type.STRING } },
-          colors: { type: Type.ARRAY, items: { type: Type.STRING } },
-          features: { type: Type.ARRAY, items: { type: Type.STRING } },
-          shirtFabric: { type: Type.STRING },
-          dupattaFabric: { type: Type.STRING },
-          trouserFabric: { type: Type.STRING },
-          fabric: { type: Type.STRING },
-          fabricQuality: { type: Type.STRING },
-          fabricDetails: { type: Type.STRING },
-          fabricMeasurements: { type: Type.STRING },
-          neckDesign: { type: Type.STRING },
-          embroideryDetails: { type: Type.STRING },
-          sleevesDetails: { type: Type.STRING },
-          frontDesign: { type: Type.STRING },
-          backDesign: { type: Type.STRING },
-          dupattaDesign: { type: Type.STRING },
-          trouserDesign: { type: Type.STRING },
-          components: { type: Type.STRING },
-          careInstructions: { type: Type.STRING },
-          retailPrice: { type: Type.NUMBER, nullable: true },
-          discountPrice: { type: Type.NUMBER, nullable: true },
-          stockQuantity: { type: Type.NUMBER, nullable: true },
+  const parsed = await generateJsonWithVisionFallback<Record<string, unknown>>(
+    ai,
+    {
+      model: 'gemini-3.1-flash-lite',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            titleEn: { type: Type.STRING },
+            titleUr: { type: Type.STRING },
+            brand: { type: Type.STRING },
+            collectionName: { type: Type.STRING },
+            season: { type: Type.STRING },
+            categorySlug: { type: Type.STRING },
+            subcategorySlug: { type: Type.STRING },
+            subcategorySuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            productType: { type: Type.STRING },
+            pieceType: { type: Type.STRING },
+            sku: { type: Type.STRING },
+            tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+            colors: { type: Type.ARRAY, items: { type: Type.STRING } },
+            features: { type: Type.ARRAY, items: { type: Type.STRING } },
+            shirtFabric: { type: Type.STRING },
+            dupattaFabric: { type: Type.STRING },
+            trouserFabric: { type: Type.STRING },
+            fabric: { type: Type.STRING },
+            fabricQuality: { type: Type.STRING },
+            fabricDetails: { type: Type.STRING },
+            fabricMeasurements: { type: Type.STRING },
+            neckDesign: { type: Type.STRING },
+            embroideryDetails: { type: Type.STRING },
+            sleevesDetails: { type: Type.STRING },
+            frontDesign: { type: Type.STRING },
+            backDesign: { type: Type.STRING },
+            dupattaDesign: { type: Type.STRING },
+            trouserDesign: { type: Type.STRING },
+            components: { type: Type.STRING },
+            careInstructions: { type: Type.STRING },
+            retailPrice: { type: Type.NUMBER },
+            discountPrice: { type: Type.NUMBER },
+            stockQuantity: { type: Type.NUMBER },
+          },
+          required: ['titleEn', 'titleUr'],
         },
-        required: ['titleEn', 'titleUr'],
       },
     },
-  });
+    'parseSupplierDetailsStage'
+  );
 
-  const parsed = safeParseGeminiJson<Record<string, unknown>>(response.text, 'parseSupplierDetailsStage');
-  return parsed;
+  return {
+    ...parsed,
+    retailPrice: typeof parsed.retailPrice === 'number' && Number.isFinite(parsed.retailPrice) ? parsed.retailPrice : null,
+    discountPrice:
+      typeof parsed.discountPrice === 'number' && Number.isFinite(parsed.discountPrice) ? parsed.discountPrice : null,
+    stockQuantity:
+      typeof parsed.stockQuantity === 'number' && Number.isFinite(parsed.stockQuantity) ? parsed.stockQuantity : null,
+  };
 }
 
 async function generateStrictBilingualCopyAndSeoStage(
@@ -951,51 +1251,11 @@ Extracted Confirmed Fields:
 ${JSON.stringify(params.extractedFields)}
 
 Clearly Visible Media Observations:
-${JSON.stringify(params.visualObservations || {})}`;
+${JSON.stringify(params.visualObservations || {})}
 
-  const response = await generateContentWithVisionFallback(ai, {
-    model: 'gemini-4-hydrogen',
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          titleEn: { type: Type.STRING },
-          titleUr: { type: Type.STRING },
-          features: { type: Type.ARRAY, items: { type: Type.STRING } },
-          descriptions: {
-            type: Type.OBJECT,
-            properties: {
-              shortEn: { type: Type.STRING },
-              shortUr: { type: Type.STRING },
-              fullEn: { type: Type.STRING },
-              fullUr: { type: Type.STRING },
-              marketingEn: { type: Type.STRING },
-              marketingUr: { type: Type.STRING },
-            },
-            required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
-          },
-          seo: {
-            type: Type.OBJECT,
-            properties: {
-              titleEn: { type: Type.STRING },
-              titleUr: { type: Type.STRING },
-              descriptionEn: { type: Type.STRING },
-              descriptionUr: { type: Type.STRING },
-              keywordsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
-              keywordsUr: { type: Type.ARRAY, items: { type: Type.STRING } },
-            },
-            required: ['titleEn', 'titleUr', 'descriptionEn', 'descriptionUr', 'keywordsEn', 'keywordsUr'],
-          },
-        },
-        required: ['titleEn', 'titleUr', 'features', 'descriptions', 'seo'],
-      },
-    },
-  });
+Return strictly valid JSON only.`;
 
-  const parsed = safeParseGeminiJson<{
+  const parsed = await generateJsonWithVisionFallback<{
     titleEn?: string;
     titleUr?: string;
     features?: string[];
@@ -1015,7 +1275,51 @@ ${JSON.stringify(params.visualObservations || {})}`;
       keywordsEn?: string[];
       keywordsUr?: string[];
     };
-  }>(response.text, 'generateStrictBilingualCopyAndSeoStage');
+  }>(
+    ai,
+    {
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            titleEn: { type: Type.STRING },
+            titleUr: { type: Type.STRING },
+            features: { type: Type.ARRAY, items: { type: Type.STRING } },
+            descriptions: {
+              type: Type.OBJECT,
+              properties: {
+                shortEn: { type: Type.STRING },
+                shortUr: { type: Type.STRING },
+                fullEn: { type: Type.STRING },
+                fullUr: { type: Type.STRING },
+                marketingEn: { type: Type.STRING },
+                marketingUr: { type: Type.STRING },
+              },
+              required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
+            },
+            seo: {
+              type: Type.OBJECT,
+              properties: {
+                titleEn: { type: Type.STRING },
+                titleUr: { type: Type.STRING },
+                descriptionEn: { type: Type.STRING },
+                descriptionUr: { type: Type.STRING },
+                keywordsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
+                keywordsUr: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['titleEn', 'titleUr', 'descriptionEn', 'descriptionUr', 'keywordsEn', 'keywordsUr'],
+            },
+          },
+          required: ['titleEn', 'titleUr', 'features', 'descriptions', 'seo'],
+        },
+      },
+    },
+    'generateStrictBilingualCopyAndSeoStage'
+  );
 
   return {
     titleEn: typeof parsed.titleEn === 'string' ? parsed.titleEn.trim() : '',
@@ -1080,7 +1384,8 @@ export async function analyzeProductImagesAndSupplierText(
   } = params;
 
   const combinedInput = buildCombinedAdminInput({ productTitle, productDescription, supplierDetails });
-  const validatedKeyframes = validateVisionImages(videoKeyframes);
+  const maxKeyframes = Math.max(0, 8 - images.length);
+  const validatedKeyframes = validateVisionImages(videoKeyframes).slice(0, maxKeyframes);
   const fullKey = hashPayload(
     JSON.stringify({
       version: 'bilingual-2field-v3',
@@ -1233,34 +1538,33 @@ Use natural Pakistani fashion Urdu (ان سٹچڈ سوٹ، قمیض، دوپٹہ
 Input Bilingual Fields:
 ${JSON.stringify(params)}`;
 
-  const response = await generateContentWithVisionFallback(ai, {
-    model: 'gemini-3.1-flash-lite',
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          titleEn: { type: Type.STRING },
-          titleUr: { type: Type.STRING },
-          shortEn: { type: Type.STRING },
-          shortUr: { type: Type.STRING },
-          fullEn: { type: Type.STRING },
-          fullUr: { type: Type.STRING },
-          marketingEn: { type: Type.STRING },
-          marketingUr: { type: Type.STRING },
-          seoTitleEn: { type: Type.STRING },
-          seoTitleUr: { type: Type.STRING },
-          seoDescEn: { type: Type.STRING },
-          seoDescUr: { type: Type.STRING },
+  const translated = await generateJsonWithVisionFallback<Record<string, string>>(
+    ai,
+    {
+      model: 'gemini-3.1-flash-lite',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            titleEn: { type: Type.STRING },
+            titleUr: { type: Type.STRING },
+            shortEn: { type: Type.STRING },
+            shortUr: { type: Type.STRING },
+            fullEn: { type: Type.STRING },
+            fullUr: { type: Type.STRING },
+            marketingEn: { type: Type.STRING },
+            marketingUr: { type: Type.STRING },
+            seoTitleEn: { type: Type.STRING },
+            seoTitleUr: { type: Type.STRING },
+            seoDescEn: { type: Type.STRING },
+            seoDescUr: { type: Type.STRING },
+          },
         },
       },
     },
-  });
-
-  const translated = safeParseGeminiJson<Record<string, string>>(
-    response.text,
     'generateMissingProductTranslations'
   );
   return {
@@ -1293,7 +1597,7 @@ Execute the administrator's editing command on the provided product data.
 STRICT RULES (NON-NEGOTIABLE):
 1. Update both English and natural Pakistani Urdu (اردو) fields where relevant to the command.
 2. Preserve ALL original factual product details. Never invent unstated fabrics, colors, brands, collection names, prices, stock, or measurements.
-3. Only modify the fields relevant to the requested command; leave unrelated fields null.
+3. Only include fields in your JSON response that are relevant to the requested command; omit unrelated fields completely.
 4. Never ask follow-up questions.
 
 Admin Command: "${params.command}"
@@ -1305,40 +1609,42 @@ Current Product Record:
 ${JSON.stringify(params.productDraft || {})}
 `;
 
-  const response = await generateContentWithVisionFallback(ai, {
-    model: 'gemini-4-hydrogen',
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          summaryNote: { type: Type.STRING },
-          nameEn: { type: Type.STRING, nullable: true },
-          nameUr: { type: Type.STRING, nullable: true },
-          shortDescriptionEn: { type: Type.STRING, nullable: true },
-          shortDescriptionUr: { type: Type.STRING, nullable: true },
-          descriptionEn: { type: Type.STRING, nullable: true },
-          descriptionUr: { type: Type.STRING, nullable: true },
-          marketingDescriptionEn: { type: Type.STRING, nullable: true },
-          marketingDescriptionUr: { type: Type.STRING, nullable: true },
-          features: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
-          shirtFabric: { type: Type.STRING, nullable: true },
-          dupattaFabric: { type: Type.STRING, nullable: true },
-          trouserFabric: { type: Type.STRING, nullable: true },
-          fabric: { type: Type.STRING, nullable: true },
-          fabricQuality: { type: Type.STRING, nullable: true },
-          fabricDetails: { type: Type.STRING, nullable: true },
-          fabricMeasurements: { type: Type.STRING, nullable: true },
-          tags: { type: Type.ARRAY, items: { type: Type.STRING }, nullable: true },
+  return generateJsonWithVisionFallback<Record<string, unknown>>(
+    ai,
+    {
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            summaryNote: { type: Type.STRING },
+            nameEn: { type: Type.STRING },
+            nameUr: { type: Type.STRING },
+            shortDescriptionEn: { type: Type.STRING },
+            shortDescriptionUr: { type: Type.STRING },
+            descriptionEn: { type: Type.STRING },
+            descriptionUr: { type: Type.STRING },
+            marketingDescriptionEn: { type: Type.STRING },
+            marketingDescriptionUr: { type: Type.STRING },
+            features: { type: Type.ARRAY, items: { type: Type.STRING } },
+            shirtFabric: { type: Type.STRING },
+            dupattaFabric: { type: Type.STRING },
+            trouserFabric: { type: Type.STRING },
+            fabric: { type: Type.STRING },
+            fabricQuality: { type: Type.STRING },
+            fabricDetails: { type: Type.STRING },
+            fabricMeasurements: { type: Type.STRING },
+            tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: ['summaryNote'],
         },
-        required: ['summaryNote'],
       },
     },
-  });
-
-  return safeParseGeminiJson<Record<string, unknown>>(response.text, 'editProductWithAiInstruction');
+    'editProductWithAiInstruction'
+  );
 }
 
 export async function regenerateBilingualDescriptions(
@@ -1363,28 +1669,7 @@ Admin Original Input:
 ${params.originalSupplierDetails.slice(0, 3000)}
 `;
 
-  const response = await generateContentWithVisionFallback(ai, {
-    model: 'gemini-4-hydrogen',
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          shortEn: { type: Type.STRING },
-          shortUr: { type: Type.STRING },
-          fullEn: { type: Type.STRING },
-          fullUr: { type: Type.STRING },
-          marketingEn: { type: Type.STRING },
-          marketingUr: { type: Type.STRING },
-        },
-        required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
-      },
-    },
-  });
-
-  const parsed = safeParseGeminiJson<{
+  const parsed = await generateJsonWithVisionFallback<{
     shortEn?: string;
     shortUr?: string;
     fullEn?: string;
@@ -1392,7 +1677,27 @@ ${params.originalSupplierDetails.slice(0, 3000)}
     marketingEn?: string;
     marketingUr?: string;
   }>(
-    response.text,
+    ai,
+    {
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            shortEn: { type: Type.STRING },
+            shortUr: { type: Type.STRING },
+            fullEn: { type: Type.STRING },
+            fullUr: { type: Type.STRING },
+            marketingEn: { type: Type.STRING },
+            marketingUr: { type: Type.STRING },
+          },
+          required: ['shortEn', 'shortUr', 'fullEn', 'fullUr', 'marketingEn', 'marketingUr'],
+        },
+      },
+    },
     'regenerateBilingualDescriptions'
   );
   return {

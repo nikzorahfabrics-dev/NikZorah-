@@ -1,6 +1,11 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
+  classifyGeminiApiError,
+  generateContentWithVisionFallback,
+  generateJsonWithVisionFallback,
+} from './services/productVisionService.js';
+import {
   authenticateProductAdmin,
   getServerAdminConfigStatus,
   handleAiCacheStats,
@@ -237,26 +242,7 @@ async function generateWithFreeFallback(
   params: Parameters<NonNullable<typeof aiClient>['models']['generateContent']>[0]
 ) {
   if (!aiClient) throw new Error('GEMINI_API_KEY not configured');
-  try {
-    return await aiClient.models.generateContent(params);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const isTransient = msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429');
-    if (isTransient && params.model === 'gemini-4-hydrogen') {
-      const adjustedConfig = params.config
-        ? {
-            ...params.config,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          }
-        : params.config;
-      return await aiClient.models.generateContent({
-        ...params,
-        model: 'gemini-3.1-flash-lite',
-        config: adjustedConfig,
-      });
-    }
-    throw err;
-  }
+  return generateContentWithVisionFallback(aiClient, params);
 }
 
 export function createApiApp(): Express {
@@ -483,12 +469,16 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
           'I could not verify that detail right now. Please contact our NikZorah Concierge on WhatsApp at 03065257564.',
       });
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error('AI Assistant error:', detail);
-      res.status(500).json({
+      const classified = classifyGeminiApiError(error);
+      console.error('AI Assistant error:', {
+        httpStatus: classified.httpStatus,
+        errorCode: classified.errorCode,
+        detail: classified.rawMessage.slice(0, 320),
+      });
+      res.status(classified.httpStatus).json({
         error:
           'Unable to process AI shopping request right now. Please reach out to human support or WhatsApp 03065257564.',
-        detail,
+        errorCode: classified.errorCode,
       });
     }
   });
@@ -640,38 +630,48 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
         return;
       }
 
-      const response = await aiClient.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: `Customer search query (English, Urdu, or Roman Urdu): "${searchQuery}"\nLive Verified Catalog: ${JSON.stringify(catalog)}`,
-        config: {
-          systemInstruction:
-            'You are a strict semantic product matcher for NikZorah (Pakistani Fabrics and Watches). Return ONLY product IDs from the provided Live Verified Catalog that genuinely match the customer query (fabric, watch brand, strap, category, color, embroidery, SKU code, or price intent). Never invent IDs.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              matchedIds: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+      const parsed = await generateJsonWithVisionFallback<{ matchedIds?: string[]; note?: string }>(
+        aiClient,
+        {
+          model: 'gemini-3.1-flash-lite',
+          contents: `Customer search query (English, Urdu, or Roman Urdu): "${searchQuery}"\nLive Verified Catalog: ${JSON.stringify(catalog)}`,
+          config: {
+            systemInstruction:
+              'You are a strict semantic product matcher for NikZorah (Pakistani Fabrics and Watches). Return ONLY product IDs from the provided Live Verified Catalog that genuinely match the customer query (fabric, watch brand, strap, category, color, embroidery, SKU code, or price intent). Never invent IDs.',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                matchedIds: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                note: { type: Type.STRING },
               },
-              note: { type: Type.STRING },
+              required: ['matchedIds'],
             },
-            required: ['matchedIds'],
           },
         },
-      });
+        'smartSearch'
+      );
 
-      const parsed = JSON.parse(response.text || '{}') as { matchedIds?: string[]; note?: string };
       const validIds = new Set(catalog.map((c) => c.id));
       const matchedIds = Array.isArray(parsed.matchedIds)
         ? parsed.matchedIds.filter((id) => validIds.has(id))
         : [];
       res.json({ matchedIds, note: parsed.note || '' });
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error('AI Smart Search error:', detail);
-      res.status(500).json({ error: 'Unable to run smart catalog search.', detail });
+      const classified = classifyGeminiApiError(error);
+      console.error('AI Smart Search error:', {
+        httpStatus: classified.httpStatus,
+        errorCode: classified.errorCode,
+        detail: classified.rawMessage.slice(0, 320),
+      });
+      res.status(classified.httpStatus).json({
+        error: classified.userMessage || 'Unable to run smart catalog search.',
+        errorCode: classified.errorCode,
+      });
     }
   });
 
@@ -698,41 +698,49 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
         return;
       }
 
-      const response = await generateWithFreeFallback({
-        model: 'gemini-4-hydrogen',
-        contents: `Write a simple, clear English product description using ONLY the admin-provided fields below. Do not invent prices, stock, fabrics, colors, or exaggerated words. Do not generate Urdu text:\n${JSON.stringify({
-          code: body.code || '',
-          nameEn,
-          fabric: body.fabric || '',
-          embroidery: body.embroidery || '',
-          components: body.components || '',
-          descriptionEn: body.descriptionEn || '',
-        })}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              descriptionEn: { type: Type.STRING },
+      const parsed = await generateJsonWithVisionFallback<{ descriptionEn?: string }>(
+        aiClient,
+        {
+          model: 'gemini-4-hydrogen',
+          contents: `Write a simple, clear English product description using ONLY the admin-provided fields below. Do not invent prices, stock, fabrics, colors, or exaggerated words. Do not generate Urdu text:\n${JSON.stringify({
+            code: body.code || '',
+            nameEn,
+            fabric: body.fabric || '',
+            embroidery: body.embroidery || '',
+            components: body.components || '',
+            descriptionEn: body.descriptionEn || '',
+          })}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                descriptionEn: { type: Type.STRING },
+              },
+              required: ['descriptionEn'],
             },
-            required: ['descriptionEn'],
           },
         },
-      });
+        'productCopyDraft'
+      );
 
-      const parsed = JSON.parse(response.text || '{}') as {
-        descriptionEn?: string;
-      };
       res.json({
         nameUr: '',
         descriptionEn: parsed.descriptionEn || '',
         descriptionUr: '',
       });
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      console.error('AI Product Copy error:', detail);
-      res.status(500).json({ error: 'Unable to draft product copy right now.', detail });
+      const classified = classifyGeminiApiError(error);
+      console.error('AI Product Copy error:', {
+        httpStatus: classified.httpStatus,
+        errorCode: classified.errorCode,
+        detail: classified.rawMessage.slice(0, 320),
+      });
+      res.status(classified.httpStatus).json({
+        error: classified.userMessage || 'Unable to draft product copy right now.',
+        errorCode: classified.errorCode,
+      });
     }
   });
 
