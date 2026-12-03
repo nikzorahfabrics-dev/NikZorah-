@@ -47,7 +47,8 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { useApp } from '../../contexts/AppContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { db, formatFirestoreErrorMessage, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { updateProductInventoryStock } from '../../lib/firestore';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
   ADMIN_NOTIFICATION_EMAIL,
@@ -1720,18 +1721,19 @@ export const AdminDashboardPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={async () => {
-                              await updateDoc(doc(db, 'products', p.id), {
-                                stockQuantity: currentStock + 5,
-                                updatedAt: serverTimestamp(),
-                              });
-                              await addDoc(collection(db, 'inventoryTransactions'), {
-                                productId: p.id,
-                                delta: 5,
-                                reason: 'Admin quick restock (+5)',
-                                actorUid: user.uid,
-                                createdAt: serverTimestamp(),
-                              });
-                              showToast(isUr ? 'اسٹاک میں 5 کا اضافہ ہو گیا۔' : 'Stock increased by 5.', 'success');
+                              try {
+                                await updateProductInventoryStock(p.id, currentStock + 5);
+                                await addDoc(collection(db, 'inventoryTransactions'), {
+                                  productId: p.id,
+                                  delta: 5,
+                                  reason: 'Admin quick restock (+5)',
+                                  actorUid: user.uid,
+                                  createdAt: serverTimestamp(),
+                                });
+                                showToast(isUr ? 'اسٹاک میں 5 کا اضافہ ہو گیا۔' : 'Stock increased by 5.', 'success');
+                              } catch (err) {
+                                showToast(formatFirestoreErrorMessage(err), 'error');
+                              }
                             }}
                             className="px-3 py-1 rounded-lg bg-[#6366F1] text-white font-medium hover:bg-[#4F46E5]"
                           >
@@ -1741,18 +1743,19 @@ export const AdminDashboardPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={async () => {
-                                await updateDoc(doc(db, 'products', p.id), {
-                                  stockQuantity: Math.max(0, currentStock - 1),
-                                  updatedAt: serverTimestamp(),
-                                });
-                                await addDoc(collection(db, 'inventoryTransactions'), {
-                                  productId: p.id,
-                                  delta: -1,
-                                  reason: 'Admin manual adjustment (-1)',
-                                  actorUid: user.uid,
-                                  createdAt: serverTimestamp(),
-                                });
-                                showToast(isUr ? 'اسٹاک میں 1 کی کمی کر دی گئی۔' : 'Stock reduced by 1.', 'info');
+                                try {
+                                  await updateProductInventoryStock(p.id, Math.max(0, currentStock - 1));
+                                  await addDoc(collection(db, 'inventoryTransactions'), {
+                                    productId: p.id,
+                                    delta: -1,
+                                    reason: 'Admin manual adjustment (-1)',
+                                    actorUid: user.uid,
+                                    createdAt: serverTimestamp(),
+                                  });
+                                  showToast(isUr ? 'اسٹاک میں 1 کی کمی کر دی گئی۔' : 'Stock reduced by 1.', 'info');
+                                } catch (err) {
+                                  showToast(formatFirestoreErrorMessage(err), 'error');
+                                }
                               }}
                               className="px-3 py-1 rounded-lg border border-[#E5E7EB] dark:border-white/15 font-medium"
                             >

@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isSignedIn()
+      return isVerified()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
@@ -252,6 +252,44 @@ service cloud.firestore {
         && optStr(data, 'categorySlug', 80)
         && optStr(data, 'subcategorySlug', 80)
         && optStr(data, 'collectionSlug', 80)
+        && optStr(data, 'fabric', 120)
+        && optStr(data, 'shirtFabric', 120)
+        && optStr(data, 'dupattaFabric', 120)
+        && optStr(data, 'trouserFabric', 120)
+        && optStr(data, 'fabricQuality', 160)
+        && optStr(data, 'fabricDetails', 1000)
+        && optStr(data, 'fabricMeasurements', 400)
+        && optStr(data, 'embroidery', 240)
+        && optStr(data, 'neckDesign', 240)
+        && optStr(data, 'embroideryDetails', 500)
+        && optStr(data, 'sleevesDetails', 300)
+        && optStr(data, 'frontDesign', 350)
+        && optStr(data, 'backDesign', 350)
+        && optStr(data, 'dupattaDesign', 350)
+        && optStr(data, 'trouserDesign', 350)
+        && optStr(data, 'printDetails', 300)
+        && optStr(data, 'pieceType', 80)
+        && optStr(data, 'season', 80)
+        && optStr(data, 'printType', 80)
+        && optStr(data, 'shirtDetails', 500)
+        && optStr(data, 'trouserDetails', 500)
+        && optStr(data, 'dupattaDetails', 500)
+        && optStr(data, 'length', 120)
+        && optStr(data, 'components', 240)
+        && optStr(data, 'careInstructions', 600)
+        && optStr(data, 'watchBrand', 100)
+        && optStr(data, 'watchModel', 120)
+        && optStr(data, 'watchGender', 60)
+        && optStr(data, 'watchType', 80)
+        && optStr(data, 'movementType', 80)
+        && optStr(data, 'displayType', 80)
+        && optStr(data, 'strapMaterial', 100)
+        && optStr(data, 'dialColor', 80)
+        && optStr(data, 'caseMaterial', 100)
+        && optStr(data, 'waterResistance', 80)
+        && optStr(data, 'warranty', 160)
+        && optStr(data, 'flashSaleStart', 40)
+        && optStr(data, 'flashSaleEnd', 40)
         && optNum(data, 'retailPrice')
         && optNum(data, 'originalPrice')
         && optNum(data, 'salePrice')
@@ -615,14 +653,15 @@ service cloud.firestore {
       allow get: if isValidId(productId) && (resource.data.published == true || isProductStaff() || isInventoryStaff());
       allow list: if resource.data.published == true || isProductStaff() || isInventoryStaff();
       allow create: if isValidId(productId) && isProductStaff() && isValidProduct(incoming())
-        && (incoming().createdAt == request.time || incoming().createdAt is timestamp)
-        && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp);
+        && (!incoming().keys().hasAny(['createdBy']) || incoming().createdBy == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && isValidProduct(incoming())
         && (
-          (existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp && (incoming().createdAt == existing().createdAt || incoming().createdAt is timestamp)) ||
-          (!(existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp) && (incoming().createdAt == request.time || incoming().createdAt is timestamp))
+          (existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+          (!(existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp) && incoming().createdAt == request.time)
         )
-        && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp)
+        && incoming().updatedAt == request.time
         && (
           isProductStaff() ||
           (isInventoryStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lowStockThreshold', 'updatedAt']))

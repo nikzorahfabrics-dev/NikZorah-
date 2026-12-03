@@ -752,6 +752,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
         authorized: false,
         error: authResult.details,
         code: authResult.code,
+        ...(authResult.diagnostics ? { diagnostics: authResult.diagnostics } : {}),
       });
       return;
     }
@@ -762,6 +763,8 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       uid: authResult.caller.uid,
       email: authResult.caller.email,
       emailVerified: authResult.caller.emailVerified,
+      signInProvider: authResult.caller.signInProvider,
+      diagnostics: authResult.diagnostics,
       adminEmail: PRIMARY_ADMIN_EMAIL,
       notificationEmail: ADMIN_NOTIFICATION_EMAIL,
       supportEmail: configStatus.supportEmail,

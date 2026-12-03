@@ -67,8 +67,8 @@ export function extractFirebaseErrorCode(error: unknown): string | null {
       // ignore JSON parse failure
     }
   }
-  const bracketMatch = msg.match(/^\[([a-z0-9\-]+)\]/i);
-  if (bracketMatch) return bracketMatch[1].toLowerCase();
+  const bracketMatch = msg.match(/^\[([a-z0-9_\-]+)\]/i);
+  if (bracketMatch) return bracketMatch[1].toLowerCase().replace(/_/g, '-');
   return null;
 }
 
@@ -122,14 +122,20 @@ export function formatFirestoreErrorMessage(error: unknown): string {
     }
   }
 
-  // Preserve explicit client-side actionable error prefixes
+  // Preserve explicit client-side & backend API actionable error prefixes (case-insensitive)
+  const bracketTagMatch = raw.match(/^\[([a-z0-9_\-]+)\]/i);
+  const normalizedTag = bracketTagMatch ? bracketTagMatch[1].toLowerCase().replace(/_/g, '-') : '';
   if (
-    raw.startsWith('[missing-required-field]') ||
-    raw.startsWith('[invalid-product-payload]') ||
-    raw.startsWith('[storage-upload-failed]') ||
-    raw.startsWith('[email-not-verified]') ||
-    raw.startsWith('[unauthenticated]') ||
-    raw.startsWith('[permission-denied]')
+    normalizedTag === 'missing-required-field' ||
+    normalizedTag === 'invalid-product-payload' ||
+    normalizedTag === 'storage-upload-failed' ||
+    normalizedTag === 'email-not-verified' ||
+    normalizedTag === 'unauthenticated' ||
+    normalizedTag === 'auth-required' ||
+    normalizedTag === 'auth-invalid-or-expired' ||
+    normalizedTag === 'admin-email-required' ||
+    normalizedTag === 'permission-denied' ||
+    normalizedTag === 'product-not-found'
   ) {
     return raw;
   }

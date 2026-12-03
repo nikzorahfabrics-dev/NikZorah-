@@ -5,89 +5,37 @@ import {
   firebaseConfig,
   fromFirestoreValue,
   toFirestoreValue,
+  toSafeTokenDiagnostics,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
 import { isAuthorizedAdminEmail } from '../shared/businessPolicy.js';
+import {
+  PRODUCT_ALLOWED_FIELDS,
+  isPlainObject,
+  sanitizeProductPayload as sanitizeSharedProductPayload,
+  validateProductPayload as validateSharedProductPayload,
+  type ProductValidationOutcome,
+} from '../shared/productSchema.js';
 
-const PRODUCT_ALLOWED_FIELDS = new Set([
-  'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
-  'shortDescriptionEn', 'shortDescriptionUr', 'short_description', 'descriptionEn', 'descriptionUr', 'full_description',
-  'marketingDescriptionEn', 'marketingDescriptionUr', 'marketing_description',
-  'categorySlug', 'subcategorySlug', 'collectionSlug',
-  'fabric', 'shirtFabric', 'dupattaFabric', 'trouserFabric', 'fabricQuality', 'fabricDetails', 'fabricMeasurements',
-  'embroidery', 'neckDesign', 'embroideryDetails', 'sleevesDetails', 'frontDesign', 'backDesign', 'dupattaDesign', 'trouserDesign',
-  'printDetails', 'pieceType', 'season', 'printType',
-  'shirtDetails', 'trouserDetails', 'dupattaDetails', 'length', 'components', 'careInstructions',
-  'watchBrand', 'watchModel', 'watchGender', 'watchType', 'movementType', 'displayType',
-  'strapMaterial', 'dialColor', 'caseMaterial', 'waterResistance', 'warranty',
-  'retailPrice', 'originalPrice', 'salePrice', 'flashSaleStart', 'flashSaleEnd',
-  'stockQuantity', 'lowStockThreshold', 'isPreOrder', 'expectedAvailability',
-  'images', 'organizedImages', 'mediaMetadata', 'videoUrl', 'productVideos',
-  'view360Frames', 'colors', 'variants',
-  'originalSupplierDetails', 'aiVisualAnalysis', 'aiGeneratedDescriptions',
-  'approvalStatus', 'approvedBy', 'approvedAt', 'createdBy',
-  'salesCount', 'viewsCount', 'featured', 'isNewArrival',
-  'published', 'seoTitle', 'seoDescription', 'seo', 'createdAt', 'updatedAt',
-]);
+export type ValidationOutcome = ProductValidationOutcome;
 
-const STRING_LIMITS: Array<[string, number]> = [
-  ['code', 40],
-  ['nameUr', 160],
-  ['brand', 120],
-  ['collectionName', 120],
-  ['productType', 120],
-  ['shortDescriptionEn', 600],
-  ['shortDescriptionUr', 600],
-  ['descriptionEn', 3500],
-  ['descriptionUr', 3500],
-  ['marketingDescriptionEn', 2500],
-  ['marketingDescriptionUr', 2500],
-  ['categorySlug', 80],
-  ['subcategorySlug', 80],
-  ['collectionSlug', 80],
-  ['expectedAvailability', 160],
-  ['flashSaleStart', 40],
-  ['flashSaleEnd', 40],
-  ['videoUrl', 512],
-  ['originalSupplierDetails', 5000],
-  ['approvedBy', 128],
-  ['approvedAt', 40],
-  ['createdBy', 128],
-  ['seoTitle', 120],
-  ['seoDescription', 320],
-];
+export function sanitizeProductPayload(
+  raw: Record<string, unknown>,
+  mode: 'create' | 'update' = 'update'
+): Record<string, unknown> {
+  return sanitizeSharedProductPayload(raw, {
+    mode,
+    stripTimestamps: true,
+    preserveFieldValueSentinels: false,
+  });
+}
 
-const NUM_FIELDS = [
-  'retailPrice',
-  'originalPrice',
-  'salePrice',
-  'stockQuantity',
-  'lowStockThreshold',
-  'salesCount',
-  'viewsCount',
-];
-const BOOL_FIELDS = ['published', 'isPreOrder', 'featured', 'isNewArrival'];
-const MAP_FIELDS = [
-  'title',
-  'short_description',
-  'full_description',
-  'marketing_description',
-  'aiVisualAnalysis',
-  'aiGeneratedDescriptions',
-  'seo',
-];
-
-const LIST_RULES: Array<[string, number, 'string' | 'map']> = [
-  ['tags', 24, 'string'],
-  ['features', 24, 'string'],
-  ['images', 12, 'string'],
-  ['organizedImages', 12, 'map'],
-  ['mediaMetadata', 16, 'map'],
-  ['productVideos', 4, 'string'],
-  ['view360Frames', 36, 'string'],
-  ['colors', 16, 'string'],
-  ['variants', 24, 'string'],
-];
+export function validateProductPayload(
+  data: Record<string, unknown>,
+  requireAllRequiredFields: boolean
+): ValidationOutcome {
+  return validateSharedProductPayload(data, { requireAllRequiredFields });
+}
 
 interface IdempotencyEntry {
   createdAt: number;
@@ -102,216 +50,6 @@ function pruneIdempotencyCache() {
   for (const [k, entry] of idempotencyCache.entries()) {
     if (entry.createdAt < cutoff) idempotencyCache.delete(k);
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function sanitizeJsonValue(value: unknown): unknown {
-  if (value === undefined || value === null || typeof value === 'function' || typeof value === 'symbol') {
-    return undefined;
-  }
-  if (typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-  if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    for (const item of value) {
-      const cleaned = sanitizeJsonValue(item);
-      if (cleaned !== undefined) out.push(cleaned);
-    }
-    return out;
-  }
-  if (isPlainObject(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      const cleaned = sanitizeJsonValue(v);
-      if (cleaned !== undefined) out[k] = cleaned;
-    }
-    return out;
-  }
-  return undefined;
-}
-
-export function sanitizeProductPayload(raw: Record<string, unknown>): Record<string, unknown> {
-  const cleaned = sanitizeJsonValue(raw);
-  const obj = isPlainObject(cleaned) ? cleaned : {};
-
-  // Normalize friendly input aliases (title -> nameEn/title map, description -> descriptionEn)
-  if (typeof obj.title === 'string' && obj.title.trim()) {
-    const trimmedTitle = obj.title.trim();
-    if (!obj.nameEn) obj.nameEn = trimmedTitle;
-    obj.title = {
-      en: trimmedTitle,
-      ur: typeof obj.nameUr === 'string' ? obj.nameUr.trim() : '',
-    };
-  }
-  if (typeof obj.description === 'string' && obj.description.trim()) {
-    if (!obj.descriptionEn) obj.descriptionEn = obj.description.trim();
-    delete obj.description;
-  }
-  if (typeof obj.shortDescription === 'string' && obj.shortDescription.trim()) {
-    if (!obj.shortDescriptionEn) obj.shortDescriptionEn = obj.shortDescription.trim();
-    delete obj.shortDescription;
-  }
-  if (typeof obj.price === 'number' && Number.isFinite(obj.price) && obj.retailPrice === undefined) {
-    obj.retailPrice = obj.price;
-    delete obj.price;
-  }
-  if (typeof obj.stock === 'number' && Number.isFinite(obj.stock) && obj.stockQuantity === undefined) {
-    obj.stockQuantity = obj.stock;
-    delete obj.stock;
-  }
-  if (typeof obj.imageUrl === 'string' && obj.imageUrl.trim()) {
-    if (!obj.images || !Array.isArray(obj.images) || obj.images.length === 0) {
-      obj.images = [obj.imageUrl.trim()];
-    }
-    delete obj.imageUrl;
-  }
-  // Do not automatically override published to false if omitted in a partial update patch
-
-  // Strip any legacy wholesale/reseller pricing fields and timestamps injected by client
-  delete obj.wholesalePrice;
-  delete obj.resellerPrice;
-  delete obj.createdAt;
-  delete obj.updatedAt;
-  return obj;
-}
-
-export interface ValidationOutcome {
-  valid: boolean;
-  code?: string;
-  failedField?: string;
-  message?: string;
-}
-
-export function validateProductPayload(
-  data: Record<string, unknown>,
-  requireAllRequiredFields: boolean
-): ValidationOutcome {
-  for (const key of Object.keys(data)) {
-    if (!PRODUCT_ALLOWED_FIELDS.has(key)) {
-      return {
-        valid: false,
-        code: 'INVALID_PRODUCT_FIELD',
-        failedField: key,
-        message: `[invalid-product-payload] Field "${key}" is not allowed in Firestore product documents.`,
-      };
-    }
-  }
-
-  if (requireAllRequiredFields) {
-    const required = ['nameEn', 'published'];
-    for (const reqKey of required) {
-      if (!(reqKey in data) || data[reqKey] === undefined || data[reqKey] === null) {
-        return {
-          valid: false,
-          code: 'MISSING_REQUIRED_FIELD',
-          failedField: reqKey,
-          message: `[missing-required-field] Required field "${reqKey}" is missing.`,
-        };
-      }
-    }
-  }
-
-  if ('nameEn' in data) {
-    if (typeof data.nameEn !== 'string' || data.nameEn.trim().length < 2 || data.nameEn.trim().length > 160) {
-      return {
-        valid: false,
-        code: 'INVALID_PRODUCT_FIELD',
-        failedField: 'nameEn',
-        message: '[invalid-product-payload] Product Title must be between 2 and 160 characters.',
-      };
-    }
-  }
-
-  for (const [field, maxLen] of STRING_LIMITS) {
-    if (field in data) {
-      const val = data[field];
-      if (typeof val !== 'string' || val.length > maxLen) {
-        return {
-          valid: false,
-          code: 'INVALID_PRODUCT_FIELD',
-          failedField: field,
-          message: `[invalid-product-payload] Field "${field}" must be a string <= ${maxLen} characters.`,
-        };
-      }
-    }
-  }
-
-  for (const field of NUM_FIELDS) {
-    if (field in data) {
-      const val = data[field];
-      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-        return {
-          valid: false,
-          code: 'INVALID_PRODUCT_FIELD',
-          failedField: field,
-          message: `[invalid-product-payload] Field "${field}" must be a non-negative number.`,
-        };
-      }
-    }
-  }
-
-  for (const field of BOOL_FIELDS) {
-    if (field in data && typeof data[field] !== 'boolean') {
-      return {
-        valid: false,
-        code: 'INVALID_PRODUCT_FIELD',
-        failedField: field,
-        message: `[invalid-product-payload] Field "${field}" must be a boolean.`,
-      };
-    }
-  }
-
-  if ('approvalStatus' in data && data.approvalStatus !== 'draft' && data.approvalStatus !== 'approved') {
-    return {
-      valid: false,
-      code: 'INVALID_PRODUCT_FIELD',
-      failedField: 'approvalStatus',
-      message: '[invalid-product-payload] Field "approvalStatus" must be "draft" or "approved".',
-    };
-  }
-
-  for (const field of MAP_FIELDS) {
-    if (field in data && !isPlainObject(data[field])) {
-      return {
-        valid: false,
-        code: 'INVALID_PRODUCT_FIELD',
-        failedField: field,
-        message: `[invalid-product-payload] Field "${field}" must be an object map.`,
-      };
-    }
-  }
-
-  for (const [field, maxSize, itemKind] of LIST_RULES) {
-    if (field in data) {
-      const val = data[field];
-      if (!Array.isArray(val) || val.length > maxSize) {
-        return {
-          valid: false,
-          code: 'INVALID_PRODUCT_FIELD',
-          failedField: field,
-          message: `[invalid-product-payload] Field "${field}" must be a list of at most ${maxSize} items.`,
-        };
-      }
-      if (val.length > 0) {
-        const firstOk = itemKind === 'string' ? typeof val[0] === 'string' : isPlainObject(val[0]);
-        if (!firstOk) {
-          return {
-            valid: false,
-            code: 'INVALID_PRODUCT_FIELD',
-            failedField: field,
-            message: `[invalid-product-payload] Items in "${field}" must match ${itemKind}.`,
-          };
-        }
-      }
-    }
-  }
-
-  return { valid: true };
 }
 
 function parseFirestoreRestError(rawText: string, status: number): string {
@@ -329,14 +67,14 @@ function parseFirestoreRestError(rawText: string, status: number): string {
   return rawText.slice(0, 320) || `HTTP ${status}`;
 }
 
-function getFirestoreBaseUrl(): { baseUrl: string; dbPath: string } {
+function getFirestoreBaseUrl(): { baseUrl: string; dbPath: string; projectId: string; dbId: string } {
   const projectId = firebaseConfig.projectId;
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
   const dbPath = `projects/${projectId}/databases/${dbId}`;
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
   )}/databases/${encodeURIComponent(dbId)}`;
-  return { baseUrl, dbPath };
+  return { baseUrl, dbPath, projectId, dbId };
 }
 
 function parseFirestoreDoc(docJson: { name?: string; fields?: Record<string, unknown> }): Record<string, unknown> {
@@ -367,7 +105,12 @@ async function fetchProductDocFromFirestore(
   }
   const text = await resp.text();
   if (!resp.ok) {
-    return { ok: false, status: resp.status, doc: null, error: text.slice(0, 400) };
+    return {
+      ok: false,
+      status: resp.status,
+      doc: null,
+      error: parseFirestoreRestError(text, resp.status),
+    };
   }
   const parsed = JSON.parse(text) as { name?: string; fields?: Record<string, unknown> };
   return {
@@ -403,12 +146,18 @@ async function authenticateAndLog(
   if ('status' in authResult) {
     console.info(
       '[PRODUCT_SAVE] AUTH_CHECK',
-      JSON.stringify({ ok: false, status: authResult.status, code: authResult.code })
+      JSON.stringify({
+        ok: false,
+        status: authResult.status,
+        code: authResult.code,
+        diagnostics: authResult.diagnostics || null,
+      })
     );
     res.status(authResult.status).json({
       success: false,
       error: authResult.details,
       code: authResult.code,
+      ...(authResult.diagnostics ? { diagnostics: authResult.diagnostics } : {}),
     });
     return null;
   }
@@ -416,7 +165,10 @@ async function authenticateAndLog(
   const caller = authResult.caller;
   console.info(
     '[PRODUCT_SAVE] AUTH_CHECK',
-    JSON.stringify({ ok: true, uid: caller.uid, email: caller.email, emailVerified: caller.emailVerified })
+    JSON.stringify({
+      ok: true,
+      ...authResult.diagnostics,
+    })
   );
   console.info(
     '[PRODUCT_SAVE] RBAC_CHECK',
@@ -445,7 +197,13 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
       res.status(result.status).json({
         success: false,
         error: result.error || 'Product not found.',
-        code: result.status === 404 ? 'PRODUCT_NOT_FOUND' : 'FIRESTORE_READ_FAILED',
+        code:
+          result.status === 404
+            ? 'PRODUCT_NOT_FOUND'
+            : result.status === 403
+            ? 'PERMISSION_DENIED'
+            : 'FIRESTORE_READ_FAILED',
+        diagnostics: toSafeTokenDiagnostics(caller),
       });
       return;
     }
@@ -458,32 +216,46 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
 }
 
 export async function handleCreateAdminProduct(req: Request, res: Response): Promise<void> {
-  pruneIdempotencyCache();
-  const idempotencyKey =
-    String(req.headers['x-idempotency-key'] || (req.body as { idempotencyKey?: string })?.idempotencyKey || '').trim();
+  const caller = await authenticateAndLog(req, res, 'create');
+  if (!caller) return;
 
-  if (idempotencyKey && idempotencyCache.has(idempotencyKey)) {
-    const cached = idempotencyCache.get(idempotencyKey)!;
+  pruneIdempotencyCache();
+  const rawIdempotencyKey = String(
+    req.headers['x-idempotency-key'] || (req.body as { idempotencyKey?: string })?.idempotencyKey || ''
+  ).trim();
+  const scopedIdempotencyKey = rawIdempotencyKey ? `${caller.uid}:create:NEW:${rawIdempotencyKey}` : '';
+
+  if (scopedIdempotencyKey && idempotencyCache.has(scopedIdempotencyKey)) {
+    const cached = idempotencyCache.get(scopedIdempotencyKey)!;
     res.status(cached.status).json(cached.body);
     return;
   }
 
-  const caller = await authenticateAndLog(req, res, 'create');
-  if (!caller) return;
+  if (!firebaseConfig.projectId) {
+    res.status(500).json({
+      success: false,
+      error: 'Firebase projectId is not configured on the server.',
+      code: 'FIREBASE_CONFIG_MISSING',
+    });
+    return;
+  }
 
   try {
     const rawBody = isPlainObject(req.body) ? req.body : {};
     const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
-    const cleanPayload = sanitizeProductPayload(productRaw);
-    if (cleanPayload.published === undefined) {
-      cleanPayload.published = false;
-    }
+    const cleanPayload = sanitizeProductPayload(productRaw, 'create');
 
-    if (!cleanPayload.createdBy) {
-      cleanPayload.createdBy = caller.uid;
-    }
+    // Enforce server-authoritative owner & initial counters
+    cleanPayload.createdBy = caller.uid;
     if (cleanPayload.salesCount === undefined) cleanPayload.salesCount = 0;
     if (cleanPayload.viewsCount === undefined) cleanPayload.viewsCount = 0;
+    if (cleanPayload.published === true || cleanPayload.approvalStatus === 'approved') {
+      cleanPayload.approvalStatus = 'approved';
+      cleanPayload.approvedBy = caller.uid;
+      if (!cleanPayload.approvedAt) {
+        cleanPayload.approvedAt = new Date().toISOString();
+      }
+    }
 
     const validation = validateProductPayload(cleanPayload, true);
     console.info(
@@ -508,7 +280,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     }
 
     const newProductId = generateFirestoreDocId();
-    const { baseUrl, dbPath } = getFirestoreBaseUrl();
+    const { baseUrl, dbPath, projectId, dbId } = getFirestoreBaseUrl();
     const docName = `${dbPath}/documents/products/${newProductId}`;
     const fields: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(cleanPayload)) {
@@ -517,7 +289,13 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
 
     console.info(
       '[PRODUCT_SAVE] FIRESTORE_WRITE',
-      JSON.stringify({ action: 'create', productId: newProductId, fieldCount: Object.keys(fields).length })
+      JSON.stringify({
+        action: 'create',
+        projectId,
+        databaseId: dbId,
+        docPath: `products/${newProductId}`,
+        fieldCount: Object.keys(fields).length,
+      })
     );
 
     const commitResp = await fetch(`${baseUrl}/documents:commit`, {
@@ -543,14 +321,22 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     const commitText = await commitResp.text();
     if (!commitResp.ok) {
       const detail = parseFirestoreRestError(commitText, commitResp.status);
+      const diagnostics = toSafeTokenDiagnostics(caller);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action: 'create', productId: newProductId, status: commitResp.status, detail })
+        JSON.stringify({
+          action: 'create',
+          productId: newProductId,
+          status: commitResp.status,
+          detail,
+          diagnostics,
+        })
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
         error: `Firestore rejected product save (HTTP ${commitResp.status}): ${detail}`,
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
+        diagnostics,
       });
       return;
     }
@@ -576,8 +362,8 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       product: verify.doc,
     };
 
-    if (idempotencyKey) {
-      idempotencyCache.set(idempotencyKey, { createdAt: Date.now(), status: 201, body: responseBody });
+    if (scopedIdempotencyKey) {
+      idempotencyCache.set(scopedIdempotencyKey, { createdAt: Date.now(), status: 201, body: responseBody });
     }
 
     console.info(
@@ -596,7 +382,7 @@ async function performProductUpdate(
   req: Request,
   res: Response,
   action: 'update' | 'approve' | 'publish',
-  patchOverrides?: Record<string, unknown>
+  buildOverrides?: (caller: VerifiedFirebaseUser) => Record<string, unknown>
 ): Promise<void> {
   const productId = String(req.params.id || '').trim();
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId)) {
@@ -604,42 +390,69 @@ async function performProductUpdate(
     return;
   }
 
+  const caller = await authenticateAndLog(req, res, action, productId);
+  if (!caller) return;
+
   pruneIdempotencyCache();
-  const idempotencyKey =
-    String(req.headers['x-idempotency-key'] || (req.body as { idempotencyKey?: string })?.idempotencyKey || '').trim();
-  if (idempotencyKey && idempotencyCache.has(idempotencyKey)) {
-    const cached = idempotencyCache.get(idempotencyKey)!;
+  const rawIdempotencyKey = String(
+    req.headers['x-idempotency-key'] || (req.body as { idempotencyKey?: string })?.idempotencyKey || ''
+  ).trim();
+  const scopedIdempotencyKey = rawIdempotencyKey
+    ? `${caller.uid}:${action}:${productId}:${rawIdempotencyKey}`
+    : '';
+  if (scopedIdempotencyKey && idempotencyCache.has(scopedIdempotencyKey)) {
+    const cached = idempotencyCache.get(scopedIdempotencyKey)!;
     res.status(cached.status).json(cached.body);
     return;
   }
 
-  const caller = await authenticateAndLog(req, res, action, productId);
-  if (!caller) return;
+  if (!firebaseConfig.projectId) {
+    res.status(500).json({
+      success: false,
+      error: 'Firebase projectId is not configured on the server.',
+      code: 'FIREBASE_CONFIG_MISSING',
+    });
+    return;
+  }
 
   try {
     const existingRead = await fetchProductDocFromFirestore(productId, caller.idToken);
     if (!existingRead.ok || !existingRead.doc) {
+      const diagnostics = toSafeTokenDiagnostics(caller);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action, productId, status: existingRead.status, detail: existingRead.error })
+        JSON.stringify({ action, productId, status: existingRead.status, detail: existingRead.error, diagnostics })
       );
       res.status(existingRead.status).json({
         success: false,
         error: existingRead.error || 'Product not found.',
-        code: existingRead.status === 404 ? 'PRODUCT_NOT_FOUND' : 'FIRESTORE_PREREAD_FAILED',
+        code:
+          existingRead.status === 404
+            ? 'PRODUCT_NOT_FOUND'
+            : existingRead.status === 403
+            ? 'PERMISSION_DENIED'
+            : 'FIRESTORE_PREREAD_FAILED',
+        diagnostics,
       });
       return;
     }
 
     const rawBody = isPlainObject(req.body) ? req.body : {};
     const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
-    const cleanPatch = {
-      ...sanitizeProductPayload(productRaw),
-      ...(patchOverrides || {}),
-    };
+    const patchOverrides = buildOverrides ? buildOverrides(caller) : undefined;
+    const cleanPatch = sanitizeProductPayload(productRaw, 'update');
+    // Preserve original createdBy on existing documents; never let a partial patch spoof creator
+    delete cleanPatch.createdBy;
+    if (patchOverrides) {
+      Object.assign(cleanPatch, patchOverrides);
+    }
 
     const existingDoc = existingRead.doc;
-    const needsCreatedAtBackfill = !existingRead.rawFields?.createdAt || !('timestampValue' in (existingRead.rawFields.createdAt as Record<string, unknown>));
+    const hasValidCreatedAtTimestamp = Boolean(
+      existingRead.rawFields?.createdAt &&
+        isPlainObject(existingRead.rawFields.createdAt) &&
+        typeof (existingRead.rawFields.createdAt as Record<string, unknown>).timestampValue === 'string'
+    );
 
     const mergedCandidate: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(existingDoc)) {
@@ -648,6 +461,14 @@ async function performProductUpdate(
       }
     }
     Object.assign(mergedCandidate, cleanPatch);
+
+    // Repair legacy docs that lacked a boolean published or createdBy value without altering published=true
+    if (mergedCandidate.published === undefined) {
+      mergedCandidate.published = false;
+    }
+    if (!mergedCandidate.createdBy) {
+      mergedCandidate.createdBy = caller.uid;
+    }
 
     const validation = validateProductPayload(mergedCandidate, true);
     console.info(
@@ -671,38 +492,50 @@ async function performProductUpdate(
       return;
     }
 
-    // Build complete valid field map so legacy disallowed keys or null values get replaced cleanly
+    // Build complete valid field map so legacy disallowed keys or null values get cleaned atomically
     const fields: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(mergedCandidate)) {
+      if (k === 'createdAt' || k === 'updatedAt') continue;
       fields[k] = toFirestoreValue(v);
     }
 
-    const updateMaskPaths = Object.keys(mergedCandidate);
+    const updateMaskPaths = Object.keys(fields);
     const updateTransforms: Array<{ fieldPath: string; setToServerValue: string }> = [
       { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
     ];
-    if (needsCreatedAtBackfill) {
+    // Preserve immutable existing createdAt by omitting it from fields & updateMask when already a valid timestamp;
+    // only backfill createdAt via server REQUEST_TIME on legacy documents lacking a timestamp createdAt.
+    if (!hasValidCreatedAtTimestamp) {
       updateTransforms.push({ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' });
-    } else if (existingRead.rawFields?.createdAt) {
-      fields.createdAt = existingRead.rawFields.createdAt;
-      updateMaskPaths.push('createdAt');
     }
 
-    // Also explicitly strip any legacy disallowed fields from the Firestore doc via updateMask
+    // Explicitly strip any legacy disallowed fields or null-valued fields from the Firestore doc via updateMask
     for (const existingKey of Object.keys(existingDoc)) {
-      if (existingKey !== 'id' && (!PRODUCT_ALLOWED_FIELDS.has(existingKey) || existingDoc[existingKey] === null)) {
+      if (
+        existingKey !== 'id' &&
+        existingKey !== 'createdAt' &&
+        existingKey !== 'updatedAt' &&
+        (!PRODUCT_ALLOWED_FIELDS.has(existingKey) || existingDoc[existingKey] === null)
+      ) {
         if (!(existingKey in fields)) {
           updateMaskPaths.push(existingKey);
         }
       }
     }
 
-    const { baseUrl, dbPath } = getFirestoreBaseUrl();
+    const { baseUrl, dbPath, projectId, dbId } = getFirestoreBaseUrl();
     const docName = `${dbPath}/documents/products/${productId}`;
 
     console.info(
       '[PRODUCT_SAVE] FIRESTORE_WRITE',
-      JSON.stringify({ action, productId, updateFieldCount: updateMaskPaths.length })
+      JSON.stringify({
+        action,
+        projectId,
+        databaseId: dbId,
+        docPath: `products/${productId}`,
+        updateFieldCount: updateMaskPaths.length,
+        backfillingCreatedAt: !hasValidCreatedAtTimestamp,
+      })
     );
 
     const commitResp = await fetch(`${baseUrl}/documents:commit`, {
@@ -715,6 +548,7 @@ async function performProductUpdate(
         writes: [
           {
             update: { name: docName, fields },
+            currentDocument: { exists: true },
             updateMask: { fieldPaths: Array.from(new Set(updateMaskPaths)) },
             updateTransforms,
           },
@@ -725,14 +559,16 @@ async function performProductUpdate(
     const commitText = await commitResp.text();
     if (!commitResp.ok) {
       const detail = parseFirestoreRestError(commitText, commitResp.status);
+      const diagnostics = toSafeTokenDiagnostics(caller);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action, productId, status: commitResp.status, detail })
+        JSON.stringify({ action, productId, status: commitResp.status, detail, diagnostics })
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
         error: `Firestore rejected product update (HTTP ${commitResp.status}): ${detail}`,
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
+        diagnostics,
       });
       return;
     }
@@ -757,8 +593,8 @@ async function performProductUpdate(
       product: verify.doc,
     };
 
-    if (idempotencyKey) {
-      idempotencyCache.set(idempotencyKey, { createdAt: Date.now(), status: 200, body: responseBody });
+    if (scopedIdempotencyKey) {
+      idempotencyCache.set(scopedIdempotencyKey, { createdAt: Date.now(), status: 200, body: responseBody });
     }
 
     console.info(
@@ -778,10 +614,11 @@ export async function handleUpdateAdminProduct(req: Request, res: Response): Pro
 }
 
 export async function handleApproveAdminProduct(req: Request, res: Response): Promise<void> {
-  await performProductUpdate(req, res, 'approve', {
+  await performProductUpdate(req, res, 'approve', (caller) => ({
     approvalStatus: 'approved',
+    approvedBy: caller.uid,
     approvedAt: new Date().toISOString(),
-  });
+  }));
 }
 
 export async function handlePublishAdminProduct(req: Request, res: Response): Promise<void> {
@@ -789,10 +626,16 @@ export async function handlePublishAdminProduct(req: Request, res: Response): Pr
     typeof (req.body as { published?: unknown })?.published === 'boolean'
       ? Boolean((req.body as { published: boolean }).published)
       : true;
-  await performProductUpdate(req, res, 'publish', {
+  await performProductUpdate(req, res, 'publish', (caller) => ({
     published: publishFlag,
-    ...(publishFlag ? { approvalStatus: 'approved', approvedAt: new Date().toISOString() } : {}),
-  });
+    ...(publishFlag
+      ? {
+          approvalStatus: 'approved',
+          approvedBy: caller.uid,
+          approvedAt: new Date().toISOString(),
+        }
+      : {}),
+  }));
 }
 
 export async function handleDeleteAdminProduct(req: Request, res: Response): Promise<void> {
@@ -836,10 +679,12 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
     if (!delResp.ok) {
       const rawText = await delResp.text();
       const detail = parseFirestoreRestError(rawText, delResp.status);
+      const diagnostics = toSafeTokenDiagnostics(caller);
       res.status(delResp.status >= 400 ? delResp.status : 500).json({
         success: false,
         error: `Firestore rejected product deletion (HTTP ${delResp.status}): ${detail}`,
         code: delResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_DELETE_REJECTED',
+        diagnostics,
       });
       return;
     }

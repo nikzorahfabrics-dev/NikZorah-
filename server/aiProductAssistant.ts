@@ -67,9 +67,9 @@ export const firebaseConfig = loadFirebaseConfig();
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
 
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
-  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+  if (!forceRefresh && now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
   const resp = await fetch(
@@ -92,11 +92,44 @@ function base64UrlDecode(segment: string): Buffer {
   return Buffer.from(padded + '='.repeat(padLen), 'base64');
 }
 
+export interface SafeTokenClaimDiagnostics {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  signInProvider: string | null;
+  aud: string;
+  iss: string;
+  audMatchesProject: boolean;
+  issMatchesProject: boolean;
+  projectId: string;
+  databaseId: string;
+}
+
 export interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  signInProvider: string | null;
+  aud: string;
+  iss: string;
   idToken: string;
+}
+
+export function toSafeTokenDiagnostics(user: VerifiedFirebaseUser): SafeTokenClaimDiagnostics {
+  const projectId = firebaseConfig.projectId || '';
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  return {
+    uid: user.uid,
+    email: user.email,
+    emailVerified: user.emailVerified,
+    signInProvider: user.signInProvider,
+    aud: user.aud,
+    iss: user.iss,
+    audMatchesProject: Boolean(projectId && user.aud === projectId),
+    issMatchesProject: Boolean(projectId && user.iss === `https://securetoken.google.com/${projectId}`),
+    projectId,
+    databaseId,
+  };
 }
 
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
@@ -115,16 +148,22 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     sub?: string;
     exp?: number;
     iat?: number;
+    auth_time?: number;
     email?: string;
     email_verified?: boolean;
+    firebase?: { sign_in_provider?: string };
   };
 
   if (header.alg !== 'RS256' || !header.kid) {
     throw new Error('Unsupported token signing algorithm.');
   }
 
-  const certs = await getFirebasePublicCerts();
-  const certPem = certs[header.kid];
+  let certs = await getFirebasePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await getFirebasePublicCerts(true);
+    certPem = certs[header.kid];
+  }
   if (!certPem) {
     throw new Error('Signing certificate not found for token.');
   }
@@ -140,7 +179,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   const nowSec = Math.floor(Date.now() / 1000);
   const projectId = firebaseConfig.projectId;
   if (!projectId || payload.aud !== projectId) {
-    throw new Error('Token audience mismatch.');
+    throw new Error(`Token audience mismatch (expected ${projectId || 'unset'}).`);
   }
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
     throw new Error('Token issuer mismatch.');
@@ -154,11 +193,20 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
     throw new Error('Token issued-at claim invalid.');
   }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
+    throw new Error('Token auth_time claim invalid.');
+  }
 
   return {
     uid: payload.sub,
-    email: (payload.email || '').toLowerCase(),
-    emailVerified: Boolean(payload.email_verified),
+    email: normalizeEmail(payload.email),
+    emailVerified: payload.email_verified === true,
+    signInProvider:
+      typeof payload.firebase?.sign_in_provider === 'string'
+        ? payload.firebase.sign_in_provider
+        : null,
+    aud: payload.aud,
+    iss: payload.iss,
     idToken,
   };
 }
@@ -186,8 +234,14 @@ export function getServerAdminConfigStatus() {
 }
 
 export type ProductAdminAuthResult =
-  | { ok: true; caller: VerifiedFirebaseUser }
-  | { ok: false; status: 401 | 403; code: string; details: string };
+  | { ok: true; caller: VerifiedFirebaseUser; diagnostics: SafeTokenClaimDiagnostics }
+  | {
+      ok: false;
+      status: 401 | 403;
+      code: string;
+      details: string;
+      diagnostics?: SafeTokenClaimDiagnostics;
+    };
 
 export async function authenticateProductAdmin(req: Request): Promise<ProductAdminAuthResult> {
   const authHeader = req.headers.authorization || '';
@@ -215,17 +269,29 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
     };
   }
 
+  const diagnostics = toSafeTokenDiagnostics(caller);
+
   if (!isAuthorizedAdminEmail(caller.email)) {
     return {
       ok: false,
       status: 403,
       code: 'ADMIN_EMAIL_REQUIRED',
       details: `Access denied for ${caller.email || caller.uid}. Admin panel is exclusively restricted to ${BOOTSTRAPPED_ADMIN_EMAIL}.`,
+      diagnostics,
     };
   }
 
-  // Primary Super Admin is authorized by verified cryptographic credentials
-  return { ok: true, caller: { ...caller, emailVerified: true } };
+  if (caller.emailVerified !== true) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'EMAIL_NOT_VERIFIED',
+      details: `Admin email (${caller.email}) is not verified in Firebase Authentication (email_verified=false, provider=${caller.signInProvider || 'unknown'}). Verify your email inbox or sign in with Google (${BOOTSTRAPPED_ADMIN_EMAIL}), then refresh your session.`,
+      diagnostics,
+    };
+  }
+
+  return { ok: true, caller, diagnostics };
 }
 
 export async function verifyProductAdminCaller(
@@ -234,7 +300,11 @@ export async function verifyProductAdminCaller(
 ): Promise<VerifiedFirebaseUser | null> {
   const result = await authenticateProductAdmin(req);
   if ('status' in result) {
-    res.status(result.status).json({ error: result.details, code: result.code });
+    res.status(result.status).json({
+      error: result.details,
+      code: result.code,
+      ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
+    });
     return null;
   }
   return result.caller;
