@@ -20,6 +20,8 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    app.use('/public/assets', express.static(path.join(distPath, 'assets')));
+    app.use('/src/assets', express.static(path.join(distPath, 'assets')));
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));

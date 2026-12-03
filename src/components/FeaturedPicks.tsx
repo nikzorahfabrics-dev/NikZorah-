@@ -5,10 +5,35 @@ import { ArrowLeft, ArrowRight, Layers, Pin } from 'lucide-react';
 import { productMatchesCategory, useApp } from '../contexts/AppContext';
 import type { CategoryDoc, ProductDoc } from '../types/nikzorah';
 
+export function cleanStaticAssetUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/public/assets/')) {
+    return trimmed.replace('/public/assets/', '/assets/');
+  }
+  if (trimmed.startsWith('public/assets/')) {
+    return '/' + trimmed.replace('public/assets/', 'assets/');
+  }
+  if (trimmed.startsWith('/src/assets/')) {
+    return trimmed.replace('/src/assets/', '/assets/');
+  }
+  if (trimmed.startsWith('src/assets/')) {
+    return '/' + trimmed.replace('src/assets/', 'assets/');
+  }
+  return trimmed;
+}
+
 const LEGACY_STUDIO_IMAGES = new Set([
   '/src/assets/images/nikzorah_studio_fabrics_1795620182206.jpg',
   '/src/assets/images/nikzorah_studio_watch_1795620199192.jpg',
   '/src/assets/images/nikzorah_studio_hero_1795620182263.jpg',
+  '/assets/images/nikzorah_studio_fabrics_1795620182206.jpg',
+  '/assets/images/nikzorah_studio_watch_1795620199192.jpg',
+  '/assets/images/nikzorah_studio_hero_1795620182263.jpg',
+  '/src/assets/images/ladies_unstitched_hero_1795880622769.jpg',
+  '/assets/images/ladies_unstitched_hero_1795880622769.jpg',
+  '/src/assets/images/arabic_aura_hero_1795880624512.jpg',
+  '/assets/images/arabic_aura_hero_1795880624512.jpg',
 ]);
 
 interface MediaSource {
@@ -32,25 +57,25 @@ interface SubLinkItem {
 
 const FABRICS_MEDIA: Record<string, MediaSource> = {
   hero: {
-    src: '/public/assets/aistudio/1_8ba5acf1.png',
+    src: '/assets/aistudio/1_8ba5acf1.png',
   },
   velvetKhaddar: {
-    src: '/public/assets/aistudio/01_2dfc95ec.jpeg',
+    src: '/assets/aistudio/01_2dfc95ec.jpeg',
   },
   lawnPrinted: {
-    src: '/public/assets/aistudio/02_1d7a7c1d.jpeg',
+    src: '/assets/aistudio/02_1d7a7c1d.jpeg',
   },
 };
 
 const WATCHES_MEDIA: Record<string, MediaSource> = {
   hero: {
-    src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
+    src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
   goldBlack: {
-    src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
+    src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
   silverPair: {
-    src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
+    src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
 };
 
@@ -60,21 +85,21 @@ const FABRICS_GALLERY: GalleryHighlight[] = [
     labelEn: '3 Piece & Embroidered',
     labelUr: 'تھری پیس و کڑھائی',
     to: '/fabrics?sub=embroidered-suits',
-    media: { src: '/public/assets/aistudio/01_2dfc95ec.jpeg' },
+    media: { src: '/assets/aistudio/01_2dfc95ec.jpeg' },
   },
   {
     key: 'velvet-khaddar',
     labelEn: 'Velvet & Khaddar',
     labelUr: 'ویلوٹ و کھدر',
     to: '/fabrics?sub=velvet',
-    media: { src: '/public/assets/aistudio/03_877d4597.jpeg' },
+    media: { src: '/assets/aistudio/03_877d4597.jpeg' },
   },
   {
     key: 'lawn-printed',
     labelEn: 'Lawn & Prints',
     labelUr: 'لان اور پرنٹڈ',
     to: '/fabrics?sub=lawn',
-    media: { src: '/public/assets/aistudio/04_ddd9125e.jpeg' },
+    media: { src: '/assets/aistudio/04_ddd9125e.jpeg' },
   },
 ];
 
@@ -84,21 +109,21 @@ const WATCHES_GALLERY: GalleryHighlight[] = [
     labelEn: 'Arabic Numeral Dials',
     labelUr: 'عربک ہندسوں والے ڈائل',
     to: '/watches',
-    media: { src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
+    media: { src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
   },
   {
     key: 'gold-black',
     labelEn: 'Gold & Black Dial',
     labelUr: 'گولڈ و بلیک ڈائل',
     to: '/watches?sub=luxury-watches',
-    media: { src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
+    media: { src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
   },
   {
     key: 'silver-pair',
     labelEn: "Men's & Women's Steel",
     labelUr: 'مردانہ و خواتین اسٹیل',
     to: '/watches?sub=mens-watches',
-    media: { src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
+    media: { src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
   },
 ];
 
@@ -126,8 +151,14 @@ function resolveCategoryPath(slug: string): string {
 }
 
 function resolveMediaSource(cat: CategoryDoc): MediaSource {
-  const customImg = cat.imageUrl?.trim();
-  const isCustomNonLegacy = Boolean(customImg && !LEGACY_STUDIO_IMAGES.has(customImg));
+  const customImg = cleanStaticAssetUrl(cat.imageUrl?.trim());
+  const isCustomNonLegacy = Boolean(
+    customImg &&
+    !LEGACY_STUDIO_IMAGES.has(customImg) &&
+    !customImg.includes('nikzorah_studio_') &&
+    !customImg.includes('ladies_unstitched_hero_') &&
+    !customImg.includes('arabic_aura_hero_')
+  );
 
   if (cat.slug === 'fabrics' || cat.filterProfile === 'fabrics') {
     if (isCustomNonLegacy && customImg) {
@@ -144,8 +175,8 @@ function resolveMediaSource(cat: CategoryDoc): MediaSource {
   }
 
   if (customImg) return { src: customImg };
-  if (cat.bannerUrl?.trim()) return { src: cat.bannerUrl.trim() };
-  return { src: '/src/assets/images/nikzorah_heritage_loom_1795614458485.jpg' };
+  if (cat.bannerUrl?.trim()) return { src: cleanStaticAssetUrl(cat.bannerUrl.trim()) };
+  return { src: '/assets/images/nikzorah_heritage_loom_1795614458485.jpg' };
 }
 
 const LazyPromoPicture: React.FC<{
@@ -162,16 +193,18 @@ const LazyPromoPicture: React.FC<{
   imgClassName = 'w-full h-full object-contain bg-[#FAF9F7] dark:bg-[#11171E] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 will-change-transform',
 }) => {
   const [failed, setFailed] = useState(false);
+  const src = cleanStaticAssetUrl(media.src);
+  const webp = media.webp ? cleanStaticAssetUrl(media.webp) : undefined;
 
   return (
-    <div className={`${aspectClass} bg-[#F4F2EE] dark:bg-[#1A222B] overflow-hidden relative`}>
-      {!failed ? (
+    <div className={`${aspectClass} bg-[#FAF9F7] dark:bg-[#11171E] overflow-hidden relative`}>
+      {!failed && src ? (
         <picture className="block w-full h-full">
-          {media.webp && <source srcSet={media.webp} type="image/webp" />}
+          {webp && <source srcSet={webp} type="image/webp" />}
           <img
-            src={media.src}
+            src={src}
             alt={alt}
-            loading="lazy"
+            loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
@@ -494,7 +527,7 @@ export const FeaturedPicks: React.FC = () => {
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
-                                className="w-9 h-9 rounded-md object-cover shrink-0 bg-[#F4F2EE] dark:bg-[#1A222B]"
+                                className="w-9 h-9 rounded-md object-contain shrink-0 bg-[#F4F2EE] dark:bg-[#1A222B]"
                               />
                               <div className="min-w-0">
                                 <p className="text-[11px] font-medium text-[#1E242B] dark:text-white truncate group-hover/sku:text-[#F06A28]">

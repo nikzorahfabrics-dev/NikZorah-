@@ -325,6 +325,7 @@ export const AiProductAssistantTab: React.FC<{
         productDescription?: string;
         productCategory?: ProductCategoryType | '';
         supplierDetails?: string;
+        retailPrice?: string;
         mediaItems?: WorkingMediaItem[];
         videoItems?: WorkingVideoItem[];
       };
@@ -337,6 +338,12 @@ export const AiProductAssistantTab: React.FC<{
           ...prev,
           productCategory: prev.productCategory || restoredCategory,
           categorySlug: prev.categorySlug || restoredCategory,
+        }));
+      }
+      if (typeof parsed.retailPrice === 'string' && parsed.retailPrice) {
+        setForm((prev) => ({
+          ...prev,
+          retailPrice: prev.retailPrice || parsed.retailPrice || '',
         }));
       }
       if (typeof parsed.productDescription === 'string' && !productDescription) {
@@ -369,7 +376,8 @@ export const AiProductAssistantTab: React.FC<{
         videoItems.length === 0 &&
         !productTitle.trim() &&
         !productDescription.trim() &&
-        !form.productCategory
+        !form.productCategory &&
+        !form.retailPrice
       ) {
         localStorage.removeItem(draftKey);
         return;
@@ -385,6 +393,7 @@ export const AiProductAssistantTab: React.FC<{
           productTitle,
           productDescription,
           productCategory: form.productCategory,
+          retailPrice: form.retailPrice,
           mediaItems: slimMedia,
           videoItems: slimVideos,
         })
@@ -392,7 +401,7 @@ export const AiProductAssistantTab: React.FC<{
     } catch {
       // Non-fatal if storage quota full
     }
-  }, [user, editingProduct, editingProductId, stage, productTitle, productDescription, form.productCategory, mediaItems, videoItems]);
+  }, [user, editingProduct, editingProductId, stage, productTitle, productDescription, form.productCategory, form.retailPrice, mediaItems, videoItems]);
 
   // Sync external editingProduct prop (from Catalog "Edit") into Review workspace
   useEffect(() => {
@@ -1986,8 +1995,11 @@ export const AiProductAssistantTab: React.FC<{
         dupattaDesign: form.dupattaDesign.trim().slice(0, 300),
         trouserDesign: form.trouserDesign.trim().slice(0, 300),
         components: form.components.trim().slice(0, 240),
-        careInstructions: form.careInstructions.trim().slice(0, 500),
-        ...(retailNum !== undefined ? { retailPrice: retailNum } : {}),
+        ...(retailNum !== undefined
+          ? { retailPrice: retailNum }
+          : editingProduct && typeof editingProduct.retailPrice === 'number'
+          ? { retailPrice: editingProduct.retailPrice }
+          : {}),
         ...(saleNum !== undefined && saleNum > 0 ? { salePrice: saleNum } : {}),
         ...(stockNum !== undefined ? { stockQuantity: stockNum } : {}),
         ...(stockNum !== undefined
@@ -2690,6 +2702,40 @@ export const AiProductAssistantTab: React.FC<{
                     {categoryError}
                   </p>
                 )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="nz-product-retail-price-input"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#1E242B] dark:text-slate-200 mb-1.5"
+                >
+                  {isUr ? 'ریٹیل قیمت (PKR)' : 'RETAIL PRICE (PKR)'}
+                </label>
+                <div className="relative">
+                  <span className="absolute inset-y-0 start-0 flex items-center ps-3.5 pointer-events-none text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
+                    PKR
+                  </span>
+                  <input
+                    id="nz-product-retail-price-input"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={form.retailPrice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '' || (!val.startsWith('-') && !val.includes('-') && Number(val) >= 0)) {
+                        setForm((prev) => ({ ...prev, retailPrice: val }));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === '-' || e.key === 'e' || e.key === 'E') {
+                        e.preventDefault();
+                      }
+                    }}
+                    placeholder="Enter retail price in PKR"
+                    className="w-full ps-14 pe-3.5 py-2.5 text-sm font-mono-tabular rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]"
+                  />
+                </div>
               </div>
 
               <div>

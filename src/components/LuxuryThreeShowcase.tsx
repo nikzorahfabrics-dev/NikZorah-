@@ -31,7 +31,7 @@ function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext):
 }
 
 export const LuxuryThreeShowcase: React.FC<LuxuryThreeShowcaseProps> = ({
-  fallbackImage = '/src/assets/images/nikzorah_hero_atelier_1795614458826.jpg',
+  fallbackImage = '/assets/images/nikzorah_hero_atelier_1795614458826.jpg',
   className = '',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);

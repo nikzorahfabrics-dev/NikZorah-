@@ -64,7 +64,7 @@ export const AboutPage: React.FC = () => {
         </div>
         <div className="md:col-span-6 rounded-2xl overflow-hidden aspect-[4/3] bg-[#F4F2EE]">
           <img
-            src="/src/assets/images/nikzorah_studio_fabrics_1795620182206.jpg"
+            src="/assets/images/nikzorah_studio_fabrics_1795620182206.jpg"
             alt={isUr ? 'نک زورا اسٹوڈیو فیبرکس' : 'NikZorah studio fabrics'}
             loading="lazy"
             decoding="async"

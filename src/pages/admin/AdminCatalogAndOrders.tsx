@@ -958,7 +958,7 @@ export const AdminProductsTab: React.FC<{
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft' | 'low'>('all');
   const [quickEdits, setQuickEdits] = useState<
-    Record<string, { retailPrice?: string; stockQuantity?: string }>
+    Record<string, { stockQuantity?: string }>
   >({});
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
@@ -1038,12 +1038,6 @@ export const AdminProductsTab: React.FC<{
     const draft = quickEdits[p.id];
     if (!draft) return;
     const payload: Record<string, unknown> = {};
-    if (draft.retailPrice !== undefined && draft.retailPrice.trim() !== '') {
-      const parsed = Number(draft.retailPrice);
-      if (Number.isFinite(parsed) && parsed >= 0) {
-        payload.retailPrice = parsed;
-      }
-    }
     if (draft.stockQuantity !== undefined && draft.stockQuantity.trim() !== '') {
       const parsed = Number(draft.stockQuantity);
       if (Number.isFinite(parsed) && parsed >= 0) {
@@ -1069,7 +1063,7 @@ export const AdminProductsTab: React.FC<{
     } catch (err) {
       const msg = formatFirestoreErrorMessage(err);
       console.error('Quick row save error:', err);
-      showToast(`Failed to save price & stock: ${msg}`, 'error');
+      showToast(`Failed to save stock: ${msg}`, 'error');
     } finally {
       setSavingRowId(null);
     }
@@ -1195,7 +1189,6 @@ export const AdminProductsTab: React.FC<{
               <th className="p-3.5 font-medium">{isUr ? 'پروڈکٹ' : 'Product'}</th>
               <th className="p-3.5 font-medium">SKU</th>
               <th className="p-3.5 font-medium">{isUr ? 'کیٹیگری' : 'Category'}</th>
-              <th className="p-3.5 font-medium">{isUr ? 'قیمت (PKR)' : 'Retail Price (PKR)'}</th>
               <th className="p-3.5 font-medium">{isUr ? 'اسٹاک' : 'Stock'}</th>
               <th className="p-3.5 font-medium">{isUr ? 'اسٹیٹس' : 'Status'}</th>
               <th className="p-3.5 font-medium">{isUr ? 'عمل' : 'Actions'}</th>
@@ -1204,12 +1197,10 @@ export const AdminProductsTab: React.FC<{
           <tbody className="divide-y divide-[#E5E7EB] dark:divide-white/10">
             {filteredProducts.map((p) => {
               const rowDraft = quickEdits[p.id];
-              const initialPriceStr = typeof p.retailPrice === 'number' ? String(p.retailPrice) : '';
               const initialStockStr = typeof p.stockQuantity === 'number' ? String(p.stockQuantity) : '';
-              const priceVal = rowDraft?.retailPrice ?? initialPriceStr;
               const stockVal = rowDraft?.stockQuantity ?? initialStockStr;
               const dirty = Boolean(
-                rowDraft && (priceVal !== initialPriceStr || stockVal !== initialStockStr)
+                rowDraft && stockVal !== initialStockStr
               );
               const displayTitle = getLocalizedProductTitle(p, language);
               const thumbUrl = getProductCardThumbUrl(p);
@@ -1243,22 +1234,6 @@ export const AdminProductsTab: React.FC<{
                   </td>
                   <td className="p-3.5 capitalize text-[#64748B] whitespace-nowrap">
                     {p.productCategory || p.categorySlug || '—'}
-                  </td>
-                  <td className="p-3.5">
-                    <input
-                      type="number"
-                      min={0}
-                      placeholder="Optional"
-                      value={priceVal}
-                      onChange={(e) =>
-                        setQuickEdits((prev) => ({
-                          ...prev,
-                          [p.id]: { ...prev[p.id], retailPrice: e.target.value },
-                        }))
-                      }
-                      aria-label={`Retail price for ${p.nameEn || p.code || p.id}`}
-                      className="w-24 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
-                    />
                   </td>
                   <td className="p-3.5">
                     <input

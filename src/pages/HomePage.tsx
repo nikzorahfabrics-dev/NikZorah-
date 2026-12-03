@@ -93,7 +93,7 @@ export const HomePage: React.FC = () => {
           >
             {/* Parallax Depth Background Layer */}
             <motion.img
-              src="/src/assets/images/nikzorah_studio_hero_1795620182263.jpg"
+              src="/assets/images/nikzorah_studio_hero_1795620182263.jpg"
               alt={language === 'ur' ? 'نک زورا پاکستانی فیبرکس اور گھڑیاں' : 'NikZorah Pakistani Fabrics & Watches'}
               loading="eager"
               decoding="async"

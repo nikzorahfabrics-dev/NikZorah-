@@ -25,6 +25,14 @@
   ],
   "rewrites": [
     {
+      "source": "/public/assets/(.*)",
+      "destination": "/assets/$1"
+    },
+    {
+      "source": "/src/assets/(.*)",
+      "destination": "/assets/$1"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index"
     },

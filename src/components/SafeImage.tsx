@@ -10,6 +10,24 @@ interface SafeImageProps {
   eager?: boolean;
 }
 
+function cleanImageUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/public/assets/')) {
+    return trimmed.replace('/public/assets/', '/assets/');
+  }
+  if (trimmed.startsWith('public/assets/')) {
+    return '/' + trimmed.replace('public/assets/', 'assets/');
+  }
+  if (trimmed.startsWith('/src/assets/')) {
+    return trimmed.replace('/src/assets/', '/assets/');
+  }
+  if (trimmed.startsWith('src/assets/')) {
+    return '/' + trimmed.replace('src/assets/', 'assets/');
+  }
+  return trimmed;
+}
+
 export const SafeImage: React.FC<SafeImageProps> = ({
   src,
   alt,
@@ -21,6 +39,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const cleanSrc = cleanImageUrl(src);
 
   useEffect(() => {
     setFailed(false);
@@ -30,9 +49,9 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     } else {
       setLoaded(false);
     }
-  }, [src]);
+  }, [cleanSrc]);
 
-  if (!src || failed) {
+  if (!cleanSrc || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#F3EFE6] via-[#FAF8F3] to-[#E9E2D2] dark:from-[#111C18] dark:via-[#0E1814] dark:to-[#182922] text-[#0B3B2E]/60 dark:text-[#C5A059]/70 p-4 text-center ${className}`}
@@ -57,7 +76,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       )}
       <img
         ref={imgRef}
-        src={src}
+        src={cleanSrc}
         alt={alt}
         referrerPolicy="no-referrer"
         loading={eager ? 'eager' : 'lazy'}
