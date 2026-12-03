@@ -25,7 +25,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { useApp } from '../../contexts/AppContext';
+import { productMatchesCategory, useApp } from '../../contexts/AppContext';
 import {
   db,
   formatFirestoreErrorMessage,
@@ -972,12 +972,12 @@ export const AdminProductsTab: React.FC<{
   const filteredProducts = useMemo(() => {
     const q = (localSearch || searchQuery).trim().toLowerCase();
     return allProducts.filter((p) => {
-      if (categoryFilter !== 'all' && p.categorySlug !== categoryFilter) return false;
+      if (categoryFilter !== 'all' && !productMatchesCategory(p, categoryFilter)) return false;
       if (statusFilter === 'published' && !p.published) return false;
       if (statusFilter === 'draft' && p.published) return false;
       if (statusFilter === 'low' && (typeof p.stockQuantity !== 'number' || p.stockQuantity > (p.lowStockThreshold || 5))) return false;
       if (!q) return true;
-      return `${p.code || ''} ${p.nameEn} ${p.nameUr || ''} ${p.brand || ''} ${p.categorySlug || ''} ${p.fabric || ''}`
+      return `${p.code || ''} ${p.nameEn} ${p.nameUr || ''} ${p.brand || ''} ${p.productCategory || ''} ${p.categorySlug || ''} ${p.fabric || ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -992,6 +992,7 @@ export const AdminProductsTab: React.FC<{
           code: p.code || '',
           nameEn: p.nameEn || '',
           brand: p.brand || p.watchBrand,
+          productCategory: p.productCategory || '',
           categorySlug: p.categorySlug || '',
           descriptionEn: p.descriptionEn || '',
           shortDescriptionEn: p.shortDescriptionEn || '',
@@ -1241,7 +1242,7 @@ export const AdminProductsTab: React.FC<{
                     {p.code || '—'}
                   </td>
                   <td className="p-3.5 capitalize text-[#64748B] whitespace-nowrap">
-                    {p.categorySlug || '—'}
+                    {p.productCategory || p.categorySlug || '—'}
                   </td>
                   <td className="p-3.5">
                     <input

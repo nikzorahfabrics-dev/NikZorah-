@@ -10,12 +10,10 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { WhatsAppButton } from './components/WhatsAppButton';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { HomePage } from './pages/HomePage';
+import { CartDrawer } from './components/CartDrawer';
 
 const ShopPage = lazy(() =>
   import('./pages/ShopPage').then((m) => ({ default: m.ShopPage }))
-);
-const CartDrawer = lazy(() =>
-  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
 );
 const AiAssistantWidget = lazy(() =>
   import('./components/AiAssistantWidget').then((m) => ({ default: m.AiAssistantWidget }))
@@ -151,9 +149,7 @@ const AppShell: React.FC = () => {
         </Suspense>
       )}
       <WhatsAppButton />
-      <Suspense fallback={null}>
-        <CartDrawer />
-      </Suspense>
+      <CartDrawer />
       {!isAdminRoute && <CookieConsentBanner />}
       <ToastBanner />
     </div>

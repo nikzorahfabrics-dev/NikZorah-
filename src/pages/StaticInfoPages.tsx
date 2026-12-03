@@ -320,8 +320,8 @@ export const PolicyPage: React.FC<{
             <div className="space-y-1.5">
               <p className="text-[11px] uppercase tracking-[0.2em] font-semibold text-[#F06A28]">
                 {isUr
-                  ? 'نک زورا فیبرک · خالصتاً ریٹیل اسٹور · پاکستانی فیشن'
-                  : 'NikZorah Fabric · Retail-Only Store · Pakistani Fashion'}
+                  ? 'نک زورا گروپ آف کمپنیز · خالصتاً ریٹیل اسٹور · پاکستانی فیشن'
+                  : 'NikZorah Group of Companies · Retail-Only Store · Pakistani Fashion'}
               </p>
               <h1
                 className={`font-display text-3xl sm:text-4xl font-semibold text-[#1E242B] dark:text-white ${

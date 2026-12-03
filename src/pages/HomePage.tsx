@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   motion,
@@ -8,17 +8,28 @@ import {
   useSpring,
   useTransform,
 } from 'motion/react';
-import { Truck, Gift, ShieldCheck, Star } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Truck, Gift, ShieldCheck, Star } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { FeaturedPicks } from '../components/FeaturedPicks';
+import { ProductCard, ProductCardSkeleton } from '../components/ProductCard';
+import { QuickViewModal } from '../components/QuickViewModal';
+import type { ProductDoc } from '../types/nikzorah';
 
 export const HomePage: React.FC = () => {
   const {
     language,
+    products,
+    catalogLoading,
     publicSettings,
     reviews,
     t,
   } = useApp();
+  const [quickViewProduct, setQuickViewProduct] = useState<ProductDoc | null>(null);
+  const publishedProducts = useMemo(
+    () => products.filter((p) => p.published === true).slice(0, 12),
+    [products]
+  );
+  const ArrowIcon = language === 'ur' ? ArrowLeft : ArrowRight;
 
   // Luxury Framer Motion 3D Hero Stage + Subtle Parallax
   const heroSectionRef = useRef<HTMLElement | null>(null);
@@ -179,7 +190,66 @@ export const HomePage: React.FC = () => {
       {/* 3. Featured Picks Promotional Showcase */}
       <FeaturedPicks />
 
-      {/* 4. Verified Reviews (only rendered if real approved Firestore reviews exist) */}
+      {/* 4. Real Published Products Grid (Live Firestore Catalog, published == true) */}
+      <section
+        aria-labelledby="home-live-products-heading"
+        className="max-w-7xl mx-auto px-4 sm:px-6 pb-16 space-y-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#26313E] pb-4">
+          <div>
+            <p className="text-[11px] uppercase tracking-[0.2em] font-semibold text-[#F06A28]">
+              {language === 'ur' ? 'نک زورا کلیکشن' : 'NikZorah Catalog'}
+            </p>
+            <h2
+              id="home-live-products-heading"
+              className="font-display text-2xl sm:text-3xl font-semibold text-[#1E242B] dark:text-white mt-0.5"
+            >
+              {language === 'ur' ? 'تازہ ترین مصنوعات' : 'Latest Products'}
+            </h2>
+          </div>
+          <Link
+            to="/shop"
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#1E242B] dark:text-white hover:text-[#F06A28] transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>{language === 'ur' ? 'مکمل شاپ دیکھیں' : 'View All Products'}</span>
+            <ArrowIcon className="w-4 h-4" />
+          </Link>
+        </div>
+
+        {catalogLoading && publishedProducts.length === 0 ? (
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <ProductCardSkeleton key={i} />
+            ))}
+          </div>
+        ) : publishedProducts.length === 0 ? (
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] dark:bg-[#161D24] p-10 text-center space-y-3">
+            <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
+              {language === 'ur'
+                ? 'ابھی کوئی شائع شدہ پروڈکٹ دستیاب نہیں ہے۔'
+                : 'No published products available right now.'}
+            </p>
+            <Link
+              to="/shop"
+              className="inline-flex items-center justify-center px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] transition-colors"
+            >
+              {t('shopNow')}
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {publishedProducts.map((product) => (
+              <ProductCard
+                key={product.id}
+                product={product}
+                onQuickView={setQuickViewProduct}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 5. Verified Reviews (only rendered if real approved Firestore reviews exist) */}
       {reviews.length > 0 && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14 space-y-6">
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-center">
@@ -205,6 +275,8 @@ export const HomePage: React.FC = () => {
           </div>
         </section>
       )}
+
+      <QuickViewModal product={quickViewProduct} onClose={() => setQuickViewProduct(null)} />
     </div>
   );
 };

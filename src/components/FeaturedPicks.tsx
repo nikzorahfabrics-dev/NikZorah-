@@ -32,31 +32,25 @@ interface SubLinkItem {
 
 const FABRICS_MEDIA: Record<string, MediaSource> = {
   hero: {
-    webp: '/src/assets/images/ladies_unstitched_hero_1795880622769.webp',
-    src: '/src/assets/images/ladies_unstitched_hero_1795880622769.jpg',
+    src: '/public/assets/aistudio/1_8ba5acf1.png',
   },
   velvetKhaddar: {
-    webp: '/src/assets/images/velvet_khaddar_suit_1795880623022.webp',
-    src: '/src/assets/images/velvet_khaddar_suit_1795880623022.jpg',
+    src: '/public/assets/aistudio/01_2dfc95ec.jpeg',
   },
   lawnPrinted: {
-    webp: '/src/assets/images/lawn_printed_suit_1795880623642.webp',
-    src: '/src/assets/images/lawn_printed_suit_1795880623642.jpg',
+    src: '/public/assets/aistudio/02_1d7a7c1d.jpeg',
   },
 };
 
 const WATCHES_MEDIA: Record<string, MediaSource> = {
   hero: {
-    webp: '/src/assets/images/arabic_aura_hero_1795880624512.webp',
-    src: '/src/assets/images/arabic_aura_hero_1795880624512.jpg',
+    src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
   goldBlack: {
-    webp: '/src/assets/images/arabic_gold_black_1795880624467.webp',
-    src: '/src/assets/images/arabic_gold_black_1795880624467.jpg',
+    src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
   silverPair: {
-    webp: '/src/assets/images/arabic_silver_pair_1795880625441.webp',
-    src: '/src/assets/images/arabic_silver_pair_1795880625441.jpg',
+    src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
 };
 
@@ -66,21 +60,21 @@ const FABRICS_GALLERY: GalleryHighlight[] = [
     labelEn: '3 Piece & Embroidered',
     labelUr: 'تھری پیس و کڑھائی',
     to: '/fabrics?sub=embroidered-suits',
-    media: FABRICS_MEDIA.hero,
+    media: { src: '/public/assets/aistudio/01_2dfc95ec.jpeg' },
   },
   {
     key: 'velvet-khaddar',
     labelEn: 'Velvet & Khaddar',
     labelUr: 'ویلوٹ و کھدر',
     to: '/fabrics?sub=velvet',
-    media: FABRICS_MEDIA.velvetKhaddar,
+    media: { src: '/public/assets/aistudio/03_877d4597.jpeg' },
   },
   {
     key: 'lawn-printed',
     labelEn: 'Lawn & Prints',
     labelUr: 'لان اور پرنٹڈ',
     to: '/fabrics?sub=lawn',
-    media: FABRICS_MEDIA.lawnPrinted,
+    media: { src: '/public/assets/aistudio/04_ddd9125e.jpeg' },
   },
 ];
 
@@ -90,21 +84,21 @@ const WATCHES_GALLERY: GalleryHighlight[] = [
     labelEn: 'Arabic Numeral Dials',
     labelUr: 'عربک ہندسوں والے ڈائل',
     to: '/watches',
-    media: WATCHES_MEDIA.hero,
+    media: { src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
   },
   {
     key: 'gold-black',
     labelEn: 'Gold & Black Dial',
     labelUr: 'گولڈ و بلیک ڈائل',
     to: '/watches?sub=luxury-watches',
-    media: WATCHES_MEDIA.goldBlack,
+    media: { src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
   },
   {
     key: 'silver-pair',
     labelEn: "Men's & Women's Steel",
     labelUr: 'مردانہ و خواتین اسٹیل',
     to: '/watches?sub=mens-watches',
-    media: WATCHES_MEDIA.silverPair,
+    media: { src: '/public/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
   },
 ];
 
@@ -164,8 +158,8 @@ const LazyPromoPicture: React.FC<{
   media,
   alt,
   fallbackTitle,
-  aspectClass = 'aspect-[4/3]',
-  imgClassName = 'w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 will-change-transform',
+  aspectClass = 'aspect-[4/5]',
+  imgClassName = 'w-full h-full object-contain bg-[#FAF9F7] dark:bg-[#11171E] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 will-change-transform',
 }) => {
   const [failed, setFailed] = useState(false);
 
@@ -447,8 +441,8 @@ export const FeaturedPicks: React.FC = () => {
                               media={thumb.media}
                               alt={language === 'ur' ? thumb.labelUr : thumb.labelEn}
                               fallbackTitle={language === 'ur' ? thumb.labelUr : thumb.labelEn}
-                              aspectClass="aspect-[4/3]"
-                              imgClassName="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover/thumb:scale-105 will-change-transform"
+                              aspectClass="aspect-[3/4]"
+                              imgClassName="w-full h-full object-contain bg-[#F4F2EE] dark:bg-[#1A222B] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover/thumb:scale-105 will-change-transform"
                             />
                           </div>
                           <p className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] group-hover/thumb:text-[#F06A28] transition-colors truncate">

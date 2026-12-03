@@ -1,6 +1,6 @@
 export const PRIMARY_ADMIN_EMAIL = 'nikzorahgroupofcompanies@gmail.com';
 export const ADMIN_NOTIFICATION_EMAIL = PRIMARY_ADMIN_EMAIL;
-export const PUBLIC_SUPPORT_EMAIL = 'nikzorahfabrics@gmail.com';
+export const PUBLIC_SUPPORT_EMAIL = 'nikzorahgroupofcompanies@gmail.com';
 export const OFFICIAL_WHATSAPP_LOCAL = '03065257564';
 export const OFFICIAL_WHATSAPP_INTL = '+92 306 5257564';
 
@@ -16,7 +16,7 @@ export function isAuthorizedAdminEmail(email: string | null | undefined): boolea
 
 export function sanitizePublicSupportEmail(email: string | null | undefined): string {
   const norm = normalizeEmail(email);
-  if (!norm || !norm.includes('@') || isAuthorizedAdminEmail(norm)) {
+  if (!norm || !norm.includes('@') || isAuthorizedAdminEmail(norm) || norm.includes('nikzorahfabrics')) {
     return PUBLIC_SUPPORT_EMAIL;
   }
   return email!.trim();

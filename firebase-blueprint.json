@@ -156,6 +156,7 @@
         "marketingDescriptionEn": { "type": "string", "maxLength": 2500 },
         "marketingDescriptionUr": { "type": "string", "maxLength": 2500 },
         "marketing_description": { "type": "object" },
+        "productCategory": { "type": "string", "enum": ["fabrics", "watches"], "description": "Primary product category selector: fabrics or watches." },
         "categorySlug": { "type": "string", "maxLength": 80 },
         "subcategorySlug": { "type": "string", "maxLength": 80 },
         "collectionSlug": { "type": "string", "maxLength": 80 },

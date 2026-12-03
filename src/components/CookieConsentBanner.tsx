@@ -37,7 +37,7 @@ export const CookieConsentBanner: React.FC = () => {
               {language === 'ur' ? 'کوکیز اور پرائیویسی ترجیحات' : 'Cookie & Privacy Preferences'}
             </h2>
             <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-              NikZorah Fabric · Pakistan
+              NikZorah Group of Companies · Pakistan
             </p>
           </div>
         </div>

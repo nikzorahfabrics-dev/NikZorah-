@@ -51,7 +51,7 @@ export const Navbar: React.FC = () => {
   const desktopSearchRef = useRef<HTMLDivElement | null>(null);
   const navigate = useNavigate();
 
-  const totalBagItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const totalBagItems = cart.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
 
   const searchSuggestions = useMemo(() => {
     if (!searchText.trim()) return [];

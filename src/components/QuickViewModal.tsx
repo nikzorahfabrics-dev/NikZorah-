@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { X, ShoppingBag } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
@@ -9,6 +9,7 @@ import {
   getLocalizedProductTitle,
   getProductCardThumbUrl,
 } from '../lib/i18nHelpers';
+import { resolveCartProductNameEn } from '../lib/cartUtils';
 
 export const QuickViewModal: React.FC<{
   product: ProductDoc | null;
@@ -17,6 +18,11 @@ export const QuickViewModal: React.FC<{
   const { language, t, addToCart, getEffectivePrice } = useApp();
   const [selectedColor, setSelectedColor] = useState<string | undefined>(product?.colors?.[0]);
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>(product?.variants?.[0]);
+
+  useEffect(() => {
+    setSelectedColor(product?.colors?.[0]);
+    setSelectedVariant(product?.variants?.[0]);
+  }, [product?.id]);
 
   if (!product) return null;
   const pricing = getEffectivePrice(product);
@@ -28,11 +34,11 @@ export const QuickViewModal: React.FC<{
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div className="bg-white dark:bg-[#161D24] max-w-2xl w-full rounded-2xl overflow-hidden shadow-2xl border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-1 md:grid-cols-2">
-        <div className="aspect-[3/4] bg-[#F4F2EE] dark:bg-[#1A222B]">
+        <div className="aspect-[3/4] bg-[#F8F9FB] dark:bg-[#1A222B]">
           <SafeImage
             src={getProductCardThumbUrl(product) || product.images?.[0]}
             alt={title}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]"
           />
         </div>
         <div className="p-6 flex flex-col justify-between gap-4">
@@ -110,9 +116,9 @@ export const QuickViewModal: React.FC<{
                 addToCart({
                   productId: product.id,
                   code: product.code,
-                  nameEn: product.nameEn,
-                  nameUr: product.nameUr,
-                  imageUrl: product.images?.[0],
+                  nameEn: resolveCartProductNameEn(product),
+                  nameUr: product.title?.ur || product.nameUr,
+                  imageUrl: getProductCardThumbUrl(product) || product.images?.[0],
                   color: selectedColor || product.colors?.[0],
                   variant: selectedVariant || product.variants?.[0],
                   quantity: 1,

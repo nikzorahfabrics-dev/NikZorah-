@@ -24,6 +24,7 @@ import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/f
 import { useApp } from '../../contexts/AppContext';
 import { db, formatFirestoreErrorMessage } from '../../lib/firebase';
 import { saveInventoryProduct } from '../../lib/firestore';
+import { isValidProductCategory } from '../../../shared/productSchema';
 import { PRIMARY_ADMIN_EMAIL } from '../../../shared/businessPolicy';
 import { DEFAULT_CATEGORIES, DEFAULT_COLLECTIONS } from '../../i18n/translations';
 import { SafeImage } from '../SafeImage';
@@ -56,6 +57,7 @@ import type {
   AiVisualAnalysisResult,
   CategoryDoc,
   OrganizedProductImage,
+  ProductCategoryType,
   ProductDoc,
   ProductImageRole,
   ProductMediaMetadataItem,
@@ -146,6 +148,7 @@ function emptyForm(defaultCollectionSlug = '') {
     collectionName: '',
     collectionSlug: defaultCollectionSlug,
     season: '',
+    productCategory: '' as ProductCategoryType | '',
     categorySlug: '',
     subcategorySlug: '',
     productType: '',
@@ -256,6 +259,7 @@ export const AiProductAssistantTab: React.FC<{
   const [aiCacheHit, setAiCacheHit] = useState(false);
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
   const [saveErrorBanner, setSaveErrorBanner] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
   const [regeneratingDesc, setRegeneratingDesc] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
 
@@ -319,12 +323,21 @@ export const AiProductAssistantTab: React.FC<{
       const parsed = JSON.parse(raw) as {
         productTitle?: string;
         productDescription?: string;
+        productCategory?: ProductCategoryType | '';
         supplierDetails?: string;
         mediaItems?: WorkingMediaItem[];
         videoItems?: WorkingVideoItem[];
       };
       if (typeof parsed.productTitle === 'string' && !productTitle) {
         setProductTitle(parsed.productTitle);
+      }
+      if (isValidProductCategory(parsed.productCategory)) {
+        const restoredCategory = parsed.productCategory;
+        setForm((prev) => ({
+          ...prev,
+          productCategory: prev.productCategory || restoredCategory,
+          categorySlug: prev.categorySlug || restoredCategory,
+        }));
       }
       if (typeof parsed.productDescription === 'string' && !productDescription) {
         setProductDescription(parsed.productDescription);
@@ -346,7 +359,7 @@ export const AiProductAssistantTab: React.FC<{
     }
   }, [user, editingProduct]);
 
-  // Persist intake media URLs & 2-field input cleanly to localStorage so refresh retains uploaded files
+  // Persist intake media URLs & input cleanly to localStorage so refresh retains uploaded files
   useEffect(() => {
     if (!user || editingProduct || editingProductId || stage !== 'intake') return;
     const draftKey = `nz_intake_draft_${user.uid}`;
@@ -355,7 +368,8 @@ export const AiProductAssistantTab: React.FC<{
         mediaItems.length === 0 &&
         videoItems.length === 0 &&
         !productTitle.trim() &&
-        !productDescription.trim()
+        !productDescription.trim() &&
+        !form.productCategory
       ) {
         localStorage.removeItem(draftKey);
         return;
@@ -370,6 +384,7 @@ export const AiProductAssistantTab: React.FC<{
         JSON.stringify({
           productTitle,
           productDescription,
+          productCategory: form.productCategory,
           mediaItems: slimMedia,
           videoItems: slimVideos,
         })
@@ -377,7 +392,7 @@ export const AiProductAssistantTab: React.FC<{
     } catch {
       // Non-fatal if storage quota full
     }
-  }, [user, editingProduct, editingProductId, stage, productTitle, productDescription, mediaItems, videoItems]);
+  }, [user, editingProduct, editingProductId, stage, productTitle, productDescription, form.productCategory, mediaItems, videoItems]);
 
   // Sync external editingProduct prop (from Catalog "Edit") into Review workspace
   useEffect(() => {
@@ -456,6 +471,7 @@ export const AiProductAssistantTab: React.FC<{
     );
 
     setSaveErrorBanner(null);
+    setCategoryError(null);
     setForm({
       code: editingProduct.code || '',
       nameEn: editingProduct.title?.en || editingProduct.nameEn || '',
@@ -464,6 +480,9 @@ export const AiProductAssistantTab: React.FC<{
       collectionName: editingProduct.collectionName || '',
       collectionSlug: editingProduct.collectionSlug || '',
       season: editingProduct.season || '',
+      productCategory: isValidProductCategory(editingProduct.productCategory)
+        ? editingProduct.productCategory
+        : '',
       categorySlug: editingProduct.categorySlug || '',
       subcategorySlug: editingProduct.subcategorySlug || '',
       productType: editingProduct.productType || '',
@@ -583,6 +602,7 @@ export const AiProductAssistantTab: React.FC<{
           code: form.code,
           nameEn: form.nameEn,
           brand: form.brand,
+          productCategory: form.productCategory,
           categorySlug: form.categorySlug,
           descriptionEn: form.descriptionEn,
           shortDescriptionEn: form.shortDescriptionEn,
@@ -953,7 +973,9 @@ export const AiProductAssistantTab: React.FC<{
             thumbSizeBytes: uploaded.thumbSizeBytes,
             uploadMs: uploaded.uploadMs,
             mimeType: uploaded.mimeType,
-            role: (prev.length === 0 && isFirstInBatch ? 'Main Product Image' : 'Other Images') as ProductImageRole,
+            role: (!prev.some((m) => m.role === 'Main Product Image') && (isFirstInBatch || prev.length === 0)
+              ? 'Main Product Image'
+              : 'Other Images') as ProductImageRole,
             caption: '',
             aiDataUrl: uploaded.visionDataUrl,
           },
@@ -1413,6 +1435,7 @@ export const AiProductAssistantTab: React.FC<{
     setSuggestedSubcategories([]);
     setAiErrorBanner(null);
     setSaveErrorBanner(null);
+    setCategoryError(null);
     setAiStageIndex(0);
     setAiCacheHit(false);
     setActiveJobId(null);
@@ -1433,6 +1456,16 @@ export const AiProductAssistantTab: React.FC<{
   const handleProceedDirectlyToReview = (openModal = false) => {
     const cleanT = productTitle.trim();
     const cleanD = productDescription.trim();
+    if (!editingProductId && !isValidProductCategory(form.productCategory)) {
+      const msg =
+        language === 'ur'
+          ? 'براہ کرم پروڈکٹ کیٹیگری منتخب کریں (فیبرکس یا گھڑیاں)۔'
+          : 'Please select a Product Category (Fabrics or Watches) before continuing.';
+      setCategoryError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    setCategoryError(null);
     if (!cleanT && !cleanD && mediaItems.length === 0 && videoItems.length === 0) {
       showToast('Enter a Product Title or upload media to continue.', 'error');
       return;
@@ -1809,6 +1842,24 @@ export const AiProductAssistantTab: React.FC<{
 
     const rawCode = form.code.trim();
     const rawTitle = (form.nameEn || productTitle).trim();
+    const cleanProductCategory = isValidProductCategory(form.productCategory)
+      ? form.productCategory
+      : '';
+    if (!editingProductId && !cleanProductCategory) {
+      const msg =
+        '[missing-required-field] Product Category is required. Please select "Fabrics" or "Watches".';
+      setCategoryError(msg);
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (form.productCategory && !cleanProductCategory) {
+      const msg = '[invalid-product-payload] Product Category must be either "fabrics" or "watches".';
+      setCategoryError(msg);
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
+      return;
+    }
     if (rawTitle.length < 2) {
       const msg = '[missing-required-field] Product Title must be at least 2 characters.';
       setSaveErrorBanner(msg);
@@ -1836,6 +1887,7 @@ export const AiProductAssistantTab: React.FC<{
     const saleNum = parseOptionalMoney(form.salePrice);
     const stockNum = parseOptionalInt(form.stockQuantity);
     const cleanCategory = form.categorySlug.trim().slice(0, 80);
+    const resolvedCategorySlug = cleanCategory || cleanProductCategory;
     const videoUrls = videoItems.map((v) => v.url).filter(Boolean).slice(0, 4);
 
     setSavingProduct(true);
@@ -1913,7 +1965,8 @@ export const AiProductAssistantTab: React.FC<{
         marketingDescriptionEn: cleanMktEn,
         marketingDescriptionUr: cleanMktUr,
         marketing_description: { en: cleanMktEn, ur: cleanMktUr },
-        ...(cleanCategory ? { categorySlug: cleanCategory } : {}),
+        ...(cleanProductCategory ? { productCategory: cleanProductCategory } : {}),
+        ...(resolvedCategorySlug ? { categorySlug: resolvedCategorySlug } : {}),
         subcategorySlug: form.subcategorySlug.trim().slice(0, 80),
         fabric: (form.fabric || form.shirtFabric).trim().slice(0, 80),
         shirtFabric: form.shirtFabric.trim().slice(0, 120),
@@ -2081,12 +2134,12 @@ export const AiProductAssistantTab: React.FC<{
               {isUr ? 'نک زورا اسٹوڈیو' : 'NikZorah Studio'}
             </p>
             <h2 className="text-2xl font-semibold tracking-tight text-[#1E242B] dark:text-white mt-0.5">
-              {isUr ? 'AI پروڈکٹ مینیجر' : 'AI PRODUCT MANAGER'}
+              {isUr ? 'پروڈکٹ مینیجر' : 'PRODUCT MANAGER'}
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-1">
               {isUr
-                ? 'تصاویر یا ویڈیوز اپلوڈ کریں، صرف پروڈکٹ کا عنوان اور تفصیل درج کریں، اور AI یا براہ راست پیش نظارہ سے محفوظ کریں۔'
-                : 'Upload product media, enter Product Title and Product Description, then generate with AI or preview & save directly.'}
+                ? 'تصاویر یا ویڈیوز اپلوڈ کریں، پروڈکٹ کا عنوان اور تفصیل درج کریں، پھر پیش نظارہ اور محفوظ کریں پر کلک کریں۔'
+                : 'Upload product media, enter Product Title and Product Description, then click Preview & Save Directly.'}
             </p>
           </div>
           {(mediaItems.length > 0 ||
@@ -2594,6 +2647,53 @@ export const AiProductAssistantTab: React.FC<{
             <div className="space-y-4 flex-1 flex flex-col">
               <div>
                 <label
+                  htmlFor="nz-product-category-select"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#1E242B] dark:text-slate-200 mb-1.5"
+                >
+                  {isUr ? 'پروڈکٹ کیٹیگری' : 'Product Category'}{' '}
+                  <span className="text-[#F06A28]" aria-hidden="true">*</span>
+                </label>
+                <select
+                  id="nz-product-category-select"
+                  required
+                  value={form.productCategory}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as ProductCategoryType | '';
+                    setCategoryError(null);
+                    setSaveErrorBanner(null);
+                    setForm((prev) => ({
+                      ...prev,
+                      productCategory: nextCat,
+                      categorySlug:
+                        !prev.categorySlug ||
+                        prev.categorySlug === 'fabrics' ||
+                        prev.categorySlug === 'watches'
+                          ? nextCat
+                          : prev.categorySlug,
+                    }));
+                  }}
+                  aria-invalid={Boolean(categoryError)}
+                  className={`w-full px-3.5 py-2.5 text-sm rounded-xl border bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1] ${
+                    categoryError
+                      ? 'border-red-400 dark:border-red-500/70'
+                      : 'border-[#E5E7EB] dark:border-white/10'
+                  }`}
+                >
+                  <option value="">
+                    {isUr ? 'پروڈکٹ کیٹیگری منتخب کریں' : 'Select Product Category'}
+                  </option>
+                  <option value="fabrics">{isUr ? 'فیبرکس (Fabrics)' : 'Fabrics'}</option>
+                  <option value="watches">{isUr ? 'گھڑیاں (Watches)' : 'Watches'}</option>
+                </select>
+                {categoryError && (
+                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400" role="alert">
+                    {categoryError}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
                   htmlFor="nz-product-title-input"
                   className="block text-[11px] font-semibold uppercase tracking-wider text-[#1E242B] dark:text-slate-200 mb-1.5"
                 >
@@ -2702,55 +2802,36 @@ export const AiProductAssistantTab: React.FC<{
           </section>
         )}
 
-        {/* PRIMARY AI ACTION + DIRECT PREVIEW/SAVE WITHOUT AI */}
+        {/* PRIMARY MANUAL PREVIEW & SAVE ACTION */}
         <div className="flex flex-col items-center gap-3 pt-1">
           <div className="flex flex-wrap items-center justify-center gap-3 w-full">
             <button
               type="button"
               disabled={analyzingAi || activeUploadsCount > 0}
-              onClick={() => handleGenerateWithAi(false)}
+              onClick={() => handleProceedDirectlyToReview(true)}
               className="w-full sm:w-auto min-w-[260px] inline-flex items-center justify-center gap-2.5 px-7 py-3.5 text-sm font-semibold rounded-xl bg-[#F06A28] hover:bg-[#D9581A] text-white shadow-sm disabled:opacity-55 transition-colors whitespace-nowrap"
             >
-              {analyzingAi ? (
+              {activeUploadsCount > 0 ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Sparkles className="w-4 h-4" />
+                <Eye className="w-4 h-4" />
               )}
               <span>
-                {analyzingAi
-                  ? aiStatusStep || (isUr ? 'AI لسٹنگ تیار ہو رہی ہے...' : 'Generating Product Listing...')
-                  : activeUploadsCount > 0
+                {activeUploadsCount > 0
                   ? isUr
                     ? `اپلوڈ مکمل ہو رہا ہے (${activeUploadsCount})...`
                     : `Finishing Media Upload (${activeUploadsCount})...`
                   : isUr
-                  ? 'AI سے پروڈکٹ تیار کریں'
-                  : 'GENERATE / PROCESS WITH AI'}
+                  ? 'پیش نظارہ اور محفوظ کریں'
+                  : 'Preview & Save Directly'}
               </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={analyzingAi || activeUploadsCount > 0}
-              onClick={() => handleProceedDirectlyToReview(true)}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 text-xs font-semibold rounded-xl border border-[#E5E7EB] dark:border-white/15 bg-white dark:bg-[#161B22] text-[#1E242B] dark:text-white hover:border-[#6366F1] disabled:opacity-55 transition-colors whitespace-nowrap"
-            >
-              <Eye className="w-4 h-4 text-[#6366F1]" />
-              <span>{isUr ? 'پیش نظارہ اور محفوظ کریں' : 'Preview & Save Directly'}</span>
             </button>
           </div>
           {hasFailedUploads && (
             <p className="text-[11px] text-red-600 dark:text-red-400">
               {isUr
                 ? 'کچھ فائلیں اپلوڈ نہیں ہو سکیں — اوپر Retry بٹن دبائیں یا غیر ضروری فائل ہٹا دیں۔'
-                : 'Some files failed to upload — use Retry above or dismiss before generating.'}
-            </p>
-          )}
-          {!geminiConfigured && (
-            <p className="text-[11px] text-amber-700 dark:text-amber-300">
-              {isUr
-                ? 'سرور پر GEMINI_API_KEY سیٹ نہیں ہے، لیکن آپ پیش نظارہ کر کے پروڈکٹ محفوظ اور شائع کر سکتے ہیں۔'
-                : 'GEMINI_API_KEY is not configured in server secrets yet. You can still preview, save, and publish your product directly.'}
+                : 'Some files failed to upload — use Retry above or dismiss before saving.'}
             </p>
           )}
         </div>
@@ -3156,7 +3237,39 @@ export const AiProductAssistantTab: React.FC<{
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label
+                      htmlFor="nz-review-product-category-select"
+                      className="text-[11px] text-[#64748B] block mb-1"
+                    >
+                      Product Category {!editingProductId ? '*' : ''}
+                    </label>
+                    <select
+                      id="nz-review-product-category-select"
+                      value={form.productCategory}
+                      onChange={(e) => {
+                        const nextCat = e.target.value as ProductCategoryType | '';
+                        setCategoryError(null);
+                        setSaveErrorBanner(null);
+                        setForm((prev) => ({
+                          ...prev,
+                          productCategory: nextCat,
+                          categorySlug:
+                            !prev.categorySlug ||
+                            prev.categorySlug === 'fabrics' ||
+                            prev.categorySlug === 'watches'
+                              ? nextCat
+                              : prev.categorySlug,
+                        }));
+                      }}
+                      className={inputCls}
+                    >
+                      <option value="">Select Product Category</option>
+                      <option value="fabrics">Fabrics</option>
+                      <option value="watches">Watches</option>
+                    </select>
+                  </div>
                   <div>
                     <label className="text-[11px] text-[#64748B] block mb-1">Product Title (English)</label>
                     <input
@@ -3271,10 +3384,10 @@ export const AiProductAssistantTab: React.FC<{
               </div>
             ) : (
               <div className="space-y-4" dir={previewLang === 'ur' ? 'rtl' : 'ltr'}>
-                {[form.code, form.brand, form.collectionName, form.categorySlug, form.subcategorySlug].some(Boolean) && (
+                {[form.code, form.brand, form.collectionName, form.productCategory || form.categorySlug, form.subcategorySlug].some(Boolean) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-[#64748B]">
                     <span>
-                      {[form.code, form.brand, form.collectionName, form.categorySlug, form.subcategorySlug]
+                      {[form.code, form.brand, form.collectionName, form.productCategory || form.categorySlug, form.subcategorySlug]
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
@@ -3733,6 +3846,7 @@ export const AiProductAssistantTab: React.FC<{
           nameUr: form.nameUr,
           brand: form.brand,
           collectionName: form.collectionName,
+          productCategory: form.productCategory,
           categorySlug: form.categorySlug,
           subcategorySlug: form.subcategorySlug,
           productType: form.productType,

@@ -1530,7 +1530,7 @@ export async function generateMissingProductTranslations(
   seoDescEn?: string;
   seoDescUr?: string;
 }> {
-  const prompt = `You are the NikZorah Fabric bilingual translator (English <-> Pakistani Urdu اردو).
+  const prompt = `You are the NikZorah Group of Companies bilingual translator (English <-> Pakistani Urdu اردو).
 Fill ONLY the missing or empty language fields using the already-present counterpart text.
 STRICT RULE: Keep every single already-filled field intact if you echo it, OR only return the missing translations faithfully without changing prices, SKUs, stock, or inventing new fabric materials.
 Use natural Pakistani fashion Urdu (ان سٹچڈ سوٹ، قمیض، دوپٹہ، ٹراؤزر، نفیس کڑھائی).

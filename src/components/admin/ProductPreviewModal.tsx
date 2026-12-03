@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, CheckCircle2, AlertTriangle, Film, Save, Globe } from 'lucide-react';
 import { SafeImage } from '../SafeImage';
 import { useApp } from '../../contexts/AppContext';
-import type { OrganizedProductImage } from '../../types/nikzorah';
+import type { OrganizedProductImage, ProductCategoryType } from '../../types/nikzorah';
 import type { ProductQualityReport } from './ProductQualityChecker';
 
 export interface ProductPreviewData {
@@ -11,6 +11,7 @@ export interface ProductPreviewData {
   nameUr?: string;
   brand?: string;
   collectionName?: string;
+  productCategory?: ProductCategoryType | '';
   categorySlug?: string;
   subcategorySlug?: string;
   productType?: string;
@@ -205,9 +206,9 @@ export const ProductPreviewModal: React.FC<{
             {/* Details */}
             <div className="lg:col-span-7 space-y-4">
               <div className="space-y-1.5">
-                {[product.code, product.brand, product.collectionName, product.categorySlug].some(Boolean) && (
+                {[product.code, product.brand, product.collectionName, product.productCategory || product.categorySlug].some(Boolean) && (
                   <p className="text-xs font-mono-tabular text-[#64748B]">
-                    {[product.code, product.brand, product.collectionName, product.categorySlug]
+                    {[product.code, product.brand, product.collectionName, product.productCategory || product.categorySlug]
                       .filter(Boolean)
                       .join(' · ')}
                   </p>

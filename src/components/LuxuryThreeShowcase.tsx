@@ -437,7 +437,7 @@ export const LuxuryThreeShowcase: React.FC<LuxuryThreeShowcaseProps> = ({
       <div className={`relative overflow-hidden ${className}`}>
         <img
           src={fallbackImage}
-          alt="NikZorah Fabric — Luxury Pakistani Fabrics and Timeless Watches"
+          alt="NikZorah Group of Companies — Luxury Pakistani Fabrics and Timeless Watches"
           className="h-full w-full object-cover"
           loading="eager"
         />
@@ -448,7 +448,7 @@ export const LuxuryThreeShowcase: React.FC<LuxuryThreeShowcaseProps> = ({
   return (
     <div
       ref={containerRef}
-      aria-label="Interactive 3D showcase of NikZorah Fabric emerald silk and luxury timepiece"
+      aria-label="Interactive 3D showcase of NikZorah Group of Companies emerald silk and luxury timepiece"
       className={`relative cursor-grab active:cursor-grabbing select-none ${className}`}
     />
   );

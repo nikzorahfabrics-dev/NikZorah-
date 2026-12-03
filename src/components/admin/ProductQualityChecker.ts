@@ -1,4 +1,4 @@
-import type { ProductDoc } from '../../types/nikzorah';
+import type { ProductCategoryType, ProductDoc } from '../../types/nikzorah';
 
 export interface QualityIssue {
   id: string;
@@ -13,6 +13,7 @@ export interface ProductQualityInput {
   nameEn: string;
   brand?: string;
   watchBrand?: string;
+  productCategory?: ProductCategoryType | '';
   categorySlug?: string;
   descriptionEn?: string;
   shortDescriptionEn?: string;
@@ -43,6 +44,27 @@ export function evaluateProductQuality(
 
   const cleanCode = (draft.code || '').trim();
   const cleanTitle = (draft.nameEn || '').trim();
+  const cleanProductCategory = (draft.productCategory || '').trim();
+
+  if (!draft.id && cleanProductCategory !== 'fabrics' && cleanProductCategory !== 'watches') {
+    blockers.push({
+      id: 'missing-product-category',
+      field: 'Product Category',
+      message: 'Please select a Product Category (Fabrics or Watches).',
+      severity: 'blocker',
+    });
+  } else if (
+    cleanProductCategory !== '' &&
+    cleanProductCategory !== 'fabrics' &&
+    cleanProductCategory !== 'watches'
+  ) {
+    blockers.push({
+      id: 'invalid-product-category',
+      field: 'Product Category',
+      message: 'Product Category must be Fabrics or Watches.',
+      severity: 'blocker',
+    });
+  }
 
   if (!cleanTitle || cleanTitle.length < 2) {
     blockers.push({

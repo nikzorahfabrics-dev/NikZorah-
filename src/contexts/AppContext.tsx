@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -35,6 +35,11 @@ import {
   type IntegrationFeatureFlags,
 } from '../config/featureFlags';
 import { DEFAULT_CATEGORIES, LEGACY_FABRIC_SLUGS } from '../i18n/translations';
+import {
+  cartItemMatches,
+  sanitizeCartItem,
+  sanitizeCartList,
+} from '../lib/cartUtils';
 import { useLanguage } from './LanguageContext';
 import type {
   BannerDoc,
@@ -84,6 +89,25 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
 
 export function productMatchesCategory(product: ProductDoc, categorySlug: string): boolean {
   if (!categorySlug || categorySlug === 'all') return true;
+
+  const explicitCategory =
+    product.productCategory === 'fabrics' || product.productCategory === 'watches'
+      ? product.productCategory
+      : null;
+
+  if (explicitCategory) {
+    if (categorySlug === 'fabrics' || categorySlug === 'watches') {
+      return explicitCategory === categorySlug;
+    }
+    if (LEGACY_FABRIC_SLUGS.has(categorySlug)) {
+      return (
+        explicitCategory === 'fabrics' &&
+        (product.categorySlug === categorySlug || product.subcategorySlug === categorySlug)
+      );
+    }
+    return product.categorySlug === categorySlug || product.subcategorySlug === categorySlug;
+  }
+
   if (product.categorySlug === categorySlug) return true;
   if (product.subcategorySlug === categorySlug) return true;
   if (
@@ -202,7 +226,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
       const raw = localStorage.getItem('nz_cart');
-      return raw ? (JSON.parse(raw) as CartItem[]) : [];
+      return raw ? sanitizeCartList(JSON.parse(raw)) : [];
     } catch {
       return [];
     }
@@ -210,7 +234,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [savedForLater, setSavedForLater] = useState<CartItem[]>(() => {
     try {
       const raw = localStorage.getItem('nz_saved_later');
-      return raw ? (JSON.parse(raw) as CartItem[]) : [];
+      return raw ? sanitizeCartList(JSON.parse(raw)) : [];
     } catch {
       return [];
     }
@@ -218,7 +242,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('nz_wishlist');
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];
     }
@@ -226,7 +251,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('nz_recent');
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];
     }
@@ -234,11 +260,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [searchHistory, setSearchHistory] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('nz_search_hist');
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];
     }
   });
+
+  const cartRef = useRef<CartItem[]>(cart);
+  cartRef.current = cart;
+  const savedForLaterRef = useRef<CartItem[]>(savedForLater);
+  savedForLaterRef.current = savedForLater;
 
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -471,9 +503,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       doc(db, 'carts', user.uid),
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data() as { items?: CartItem[] };
-          if (Array.isArray(data.items) && data.items.length > 0) {
-            setCart(data.items);
+          const data = snap.data() as { items?: unknown };
+          const cleaned = sanitizeCartList(data.items);
+          if (cleaned.length > 0) {
+            cartRef.current = cleaned;
+            setCart(cleaned);
           }
         }
       },
@@ -680,80 +714,114 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [products, isApprovedWholesale, isApprovedReseller, isAnyStaff]);
 
   const persistCart = (nextCart: CartItem[]) => {
-    localStorage.setItem('nz_cart', JSON.stringify(nextCart));
+    const cleanCart = sanitizeCartList(nextCart);
+    try {
+      localStorage.setItem('nz_cart', JSON.stringify(cleanCart));
+    } catch {
+      // Ignore storage quota or restricted storage environments
+    }
     if (user && user.emailVerified) {
-      setDoc(
-        doc(db, 'carts', user.uid),
-        {
-          userId: user.uid,
-          items: nextCart,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch(() => {});
+      void (async () => {
+        try {
+          await setDoc(
+            doc(db, 'carts', user.uid),
+            {
+              userId: user.uid,
+              items: cleanCart,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch {
+          // Non-fatal: cart remains preserved locally and in React state
+        }
+      })();
     }
   };
 
   const addToCart = (item: CartItem) => {
-    setCart((prev) => {
-      const idx = prev.findIndex(
-        (x) => x.productId === item.productId && x.variant === item.variant && x.color === item.color
-      );
-      const next =
-        idx >= 0
-          ? prev.map((x, i) => (i === idx ? { ...x, quantity: x.quantity + item.quantity, unitPrice: item.unitPrice } : x))
-          : [...prev, item];
-      persistCart(next);
-      return next;
-    });
+    const cleanItem = sanitizeCartItem(item);
+    if (!cleanItem) {
+      showToast(language === 'ur' ? 'یہ پروڈکٹ کارٹ میں شامل نہیں ہو سکی۔' : 'Unable to add this item to cart.', 'error');
+      return;
+    }
+
+    const prev = cartRef.current;
+    const idx = prev.findIndex((x) =>
+      cartItemMatches(x, cleanItem.productId, cleanItem.variant, cleanItem.color)
+    );
+    const next =
+      idx >= 0
+        ? prev.map((x, i) =>
+            i === idx
+              ? {
+                  ...x,
+                  quantity: x.quantity + cleanItem.quantity,
+                  unitPrice: cleanItem.unitPrice,
+                  ...(cleanItem.imageUrl ? { imageUrl: cleanItem.imageUrl } : {}),
+                }
+              : x
+          )
+        : [...prev, cleanItem];
+
+    cartRef.current = next;
+    setCart(next);
+    persistCart(next);
     setCartDrawerOpen(true);
     showToast(language === 'ur' ? 'پروڈکٹ بیگ میں شامل ہو گئی' : 'Added to your NikZorah bag', 'success');
   };
 
   const updateCartQty = (productId: string, variant: string | undefined, color: string | undefined, qty: number) => {
-    setCart((prev) => {
-      const next =
-        qty <= 0
-          ? prev.filter((x) => !(x.productId === productId && x.variant === variant && x.color === color))
-          : prev.map((x) =>
-              x.productId === productId && x.variant === variant && x.color === color ? { ...x, quantity: qty } : x
-            );
-      persistCart(next);
-      return next;
-    });
+    const safeQty = Number.isFinite(qty) ? Math.floor(qty) : 0;
+    const prev = cartRef.current;
+    const next =
+      safeQty <= 0
+        ? prev.filter((x) => !cartItemMatches(x, productId, variant, color))
+        : prev.map((x) =>
+            cartItemMatches(x, productId, variant, color) ? { ...x, quantity: safeQty } : x
+          );
+    cartRef.current = next;
+    setCart(next);
+    persistCart(next);
   };
 
   const removeFromCart = (productId: string, variant?: string, color?: string) => {
-    setCart((prev) => {
-      const next = prev.filter((x) => !(x.productId === productId && x.variant === variant && x.color === color));
-      persistCart(next);
-      return next;
-    });
+    const next = cartRef.current.filter((x) => !cartItemMatches(x, productId, variant, color));
+    cartRef.current = next;
+    setCart(next);
+    persistCart(next);
   };
 
   const persistSaved = (nextSaved: CartItem[]) => {
-    localStorage.setItem('nz_saved_later', JSON.stringify(nextSaved));
+    try {
+      localStorage.setItem('nz_saved_later', JSON.stringify(sanitizeCartList(nextSaved)));
+    } catch {
+      // Ignore storage quota errors
+    }
   };
 
   const saveForLater = (item: CartItem) => {
-    removeFromCart(item.productId, item.variant, item.color);
-    setSavedForLater((prev) => {
-      const exists = prev.some(
-        (x) => x.productId === item.productId && x.variant === item.variant && x.color === item.color
-      );
-      const next = exists ? prev : [item, ...prev].slice(0, 30);
-      persistSaved(next);
-      return next;
-    });
+    const cleanItem = sanitizeCartItem(item);
+    if (!cleanItem) return;
+    removeFromCart(cleanItem.productId, cleanItem.variant, cleanItem.color);
+    const prev = savedForLaterRef.current;
+    const exists = prev.some((x) =>
+      cartItemMatches(x, cleanItem.productId, cleanItem.variant, cleanItem.color)
+    );
+    const next = exists ? prev : [cleanItem, ...prev].slice(0, 30);
+    savedForLaterRef.current = next;
+    setSavedForLater(next);
+    persistSaved(next);
     showToast(language === 'ur' ? 'بعد کے لیے محفوظ کر لیا گیا' : 'Saved for later', 'info');
   };
 
   const removeSavedForLater = (productId: string, variant?: string, color?: string) => {
-    setSavedForLater((prev) => {
-      const next = prev.filter((x) => !(x.productId === productId && x.variant === variant && x.color === color));
-      persistSaved(next);
-      return next;
-    });
+    const next = savedForLaterRef.current.filter(
+      (x) => !cartItemMatches(x, productId, variant, color)
+    );
+    savedForLaterRef.current = next;
+    setSavedForLater(next);
+    persistSaved(next);
   };
 
   const moveSavedToCart = (item: CartItem) => {
@@ -762,6 +830,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearCart = () => {
+    cartRef.current = [];
     setCart([]);
     persistCart([]);
   };

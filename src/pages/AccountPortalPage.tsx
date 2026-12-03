@@ -33,6 +33,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
+import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { SafeImage } from '../components/SafeImage';
 import type {
   BackInStockAlertDoc,
@@ -741,9 +742,11 @@ export const AccountPortalPage: React.FC<{
                                 addToCart({
                                   productId: p.id,
                                   code: p.code,
-                                  nameEn: p.nameEn,
-                                  nameUr: p.nameUr,
-                                  imageUrl: p.images?.[0],
+                                  nameEn: resolveCartProductNameEn(p),
+                                  nameUr: p.title?.ur || p.nameUr,
+                                  imageUrl: getProductCardThumbUrl(p) || p.images?.[0],
+                                  variant: p.variants?.[0],
+                                  color: p.colors?.[0],
                                   quantity: 1,
                                   unitPrice: eff.price,
                                   pricingTier: eff.tier,

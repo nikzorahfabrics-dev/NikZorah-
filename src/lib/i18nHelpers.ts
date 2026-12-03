@@ -156,7 +156,16 @@ export function getLocalizedCollectionName(
 }
 
 export function getProductCardThumbUrl(product: ProductDoc): string {
-  const thumbMeta = product.mediaMetadata?.find((m) => m.kind === 'image' && (m.thumbUrl || m.originalUrl));
-  if (thumbMeta?.thumbUrl) return thumbMeta.thumbUrl;
-  return product.organizedImages?.[0]?.url || product.images?.[0] || '';
+  const mainOrg = product.organizedImages?.find((img) => img.role === 'Main Product Image' && img.url);
+  const primaryUrl = mainOrg?.url || product.organizedImages?.[0]?.url || product.images?.[0] || '';
+  if (primaryUrl) {
+    const matchedMeta = product.mediaMetadata?.find(
+      (m) => m.kind === 'image' && m.originalUrl === primaryUrl && m.thumbUrl
+    );
+    return matchedMeta?.thumbUrl || primaryUrl;
+  }
+  const fallbackMeta = product.mediaMetadata?.find(
+    (m) => m.kind === 'image' && (m.thumbUrl || m.originalUrl)
+  );
+  return fallbackMeta?.thumbUrl || fallbackMeta?.originalUrl || '';
 }

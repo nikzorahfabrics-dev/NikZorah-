@@ -30,6 +30,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
+import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { SafeImage } from '../components/SafeImage';
 import {
   ADVANCE_DELIVERY_CONFIRMATION_NOTE,
@@ -107,9 +108,11 @@ export const WishlistPage: React.FC = () => {
                         addToCart({
                           productId: p.id,
                           code: p.code,
-                          nameEn: p.nameEn,
-                          nameUr: p.nameUr,
+                          nameEn: resolveCartProductNameEn(p),
+                          nameUr: p.title?.ur || p.nameUr,
                           imageUrl: thumbUrl,
+                          variant: p.variants?.[0],
+                          color: p.colors?.[0],
                           quantity: 1,
                           unitPrice: eff.price,
                           pricingTier: eff.tier,
@@ -238,7 +241,7 @@ export const CartPage: React.FC = () => {
                       </button>
                     </div>
                     <span dir="ltr" className="font-mono-tabular text-sm font-bold text-[#1E242B] dark:text-white">
-                      {t('pkr')} {(item.unitPrice * item.quantity).toLocaleString()}
+                      {t('pkr')} {((Number(item.unitPrice) || 0) * (Number(item.quantity) || 1)).toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -370,7 +373,7 @@ export const CheckoutPage: React.FC = () => {
   const isUr = language === 'ur';
   const navigate = useNavigate();
 
-  const savedAddresses = privateProfile?.addresses || [];
+  const savedAddresses = Array.isArray(privateProfile?.addresses) ? privateProfile.addresses : [];
   const defaultAddr = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
 
   const availableCourierOptions = (
@@ -1039,20 +1042,35 @@ export const CheckoutPage: React.FC = () => {
                   })}
               </div>
 
-              {paymentMethod !== 'COD' && (
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={paymentReference}
-                  onChange={(e) => setPaymentReference(e.target.value)}
-                  placeholder={
-                    isUr
-                      ? 'ایڈمن تصدیق کے لیے اختیاری ٹرانزیکشن ریفرنس'
-                      : 'Optional transaction / payment reference for admin verification'
-                  }
-                  className="w-full px-3.5 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
-                />
-              )}
+              {/* JazzCash Advance Delivery Payment Instructions Box */}
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-[#F06A28] text-white">
+                    {isUr ? 'جاز کیش ایڈوانس ادائیگی' : 'JazzCash Advance Payment'}
+                  </span>
+                  <span className="text-xs font-bold text-[#1E242B] dark:text-white font-mono-tabular">
+                    Account: 03065257564 · NikZorah Group of Companies
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {isUr
+                    ? `براہ کرم ڈلیوری چارجز (PKR ${checkoutBreakdown.advanceDeliveryPayment.toLocaleString()}) یا پیشگی رقم جاز کیش اکاؤنٹ 03065257564 پر منتقل کریں اور نیچے اپنا ٹرانزیکشن آئی ڈی (Trx ID / Transaction Reference) درج کریں۔ ایڈمن تصدیق کے بعد آرڈر کنفرم کیا جائے گا۔`
+                    : `Please transfer delivery charges (PKR ${checkoutBreakdown.advanceDeliveryPayment.toLocaleString()}) or advance payment to JazzCash Account 03065257564 (NikZorah Group of Companies). Enter your Transaction ID / Trx ID below. Orders remain pending until verified by admin.`}
+                </p>
+              </div>
+
+              <input
+                type="text"
+                dir="ltr"
+                value={paymentReference}
+                onChange={(e) => setPaymentReference(e.target.value)}
+                placeholder={
+                  isUr
+                    ? 'جاز کیش ٹرانزیکشن آئی ڈی / Trx ID (لازمی برائے تصدیق)'
+                    : 'JazzCash Transaction ID / Trx ID (required for verification)'
+                }
+                className="w-full px-3.5 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent font-mono-tabular"
+              />
 
               <p className="text-[11px] text-[#64748B]">
                 {ADVANCE_DELIVERY_CONFIRMATION_NOTE[isUr ? 'ur' : 'en']}

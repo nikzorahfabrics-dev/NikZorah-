@@ -34,7 +34,7 @@ export const CartDrawer: React.FC = () => {
           <div className="flex items-center gap-2">
             <ShoppingBag className="w-4 h-4 text-[#F06A28]" />
             <h2 className="text-lg font-semibold">
-              {t('cart')} ({cart.reduce((s, i) => s + i.quantity, 0)})
+              {t('cart')} ({cart.reduce((s, i) => s + (Number(i?.quantity) || 0), 0)})
             </h2>
           </div>
           <button
@@ -156,7 +156,7 @@ export const CartDrawer: React.FC = () => {
                       </button>
                     </div>
                     <span className="text-xs font-semibold font-mono-tabular text-[#1E242B] dark:text-white">
-                      {t('pkr')} {(item.unitPrice * item.quantity).toLocaleString()}
+                      {t('pkr')} {((Number(item.unitPrice) || 0) * (Number(item.quantity) || 1)).toLocaleString()}
                     </span>
                   </div>
                 </div>

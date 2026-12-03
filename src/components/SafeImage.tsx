@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 
 interface SafeImageProps {
@@ -20,10 +20,16 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 }) => {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setFailed(false);
-    setLoaded(false);
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
   }, [src]);
 
   if (!src || failed) {
@@ -46,10 +52,11 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       {showSkeleton && !loaded && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 z-[1] animate-pulse bg-gradient-to-r from-[#ECEAE5] via-[#F7F5F2] to-[#ECEAE5] dark:from-[#1A222B] dark:via-[#242F3D] dark:to-[#1A222B]"
+          className="pointer-events-none absolute inset-0 z-0 animate-pulse bg-gradient-to-r from-[#ECEAE5] via-[#F7F5F2] to-[#ECEAE5] dark:from-[#1A222B] dark:via-[#242F3D] dark:to-[#1A222B]"
         />
       )}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
         referrerPolicy="no-referrer"
@@ -60,9 +67,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
           setFailed(true);
           setLoaded(true);
         }}
-        className={`${className} ${
-          showSkeleton && !loaded ? 'opacity-0' : ''
-        }`}
+        className={`relative z-[1] ${className}`}
       />
     </>
   );

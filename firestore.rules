@@ -215,7 +215,7 @@ service cloud.firestore {
           'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
           'shortDescriptionEn', 'shortDescriptionUr', 'short_description', 'descriptionEn', 'descriptionUr', 'full_description',
           'marketingDescriptionEn', 'marketingDescriptionUr', 'marketing_description',
-          'categorySlug', 'subcategorySlug', 'collectionSlug',
+          'productCategory', 'categorySlug', 'subcategorySlug', 'collectionSlug',
           'fabric', 'shirtFabric', 'dupattaFabric', 'trouserFabric', 'fabricQuality', 'fabricDetails', 'fabricMeasurements',
           'embroidery', 'neckDesign', 'embroideryDetails', 'sleevesDetails', 'frontDesign', 'backDesign', 'dupattaDesign', 'trouserDesign',
           'printDetails', 'pieceType', 'season', 'printType',
@@ -236,6 +236,7 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (!('code' in data) || (data.code is string && data.code.size() <= 40))
+        && (!('productCategory' in data) || data.productCategory in ['fabrics', 'watches'])
         && (!('categorySlug' in data) || (data.categorySlug is string && data.categorySlug.size() <= 80))
         && (!('approvalStatus' in data) || data.approvalStatus in ['draft', 'approved'])
         && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
@@ -603,6 +604,8 @@ service cloud.firestore {
         && (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && ('productCategory' in incoming())
+        && incoming().productCategory in ['fabrics', 'watches']
         && isValidProduct(incoming());
       allow update: if isValidId(productId)
         && (
@@ -614,6 +617,7 @@ service cloud.firestore {
           ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
           (!('createdAt' in existing() && existing().createdAt is timestamp) && incoming().createdAt == request.time)
         )
+        && (!('productCategory' in existing()) || ('productCategory' in incoming() && incoming().productCategory in ['fabrics', 'watches']))
         && isValidProduct(incoming());
       allow delete: if isValidId(productId) && isProductStaff();
 

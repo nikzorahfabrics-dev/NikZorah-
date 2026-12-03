@@ -269,6 +269,8 @@ export interface PerformanceMetricDoc {
   createdAt?: unknown;
 }
 
+export type ProductCategoryType = 'fabrics' | 'watches';
+
 export interface ProductDoc {
   id: string;
   code?: string;
@@ -289,6 +291,7 @@ export interface ProductDoc {
   marketingDescriptionEn?: string;
   marketingDescriptionUr?: string;
   marketing_description?: LocalizedTextMap;
+  productCategory?: ProductCategoryType;
   categorySlug?: string;
   subcategorySlug?: string;
   collectionSlug?: string;

@@ -18,8 +18,8 @@ const RetailOnlyNoticeCard: React.FC = () => {
         </h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
           {isUr
-            ? 'نک زورا فیبرک اب خالصتاً ریٹیل ای کامرس ماڈل پر کام کرتا ہے۔ برائے مہربانی ریٹیل کلیکشن دیکھنے کے لیے شاپ پر جائیں۔'
-            : 'NikZorah Fabric operates strictly on a Retail-Only E-Commerce model. Browse all unstitched collections and watches directly in our retail shop.'}
+            ? 'نک زورا گروپ آف کمپنیز اب خالصتاً ریٹیل ای کامرس ماڈل پر کام کرتا ہے۔ برائے مہربانی ریٹیل کلیکشن دیکھنے کے لیے شاپ پر جائیں۔'
+            : 'NikZorah Group of Companies operates strictly on a Retail-Only E-Commerce model. Browse all unstitched collections and watches directly in our retail shop.'}
         </p>
         <Link
           to="/shop"

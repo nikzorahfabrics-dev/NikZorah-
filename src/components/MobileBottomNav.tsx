@@ -12,7 +12,7 @@ export const MobileBottomNav: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [queryText, setQueryText] = useState('');
 
-  const totalItems = cart.reduce((s, i) => s + i.quantity, 0);
+  const totalItems = cart.reduce((s, i) => s + (Number(i?.quantity) || 0), 0);
 
   const suggestions = useMemo(() => {
     const q = queryText.trim().toLowerCase();

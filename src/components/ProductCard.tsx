@@ -8,6 +8,7 @@ import {
   getLocalizedProductTitle,
   getProductCardThumbUrl,
 } from '../lib/i18nHelpers';
+import { resolveCartProductNameEn } from '../lib/cartUtils';
 import type { ProductDoc } from '../types/nikzorah';
 import { SafeImage } from './SafeImage';
 
@@ -57,9 +58,25 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   const title = getLocalizedProductTitle(product, language);
   const shortOrFullDesc =
     getLocalizedProductShortDesc(product, language) || getLocalizedProductFullDesc(product, language);
-  const primaryImage = getProductCardThumbUrl(product) || product.images?.[0];
-  const secondaryThumb = product.mediaMetadata?.filter((m) => m.kind === 'image')?.[1]?.thumbUrl;
-  const secondaryImage = secondaryThumb || product.images?.[1];
+  const mainOrgUrl = product.organizedImages?.find(
+    (img) => img.role === 'Main Product Image' && img.url
+  )?.url;
+  const primaryOriginalUrl = mainOrgUrl || product.organizedImages?.[0]?.url || product.images?.[0];
+  const primaryImage = getProductCardThumbUrl(product) || primaryOriginalUrl;
+  const secondaryOriginalUrl =
+    product.images?.find((u) => Boolean(u) && u !== primaryOriginalUrl) ||
+    product.organizedImages?.find((img) => Boolean(img.url) && img.url !== primaryOriginalUrl)?.url;
+  const secondaryThumb = secondaryOriginalUrl
+    ? product.mediaMetadata?.find(
+        (m) => m.kind === 'image' && m.originalUrl === secondaryOriginalUrl && m.thumbUrl
+      )?.thumbUrl
+    : undefined;
+  const secondaryImage =
+    secondaryThumb && secondaryThumb !== primaryImage
+      ? secondaryThumb
+      : secondaryOriginalUrl && secondaryOriginalUrl !== primaryImage
+      ? secondaryOriginalUrl
+      : undefined;
 
   const [selectedColor, setSelectedColor] = useState<string | undefined>(product.colors?.[0]);
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>(product.variants?.[0]);
@@ -100,7 +117,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
     addToCart({
       productId: product.id,
       code: product.code,
-      nameEn: product.title?.en || product.nameEn,
+      nameEn: resolveCartProductNameEn(product),
       nameUr: product.title?.ur || product.nameUr,
       imageUrl: primaryImage,
       variant: selectedVariant || product.variants?.[0],
@@ -114,8 +131,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   if (layout === 'list') {
     return (
       <article className="group flex flex-col sm:flex-row bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] rounded-xl overflow-hidden hover:shadow-md transition-all">
-        <Link to={`/product/${product.id}`} className="relative sm:w-52 aspect-[4/3] sm:aspect-square bg-[#F4F2EE] dark:bg-[#1A222B] shrink-0 overflow-hidden">
-          <SafeImage src={primaryImage} alt={title} showSkeleton className="w-full h-full object-cover" />
+        <Link to={`/product/${product.id}`} className="relative sm:w-52 aspect-[3/4] sm:aspect-[3/4] bg-[#F4F2EE] dark:bg-[#1A222B] shrink-0 overflow-hidden">
+          <SafeImage src={primaryImage} alt={title} showSkeleton className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]" />
           {badge && (
             <span className={`absolute top-3 start-3 px-2 py-0.5 text-[11px] font-semibold rounded-md ${badge.cls}`}>
               {badge.label}
@@ -187,14 +204,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
 
   return (
     <article className="group flex flex-col bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] rounded-xl overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
-      <Link to={`/product/${product.id}`} className="relative aspect-[4/4] overflow-hidden bg-[#F7F6F4] dark:bg-[#1A222B]">
+      <Link to={`/product/${product.id}`} className="block relative aspect-[3/4] overflow-hidden bg-[#F8F9FB] dark:bg-[#1A222B]">
         <SafeImage
           src={primaryImage}
           alt={title}
           fallbackLabel={title}
           showSkeleton
-          className={`w-full h-full object-cover transition-all duration-500 ${
-            secondaryImage ? 'group-hover:opacity-0' : 'group-hover:scale-[1.03]'
+          className={`w-full h-full object-contain object-center bg-[#F8F9FB] dark:bg-[#1A222B] transition-transform duration-500 ${
+            secondaryImage ? '' : 'group-hover:scale-[1.03]'
           }`}
         />
         {secondaryImage && (
@@ -202,12 +219,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
             src={secondaryImage}
             alt={`${title} alternate view`}
             fallbackLabel={title}
-            className="absolute inset-0 w-full h-full object-cover opacity-0 transition-all duration-500 group-hover:opacity-100 group-hover:scale-[1.02]"
+            className="absolute inset-0 z-[2] w-full h-full object-contain object-center bg-[#F8F9FB] dark:bg-[#1A222B] opacity-0 pointer-events-none transition-all duration-500 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:scale-[1.02]"
           />
         )}
 
         {badge && (
-          <span className={`absolute top-2.5 start-2.5 px-2 py-0.5 text-[11px] font-semibold rounded-md ${badge.cls}`}>
+          <span className={`absolute top-2.5 start-2.5 z-[3] px-2 py-0.5 text-[11px] font-semibold rounded-md ${badge.cls}`}>
             {badge.label}
           </span>
         )}
@@ -221,7 +238,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
               onQuickView(product);
             }}
             aria-label={t('quickView')}
-            className="opacity-0 group-hover:opacity-100 absolute bottom-2.5 end-2.5 w-8 h-8 rounded-full flex items-center justify-center bg-white/95 text-[#1E242B] shadow-sm transition-opacity"
+            className="opacity-0 group-hover:opacity-100 absolute bottom-2.5 end-2.5 z-[3] w-8 h-8 rounded-full flex items-center justify-center bg-white/95 text-[#1E242B] shadow-sm transition-opacity"
           >
             <Eye className="w-3.5 h-3.5" />
           </button>

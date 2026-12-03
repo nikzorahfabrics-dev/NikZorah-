@@ -32,9 +32,13 @@ export function sanitizeProductPayload(
 
 export function validateProductPayload(
   data: Record<string, unknown>,
-  requireAllRequiredFields: boolean
+  requireAllRequiredFields: boolean,
+  requireProductCategory: boolean = requireAllRequiredFields
 ): ValidationOutcome {
-  return validateSharedProductPayload(data, { requireAllRequiredFields });
+  return validateSharedProductPayload(data, {
+    requireAllRequiredFields,
+    requireProductCategory,
+  });
 }
 
 interface IdempotencyEntry {
@@ -565,7 +569,13 @@ async function performProductUpdate(
       mergedCandidate.createdBy = caller.uid;
     }
 
-    const validation = validateProductPayload(mergedCandidate, true);
+    const existingHasCategory =
+      'productCategory' in existingDoc &&
+      existingDoc.productCategory !== undefined &&
+      existingDoc.productCategory !== null &&
+      existingDoc.productCategory !== '';
+
+    const validation = validateProductPayload(mergedCandidate, true, existingHasCategory);
     console.info(
       '[PRODUCT_SAVE] PAYLOAD_VALIDATION',
       JSON.stringify({

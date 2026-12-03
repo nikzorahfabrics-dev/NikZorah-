@@ -11,15 +11,15 @@ export const POLICY_ORDER: PolicySlug[] = [
 ];
 
 export const OFFICIAL_BUSINESS_CONTACT = {
-  brand: 'NikZorah Fabric',
+  brand: 'NikZorah Group of Companies',
   whatsapp: OFFICIAL_WHATSAPP_INTL,
   whatsappLocal: OFFICIAL_WHATSAPP_LOCAL,
   email: PUBLIC_SUPPORT_EMAIL,
   country: 'Pakistan',
-  courier: 'TCS',
+  courier: 'Available Courier Services',
   supportHours: '24/7 Online Support',
   businessModel: 'Retail Only',
-  paymentMethod: 'Advance Delivery Charges + Cash on Delivery (COD)',
+  paymentMethod: 'Advance Delivery Charges + Cash on Delivery (COD) / JazzCash',
 };
 
 export const DEFAULT_PUBLICATION_INFO: PublicationInfoDoc = {
@@ -41,10 +41,10 @@ export const DEFAULT_POLICIES: Record<PolicySlug, PolicyDocumentDoc> = {
     titleEn: 'Shipping & Delivery Policy',
     titleUr: 'شپنگ اور ڈیلیوری پالیسی',
     bodyEn: `### 1.1 Delivery Coverage
-NikZorah Fabric operates strictly as a Retail-Only store and currently delivers across Pakistan, subject to TCS service availability at the customer's location.
+NikZorah Group of Companies operates strictly as a Retail-Only store and currently delivers across Pakistan through trusted and available courier services.
 
 ### 1.2 Courier Service
-All orders are shipped through TCS Courier.
+All orders are shipped through available courier services.
 
 ### 1.3 Delivery Time
 - Estimated delivery: 3–5 working days after dispatch.
@@ -72,10 +72,10 @@ Customers may contact support to request shipment and tracking information.
 ### 1.8 Delivery Problems
 For delayed, missing or incorrectly delivered parcels, contact our support team within 24 hours of parcel receipt (or expected delivery date) with your order number.`,
     bodyUr: `### 1.1 ڈیلیوری کا دائرہ
-NikZorah Fabric خالصتاً ایک ریٹیل اسٹور ہے اور فی الحال پورے پاکستان میں ڈیلیوری فراہم کرتا ہے، بشرطیکہ متعلقہ مقام پر TCS کی سروس دستیاب ہو۔
+نک زورا گروپ آف کمپنیز خالصتاً ایک ریٹیل اسٹور ہے اور فی الحال پورے پاکستان میں قابلِ اعتماد کورئیر سروسز کے ذریعے ڈلیوری فراہم کرتا ہے۔
 
 ### 1.2 کورئیر سروس
-تمام آرڈرز TCS Courier کے ذریعے بھیجے جائیں گے۔
+تمام آرڈرز دستیاب کورئیر سروسز کے ذریعے ارسال کیے جاتے ہیں۔
 
 ### 1.3 ڈیلیوری کا وقت
 - متوقع ڈیلیوری: ڈسپیچ کے بعد 3 سے 5 کاروباری دن۔

@@ -1,3 +1,10 @@
+export const PRODUCT_CATEGORIES = ['fabrics', 'watches'] as const;
+export type ProductCategoryValue = (typeof PRODUCT_CATEGORIES)[number];
+
+export function isValidProductCategory(value: unknown): value is ProductCategoryValue {
+  return value === 'fabrics' || value === 'watches';
+}
+
 export const PRODUCT_ALLOWED_FIELD_LIST = [
   'code',
   'nameEn',
@@ -17,6 +24,7 @@ export const PRODUCT_ALLOWED_FIELD_LIST = [
   'marketingDescriptionEn',
   'marketingDescriptionUr',
   'marketing_description',
+  'productCategory',
   'categorySlug',
   'subcategorySlug',
   'collectionSlug',
@@ -302,6 +310,11 @@ export function sanitizeProductPayload(
     delete obj.imageUrl;
   }
 
+  // Normalize productCategory if supplied (accepts only exact 'fabrics' or 'watches' on validation)
+  if ('productCategory' in obj && typeof obj.productCategory === 'string') {
+    obj.productCategory = obj.productCategory.trim().toLowerCase();
+  }
+
   // Only default `published: false` when creating a new product; never overwrite on partial updates
   if (options.mode === 'create' && obj.published === undefined) {
     obj.published = false;
@@ -328,9 +341,13 @@ export interface ProductValidationOutcome {
 
 export function validateProductPayload(
   data: Record<string, unknown>,
-  options?: { requireAllRequiredFields?: boolean }
+  options?: {
+    requireAllRequiredFields?: boolean;
+    requireProductCategory?: boolean;
+  }
 ): ProductValidationOutcome {
   const requireAll = options?.requireAllRequiredFields !== false;
+  const requireCategory = options?.requireProductCategory ?? requireAll;
 
   for (const key of Object.keys(data)) {
     if (!PRODUCT_ALLOWED_FIELDS.has(key)) {
@@ -356,6 +373,30 @@ export function validateProductPayload(
           message: `[missing-required-field] Required field "${reqKey}" is missing.`,
         };
       }
+    }
+  }
+
+  if (requireCategory) {
+    if (!('productCategory' in data) || data.productCategory === undefined || data.productCategory === null || data.productCategory === '') {
+      return {
+        valid: false,
+        code: 'missing-required-field',
+        failedField: 'productCategory',
+        failedRule: 'productCategory required for new products',
+        message: '[missing-required-field] Product Category is required. Please select "Fabrics" or "Watches".',
+      };
+    }
+  }
+
+  if ('productCategory' in data) {
+    if (!isValidProductCategory(data.productCategory)) {
+      return {
+        valid: false,
+        code: data.productCategory === '' ? 'missing-required-field' : 'invalid-product-payload',
+        failedField: 'productCategory',
+        failedRule: "productCategory in ['fabrics', 'watches']",
+        message: '[invalid-product-payload] Product Category must be either "fabrics" or "watches".',
+      };
     }
   }
 

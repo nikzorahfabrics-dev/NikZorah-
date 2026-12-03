@@ -31,6 +31,7 @@ import {
   getLocalizedProductShortDesc,
   getLocalizedProductTitle,
 } from '../lib/i18nHelpers';
+import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
 
@@ -71,6 +72,7 @@ export const ProductDetailsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     products,
+    catalogLoading,
     activeCategories,
     reviews,
     user,
@@ -161,6 +163,14 @@ export const ProductDetailsPage: React.FC = () => {
     productReviews.length > 0
       ? productReviews.reduce((s, r) => s + Number(r.rating || 0), 0) / productReviews.length
       : 0;
+
+  if (!product && catalogLoading) {
+    return (
+      <div className="min-h-[55vh] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-full border-2 border-[#E5E7EB] border-t-[#F06A28] animate-spin" />
+      </div>
+    );
+  }
 
   if (!product) {
     return (
@@ -288,15 +298,20 @@ export const ProductDetailsPage: React.FC = () => {
   };
 
   const handleAddAndMaybeBuy = (buyNow: boolean) => {
+    if (isOutOfStock) return;
+    const safeQty =
+      hasStockCount && !product.isPreOrder && stockCount > 0
+        ? Math.min(Math.max(1, quantity), stockCount)
+        : Math.max(1, quantity);
     addToCart({
       productId: product.id,
       code: product.code,
-      nameEn: product.nameEn,
-      nameUr: product.nameUr,
+      nameEn: resolveCartProductNameEn(product),
+      nameUr: product.title?.ur || product.nameUr,
       imageUrl: images[0],
-      variant: selectedVariant,
-      color: selectedColor,
-      quantity,
+      variant: selectedVariant || product.variants?.[0],
+      color: selectedColor || product.colors?.[0],
+      quantity: safeQty,
       unitPrice: pricing.price,
       pricingTier: pricing.tier,
     });
@@ -369,7 +384,7 @@ export const ProductDetailsPage: React.FC = () => {
                         src={img}
                         alt={`${title} ${i + 1}`}
                         eager={i === 0}
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B] transition-transform duration-500 group-hover:scale-105"
                       />
                     </button>
                   ))}
@@ -404,7 +419,7 @@ export const ProductDetailsPage: React.FC = () => {
                 onClick={() => images[0] && setLightboxImage(images[0])}
                 className="w-full aspect-[4/5] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
               >
-                <SafeImage src={images[0]} alt={title} eager className="w-full h-full object-cover" />
+                <SafeImage src={images[0]} alt={title} eager className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]" />
               </button>
             ) : null}
 
@@ -630,7 +645,13 @@ export const ProductDetailsPage: React.FC = () => {
                   <span className="px-2.5 text-xs font-mono-tabular">{quantity}</span>
                   <button
                     type="button"
-                    onClick={() => setQuantity((q) => q + 1)}
+                    onClick={() =>
+                      setQuantity((q) =>
+                        hasStockCount && !product.isPreOrder && stockCount > 0
+                          ? Math.min(stockCount, q + 1)
+                          : q + 1
+                      )
+                    }
                     className="p-1.5 hover:bg-[#F8F9FB] dark:hover:bg-[#161D24]"
                     aria-label="Increase quantity"
                   >
