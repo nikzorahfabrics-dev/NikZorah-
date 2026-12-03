@@ -67,6 +67,83 @@ function parseFirestoreRestError(rawText: string, status: number): string {
   return rawText.slice(0, 320) || `HTTP ${status}`;
 }
 
+function parseFirestoreDetailedError(
+  rawText: string,
+  status: number
+): { httpStatus: number; status?: string; message: string } {
+  try {
+    const parsed = JSON.parse(rawText) as
+      | { error?: { code?: number; message?: string; status?: string } }
+      | Array<{ error?: { code?: number; message?: string; status?: string } }>;
+    const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+    if (errObj?.message) {
+      return {
+        httpStatus: status,
+        status: errObj.status,
+        message: errObj.message,
+      };
+    }
+  } catch {
+    // Fall back to raw text snippet
+  }
+  return { httpStatus: status, message: rawText.slice(0, 320) || `HTTP ${status}` };
+}
+
+function summarizeFirestoreFields(fields: Record<string, unknown>): Record<string, string> {
+  const summary: Record<string, string> = {};
+  for (const [key, rawVal] of Object.entries(fields)) {
+    const v = (rawVal && typeof rawVal === 'object' ? rawVal : {}) as Record<string, unknown>;
+    if ('stringValue' in v) {
+      summary[key] = `string(${String(v.stringValue ?? '').length})`;
+    } else if ('integerValue' in v) {
+      summary[key] = 'integer';
+    } else if ('doubleValue' in v) {
+      summary[key] = 'double';
+    } else if ('booleanValue' in v) {
+      summary[key] = `bool(${String(v.booleanValue)})`;
+    } else if ('timestampValue' in v) {
+      summary[key] = 'timestamp';
+    } else if ('arrayValue' in v) {
+      const vals = (v.arrayValue as { values?: unknown[] } | undefined)?.values;
+      summary[key] = `list(${Array.isArray(vals) ? vals.length : 0})`;
+    } else if ('mapValue' in v) {
+      const mf = (v.mapValue as { fields?: Record<string, unknown> } | undefined)?.fields;
+      summary[key] = `map(${mf ? Object.keys(mf).length : 0})`;
+    } else if ('nullValue' in v) {
+      summary[key] = 'null';
+    } else {
+      summary[key] = 'unknown';
+    }
+  }
+  return summary;
+}
+
+export interface SafeWriteDiagnostics {
+  timestamp: string;
+  action: string;
+  productId: string;
+  projectId: string;
+  databaseId: string;
+  restEndpoint: string;
+  docPath: string;
+  fieldCount: number;
+  fieldSummary: Record<string, string>;
+  updateTransforms: Array<{ fieldPath: string; setToServerValue: string }>;
+  updateMaskFieldPaths?: string[];
+  backfillingCreatedAt?: boolean;
+  firestoreError: { httpStatus: number; status?: string; message: string };
+  tokenClaims: ReturnType<typeof toSafeTokenDiagnostics>;
+}
+
+const recentWriteDiagnostics: SafeWriteDiagnostics[] = [];
+
+function recordWriteDiagnostic(entry: SafeWriteDiagnostics): void {
+  recentWriteDiagnostics.unshift(entry);
+  if (recentWriteDiagnostics.length > 10) {
+    recentWriteDiagnostics.length = 10;
+  }
+}
+
 function getFirestoreBaseUrl(): { baseUrl: string; dbPath: string; projectId: string; dbId: string } {
   const projectId = firebaseConfig.projectId;
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -298,7 +375,12 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       })
     );
 
-    const commitResp = await fetch(`${baseUrl}/documents:commit`, {
+    const updateTransforms = [
+      { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+      { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+    ];
+    const commitEndpoint = `${baseUrl}/documents:commit`;
+    const commitResp = await fetch(commitEndpoint, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${caller.idToken}`,
@@ -309,10 +391,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
           {
             update: { name: docName, fields },
             currentDocument: { exists: false },
-            updateTransforms: [
-              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-            ],
+            updateTransforms,
           },
         ],
       }),
@@ -322,6 +401,21 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     if (!commitResp.ok) {
       const detail = parseFirestoreRestError(commitText, commitResp.status);
       const diagnostics = toSafeTokenDiagnostics(caller);
+      const writeDiagnostics: SafeWriteDiagnostics = {
+        timestamp: new Date().toISOString(),
+        action: 'create',
+        productId: newProductId,
+        projectId,
+        databaseId: dbId,
+        restEndpoint: commitEndpoint,
+        docPath: `products/${newProductId}`,
+        fieldCount: Object.keys(fields).length,
+        fieldSummary: summarizeFirestoreFields(fields),
+        updateTransforms,
+        firestoreError: parseFirestoreDetailedError(commitText, commitResp.status),
+        tokenClaims: diagnostics,
+      };
+      recordWriteDiagnostic(writeDiagnostics);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
         JSON.stringify({
@@ -329,7 +423,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
           productId: newProductId,
           status: commitResp.status,
           detail,
-          diagnostics,
+          writeDiagnostics,
         })
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
@@ -337,6 +431,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
         error: `Firestore rejected product save (HTTP ${commitResp.status}): ${detail}`,
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
         diagnostics,
+        writeDiagnostics,
       });
       return;
     }
@@ -538,7 +633,9 @@ async function performProductUpdate(
       })
     );
 
-    const commitResp = await fetch(`${baseUrl}/documents:commit`, {
+    const uniqueMaskPaths = Array.from(new Set(updateMaskPaths));
+    const commitEndpoint = `${baseUrl}/documents:commit`;
+    const commitResp = await fetch(commitEndpoint, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${caller.idToken}`,
@@ -549,7 +646,7 @@ async function performProductUpdate(
           {
             update: { name: docName, fields },
             currentDocument: { exists: true },
-            updateMask: { fieldPaths: Array.from(new Set(updateMaskPaths)) },
+            updateMask: { fieldPaths: uniqueMaskPaths },
             updateTransforms,
           },
         ],
@@ -560,15 +657,33 @@ async function performProductUpdate(
     if (!commitResp.ok) {
       const detail = parseFirestoreRestError(commitText, commitResp.status);
       const diagnostics = toSafeTokenDiagnostics(caller);
+      const writeDiagnostics: SafeWriteDiagnostics = {
+        timestamp: new Date().toISOString(),
+        action,
+        productId,
+        projectId,
+        databaseId: dbId,
+        restEndpoint: commitEndpoint,
+        docPath: `products/${productId}`,
+        fieldCount: Object.keys(fields).length,
+        fieldSummary: summarizeFirestoreFields(fields),
+        updateTransforms,
+        updateMaskFieldPaths: uniqueMaskPaths,
+        backfillingCreatedAt: !hasValidCreatedAtTimestamp,
+        firestoreError: parseFirestoreDetailedError(commitText, commitResp.status),
+        tokenClaims: diagnostics,
+      };
+      recordWriteDiagnostic(writeDiagnostics);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action, productId, status: commitResp.status, detail, diagnostics })
+        JSON.stringify({ action, productId, status: commitResp.status, detail, writeDiagnostics })
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
         error: `Firestore rejected product update (HTTP ${commitResp.status}): ${detail}`,
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
         diagnostics,
+        writeDiagnostics,
       });
       return;
     }
@@ -696,4 +811,22 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
     console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'delete', productId, error: msg }));
     res.status(500).json({ success: false, error: msg, code: 'PRODUCT_DELETE_FAILED' });
   }
+}
+
+export async function handleGetAdminProductDiagnostics(req: Request, res: Response): Promise<void> {
+  const caller = await authenticateAndLog(req, res, 'diagnostics');
+  if (!caller) return;
+  const { baseUrl, dbPath, projectId, dbId } = getFirestoreBaseUrl();
+  res.json({
+    success: true,
+    target: {
+      projectId,
+      databaseId: dbId,
+      dbPath,
+      restBaseUrl: baseUrl,
+      productCollectionPath: `${dbPath}/documents/products`,
+    },
+    tokenClaims: toSafeTokenDiagnostics(caller),
+    recentFailures: recentWriteDiagnostics,
+  });
 }

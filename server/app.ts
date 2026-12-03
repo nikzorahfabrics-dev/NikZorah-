@@ -39,6 +39,7 @@ import {
   handleCreateAdminProduct,
   handleDeleteAdminProduct,
   handleGetAdminProduct,
+  handleGetAdminProductDiagnostics,
   handlePublishAdminProduct,
   handleUpdateAdminProduct,
 } from './adminProducts.js';
@@ -773,6 +774,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   });
 
   // Server-Side Authenticated Admin Product Management Routes
+  app.get('/api/admin/products/diagnostics', handleGetAdminProductDiagnostics);
   app.post('/api/admin/products', handleCreateAdminProduct);
   app.put('/api/admin/products/:id', handleUpdateAdminProduct);
   app.delete('/api/admin/products/:id', handleDeleteAdminProduct);

@@ -88,15 +88,15 @@ service cloud.firestore {
     }
 
     function optStr(data, field, maxLen) {
-      return !data.keys().hasAny([field]) || (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function optNum(data, field) {
-      return !data.keys().hasAny([field]) || (data[field] is number && data[field] >= 0);
+      return !(field in data) || (data[field] is number && data[field] >= 0);
     }
 
     function optBool(data, field) {
-      return !data.keys().hasAny([field]) || data[field] is bool;
+      return !(field in data) || data[field] is bool;
     }
 
     // --- Validation Helpers ---
@@ -209,7 +209,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidProduct(data) {
+    function isValidProductCore(data) {
       return data.keys().hasAll(['nameEn', 'published', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
@@ -231,97 +231,43 @@ service cloud.firestore {
           'salesCount', 'viewsCount', 'featured', 'isNewArrival',
           'published', 'seoTitle', 'seoDescription', 'seo', 'createdAt', 'updatedAt'
         ])
-        && optStr(data, 'code', 40)
         && data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 160
-        && optStr(data, 'nameUr', 160)
-        && (!data.keys().hasAny(['title']) || data.title is map)
-        && optStr(data, 'brand', 120)
-        && optStr(data, 'collectionName', 120)
-        && optStr(data, 'productType', 120)
-        && (!data.keys().hasAny(['tags']) || (data.tags is list && data.tags.size() <= 24 && (data.tags.size() == 0 || data.tags[0] is string)))
-        && (!data.keys().hasAny(['features']) || (data.features is list && data.features.size() <= 24 && (data.features.size() == 0 || data.features[0] is string)))
-        && optStr(data, 'shortDescriptionEn', 600)
-        && optStr(data, 'shortDescriptionUr', 600)
-        && (!data.keys().hasAny(['short_description']) || data.short_description is map)
-        && optStr(data, 'descriptionEn', 3500)
-        && optStr(data, 'descriptionUr', 3500)
-        && (!data.keys().hasAny(['full_description']) || data.full_description is map)
-        && optStr(data, 'marketingDescriptionEn', 2500)
-        && optStr(data, 'marketingDescriptionUr', 2500)
-        && (!data.keys().hasAny(['marketing_description']) || data.marketing_description is map)
-        && optStr(data, 'categorySlug', 80)
-        && optStr(data, 'subcategorySlug', 80)
-        && optStr(data, 'collectionSlug', 80)
-        && optStr(data, 'fabric', 120)
-        && optStr(data, 'shirtFabric', 120)
-        && optStr(data, 'dupattaFabric', 120)
-        && optStr(data, 'trouserFabric', 120)
-        && optStr(data, 'fabricQuality', 160)
-        && optStr(data, 'fabricDetails', 1000)
-        && optStr(data, 'fabricMeasurements', 400)
-        && optStr(data, 'embroidery', 240)
-        && optStr(data, 'neckDesign', 240)
-        && optStr(data, 'embroideryDetails', 500)
-        && optStr(data, 'sleevesDetails', 300)
-        && optStr(data, 'frontDesign', 350)
-        && optStr(data, 'backDesign', 350)
-        && optStr(data, 'dupattaDesign', 350)
-        && optStr(data, 'trouserDesign', 350)
-        && optStr(data, 'printDetails', 300)
-        && optStr(data, 'pieceType', 80)
-        && optStr(data, 'season', 80)
-        && optStr(data, 'printType', 80)
-        && optStr(data, 'shirtDetails', 500)
-        && optStr(data, 'trouserDetails', 500)
-        && optStr(data, 'dupattaDetails', 500)
-        && optStr(data, 'length', 120)
-        && optStr(data, 'components', 240)
-        && optStr(data, 'careInstructions', 600)
-        && optStr(data, 'watchBrand', 100)
-        && optStr(data, 'watchModel', 120)
-        && optStr(data, 'watchGender', 60)
-        && optStr(data, 'watchType', 80)
-        && optStr(data, 'movementType', 80)
-        && optStr(data, 'displayType', 80)
-        && optStr(data, 'strapMaterial', 100)
-        && optStr(data, 'dialColor', 80)
-        && optStr(data, 'caseMaterial', 100)
-        && optStr(data, 'waterResistance', 80)
-        && optStr(data, 'warranty', 160)
-        && optStr(data, 'flashSaleStart', 40)
-        && optStr(data, 'flashSaleEnd', 40)
-        && optNum(data, 'retailPrice')
-        && optNum(data, 'originalPrice')
-        && optNum(data, 'salePrice')
-        && optNum(data, 'stockQuantity')
-        && optNum(data, 'lowStockThreshold')
-        && optBool(data, 'isPreOrder')
-        && optStr(data, 'expectedAvailability', 160)
-        && (!data.keys().hasAny(['images']) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || data.images[0] is string)))
-        && (!data.keys().hasAny(['organizedImages']) || (data.organizedImages is list && data.organizedImages.size() <= 12 && (data.organizedImages.size() == 0 || data.organizedImages[0] is map)))
-        && (!data.keys().hasAny(['mediaMetadata']) || (data.mediaMetadata is list && data.mediaMetadata.size() <= 16 && (data.mediaMetadata.size() == 0 || data.mediaMetadata[0] is map)))
-        && optStr(data, 'videoUrl', 512)
-        && (!data.keys().hasAny(['productVideos']) || (data.productVideos is list && data.productVideos.size() <= 4 && (data.productVideos.size() == 0 || data.productVideos[0] is string)))
-        && (!data.keys().hasAny(['view360Frames']) || (data.view360Frames is list && data.view360Frames.size() <= 36 && (data.view360Frames.size() == 0 || data.view360Frames[0] is string)))
-        && (!data.keys().hasAny(['colors']) || (data.colors is list && data.colors.size() <= 16 && (data.colors.size() == 0 || data.colors[0] is string)))
-        && (!data.keys().hasAny(['variants']) || (data.variants is list && data.variants.size() <= 24 && (data.variants.size() == 0 || data.variants[0] is string)))
-        && optStr(data, 'originalSupplierDetails', 5000)
-        && (!data.keys().hasAny(['aiVisualAnalysis']) || data.aiVisualAnalysis is map)
-        && (!data.keys().hasAny(['aiGeneratedDescriptions']) || data.aiGeneratedDescriptions is map)
-        && (!data.keys().hasAny(['approvalStatus']) || data.approvalStatus in ['draft', 'approved'])
-        && optStr(data, 'approvedBy', 128)
-        && optStr(data, 'approvedAt', 40)
-        && optStr(data, 'createdBy', 128)
-        && optNum(data, 'salesCount')
-        && optNum(data, 'viewsCount')
-        && optBool(data, 'featured')
-        && optBool(data, 'isNewArrival')
         && data.published is bool
-        && optStr(data, 'seoTitle', 120)
-        && optStr(data, 'seoDescription', 320)
-        && (!data.keys().hasAny(['seo']) || data.seo is map)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('code' in data) || (data.code is string && data.code.size() <= 40))
+        && (!('categorySlug' in data) || (data.categorySlug is string && data.categorySlug.size() <= 80))
+        && (!('approvalStatus' in data) || data.approvalStatus in ['draft', 'approved'])
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128))
+        && (!('descriptionEn' in data) || (data.descriptionEn is string && data.descriptionEn.size() <= 3500))
+        && (!('descriptionUr' in data) || (data.descriptionUr is string && data.descriptionUr.size() <= 3500))
+        && (!('originalSupplierDetails' in data) || (data.originalSupplierDetails is string && data.originalSupplierDetails.size() <= 5000))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 512));
+    }
+
+    function isValidProductMetricsAndMedia(data) {
+      return (!('retailPrice' in data) || (data.retailPrice is number && data.retailPrice >= 0))
+        && (!('originalPrice' in data) || (data.originalPrice is number && data.originalPrice >= 0))
+        && (!('salePrice' in data) || (data.salePrice is number && data.salePrice >= 0))
+        && (!('stockQuantity' in data) || (data.stockQuantity is number && data.stockQuantity >= 0))
+        && (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0))
+        && (!('isPreOrder' in data) || data.isPreOrder is bool)
+        && (!('featured' in data) || data.featured is bool)
+        && (!('isNewArrival' in data) || data.isNewArrival is bool)
+        && (!('images' in data) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || data.images[0] is string)))
+        && (!('organizedImages' in data) || (data.organizedImages is list && data.organizedImages.size() <= 12 && (data.organizedImages.size() == 0 || data.organizedImages[0] is map)))
+        && (!('mediaMetadata' in data) || (data.mediaMetadata is list && data.mediaMetadata.size() <= 16 && (data.mediaMetadata.size() == 0 || data.mediaMetadata[0] is map)))
+        && (!('productVideos' in data) || (data.productVideos is list && data.productVideos.size() <= 4 && (data.productVideos.size() == 0 || data.productVideos[0] is string)))
+        && (!('view360Frames' in data) || (data.view360Frames is list && data.view360Frames.size() <= 36 && (data.view360Frames.size() == 0 || data.view360Frames[0] is string)))
+        && (!('colors' in data) || (data.colors is list && data.colors.size() <= 16 && (data.colors.size() == 0 || data.colors[0] is string)))
+        && (!('variants' in data) || (data.variants is list && data.variants.size() <= 24 && (data.variants.size() == 0 || data.variants[0] is string)))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 24 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && (!('features' in data) || (data.features is list && data.features.size() <= 24 && (data.features.size() == 0 || data.features[0] is string)));
+    }
+
+    function isValidProduct(data) {
+      return isValidProductCore(data) && isValidProductMetricsAndMedia(data);
     }
 
     function isValidTierPricing(data) {
@@ -652,20 +598,23 @@ service cloud.firestore {
     match /products/{productId} {
       allow get: if isValidId(productId) && (resource.data.published == true || isProductStaff() || isInventoryStaff());
       allow list: if resource.data.published == true || isProductStaff() || isInventoryStaff();
-      allow create: if isValidId(productId) && isProductStaff() && isValidProduct(incoming())
-        && (!incoming().keys().hasAny(['createdBy']) || incoming().createdBy == request.auth.uid)
+      allow create: if isValidId(productId)
+        && isProductStaff()
+        && (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) && isValidProduct(incoming())
-        && (
-          (existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
-          (!(existing().keys().hasAny(['createdAt']) && existing().createdAt is timestamp) && incoming().createdAt == request.time)
-        )
         && incoming().updatedAt == request.time
+        && isValidProduct(incoming());
+      allow update: if isValidId(productId)
         && (
           isProductStaff() ||
           (isInventoryStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lowStockThreshold', 'updatedAt']))
-        );
+        )
+        && incoming().updatedAt == request.time
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
+          (!('createdAt' in existing() && existing().createdAt is timestamp) && incoming().createdAt == request.time)
+        )
+        && isValidProduct(incoming());
       allow delete: if isValidId(productId) && isProductStaff();
 
       // Restricted Trade Pricing (Wholesale & Reseller)

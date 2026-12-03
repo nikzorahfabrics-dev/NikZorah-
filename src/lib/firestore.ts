@@ -388,6 +388,7 @@ export async function saveInventoryProduct(
       code?: string;
       failedField?: string;
       diagnostics?: Record<string, unknown>;
+      writeDiagnostics?: Record<string, unknown>;
     } = {};
     try {
       parsed = JSON.parse(rawText) as typeof parsed;
@@ -400,8 +401,13 @@ export async function saveInventoryProduct(
       const fieldHint = parsed.failedField ? ` (Field: ${parsed.failedField})` : '';
       const details = parsed.error || `Failed to save product (HTTP ${resp.status}).`;
       const err = new Error(`[${code}] ${details}${fieldHint}`);
-      (err as Error & { serverDiagnostics?: Record<string, unknown> }).serverDiagnostics =
-        parsed.diagnostics;
+      (err as Error & {
+        serverDiagnostics?: Record<string, unknown>;
+        writeDiagnostics?: Record<string, unknown>;
+      }).serverDiagnostics = parsed.diagnostics;
+      (err as Error & {
+        writeDiagnostics?: Record<string, unknown>;
+      }).writeDiagnostics = parsed.writeDiagnostics;
       throw err;
     }
 
@@ -411,6 +417,7 @@ export async function saveInventoryProduct(
     const firebaseCode = extractFirebaseErrorCode(err);
     const firebaseMessage = err instanceof Error ? err.message : String(err);
     const serverDiagnostics = (err as { serverDiagnostics?: Record<string, unknown> } | null)?.serverDiagnostics;
+    const writeDiagnostics = (err as { writeDiagnostics?: Record<string, unknown> } | null)?.writeDiagnostics;
     console.error('[ProductSaveError]', {
       stage: 'product_save_failed',
       firebaseCode,
@@ -424,6 +431,7 @@ export async function saveInventoryProduct(
       staffRole: diag?.staffRole ?? null,
       hasProductManagerPermission: diag?.hasProductManagerPermission ?? null,
       serverDiagnostics: serverDiagnostics ?? null,
+      writeDiagnostics: writeDiagnostics ?? null,
     });
     if (
       firebaseMessage.startsWith('[') ||
