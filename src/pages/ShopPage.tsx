@@ -1,13 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { SlidersHorizontal, LayoutGrid, List, Search, Plus } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { productMatchesCategory } from '../contexts/AppContext';
 import { ProductCard } from '../components/ProductCard';
 import { ProductCardSkeleton } from '../components/ProductCardSkeleton';
-import { QuickViewModal } from '../components/QuickViewModal';
 import { fuzzySearchProducts } from '../lib/fuzzySearch';
 import type { ProductDoc } from '../types/nikzorah';
+
+const QuickViewModal = lazy(() =>
+  import('../components/QuickViewModal').then((m) => ({ default: m.QuickViewModal }))
+);
 
 const INITIAL_PRODUCT_BATCH = 8;
 const PRODUCT_BATCH_STEP = 8;
@@ -635,7 +638,11 @@ export const ShopPage: React.FC<{
         </div>
       </div>
 
-      <QuickViewModal product={quickViewProduct} onClose={() => setQuickViewProduct(null)} />
+      {quickViewProduct && (
+        <Suspense fallback={null}>
+          <QuickViewModal product={quickViewProduct} onClose={() => setQuickViewProduct(null)} />
+        </Suspense>
+      )}
     </div>
   );
 };

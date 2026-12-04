@@ -17,15 +17,30 @@ export const MAX_IMAGE_BYTES = 18 * 1024 * 1024; // 18 MB untouched original lim
 export const MAX_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB video limit
 export const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // Safe under nginx 32M body limit
 
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.mp4', '.webm']);
+const ALLOWED_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.avif',
+  '.gif',
+  '.svg',
+  '.mp4',
+  '.webm',
+]);
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
   'image/png',
   'image/webp',
+  'image/avif',
+  'image/gif',
+  'image/svg+xml',
   'video/mp4',
   'video/webm',
 ]);
+
+const ALLOWED_UPLOAD_VARIANTS = new Set(['master', 'large', 'card', 'thumb']);
 
 export const IS_VERCEL = Boolean(process.env.VERCEL);
 export const UPLOAD_ROOT = IS_VERCEL
@@ -238,13 +253,38 @@ function sanitizeDisplayAndStem(rawName: string): { displayName: string; safeSte
   return { displayName, safeStem, ext };
 }
 
-interface MagicDetection {
+export interface MagicDetection {
   kind: 'image' | 'video';
   mimeType: string;
   canonicalExt: string;
 }
 
-function detectMagicMediaType(header: Buffer): MagicDetection | null {
+export function sanitizeSvgBuffer(input: Buffer): Buffer | null {
+  if (!input || input.length === 0 || input.includes(0x00)) {
+    return null;
+  }
+  const raw = input.toString('utf8').replace(/^\uFEFF/, '').trim();
+  if (!/<svg[\s>]/i.test(raw) || !/<\/svg\s*>/i.test(raw)) {
+    return null;
+  }
+  const cleaned = raw
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[^>]*\/?>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<object\b[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/<embed\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\b(?:href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, '')
+    .replace(/(?:javascript|vbscript):/gi, '');
+
+  if (!/<svg[\s>]/i.test(cleaned) || !/<\/svg\s*>/i.test(cleaned)) {
+    return null;
+  }
+  return Buffer.from(cleaned, 'utf8');
+}
+
+export function detectMagicMediaType(header: Buffer): MagicDetection | null {
   if (header.length < 4) return null;
 
   // PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -276,6 +316,14 @@ function detectMagicMediaType(header: Buffer): MagicDetection | null {
     return { kind: 'image', mimeType: 'image/webp', canonicalExt: '.webp' };
   }
 
+  // GIF: "GIF87a" or "GIF89a"
+  if (header.length >= 6) {
+    const gifSig = header.subarray(0, 6).toString('ascii');
+    if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+      return { kind: 'image', mimeType: 'image/gif', canonicalExt: '.gif' };
+    }
+  }
+
   // WEBM / Matroska EBML header: 1A 45 DF A3
   if (
     header[0] === 0x1a &&
@@ -286,11 +334,31 @@ function detectMagicMediaType(header: Buffer): MagicDetection | null {
     return { kind: 'video', mimeType: 'video/webm', canonicalExt: '.webm' };
   }
 
-  // MP4 / ISO Base Media: offset 4..7 == "ftyp" (or rare "moov"/"mdat"/"free"/"wide")
+  // ISO Base Media container ("ftyp"): check AVIF brands BEFORE MP4 fallback!
   if (header.length >= 12) {
     const boxType = header.subarray(4, 8).toString('ascii');
-    if (boxType === 'ftyp' || boxType === 'wide' || boxType === 'free' || boxType === 'moov') {
+    if (boxType === 'ftyp') {
+      const majorBrand = header.subarray(8, 12).toString('ascii').toLowerCase();
+      const compatWindow = header.subarray(12, Math.min(header.length, 64)).toString('ascii').toLowerCase();
+      if (
+        majorBrand === 'avif' ||
+        majorBrand === 'avis' ||
+        (majorBrand === 'mif1' && (compatWindow.includes('avif') || compatWindow.includes('avis')))
+      ) {
+        return { kind: 'image', mimeType: 'image/avif', canonicalExt: '.avif' };
+      }
       return { kind: 'video', mimeType: 'video/mp4', canonicalExt: '.mp4' };
+    }
+    if (boxType === 'wide' || boxType === 'free' || boxType === 'moov') {
+      return { kind: 'video', mimeType: 'video/mp4', canonicalExt: '.mp4' };
+    }
+  }
+
+  // SVG vector XML: UTF-8 text without NUL bytes containing <svg or <?xml ... <svg
+  if (!header.includes(0x00)) {
+    const headText = header.toString('utf8').replace(/^\uFEFF/, '').trimStart();
+    if (/^<svg(?:\s|>|$)/i.test(headText) || (/^<\?xml[\s>]/i.test(headText) && /<svg(?:\s|>|$)/i.test(headText))) {
+      return { kind: 'image', mimeType: 'image/svg+xml', canonicalExt: '.svg' };
     }
   }
 
@@ -691,6 +759,7 @@ async function finalizeTempUploadToStorage(params: {
   safeStem: string;
   sizeBytes: number;
   uid: string;
+  variant?: string;
 }): Promise<{ record: MediaIndexRecord; deduplicated: boolean }> {
   const provider = resolveActiveStorageProvider();
 
@@ -701,13 +770,36 @@ async function finalizeTempUploadToStorage(params: {
     );
   }
 
-  const existing = mediaIndex.get(params.sha256);
+  let effectiveSha256 = params.sha256;
+  let effectiveSizeBytes = params.sizeBytes;
+
+  if (params.magic.canonicalExt === '.svg') {
+    const rawSvg = await fs.promises.readFile(params.tempPath);
+    const sanitizedSvg = sanitizeSvgBuffer(rawSvg);
+    if (!sanitizedSvg) {
+      await fs.promises.unlink(params.tempPath).catch(() => {});
+      throw new Error('SVG vector file is malformed or contains unsupported executable markup.');
+    }
+    if (!sanitizedSvg.equals(rawSvg)) {
+      await fs.promises.writeFile(params.tempPath, sanitizedSvg);
+      effectiveSizeBytes = sanitizedSvg.length;
+      effectiveSha256 = crypto.createHash('sha256').update(sanitizedSvg).digest('hex');
+    }
+  }
+
+  const existing = mediaIndex.get(effectiveSha256);
+  const skipAsyncThumb =
+    params.variant === 'thumb' ||
+    params.variant === 'card' ||
+    params.magic.canonicalExt === '.svg' ||
+    params.magic.canonicalExt === '.gif';
+
   if (existing) {
     if (provider === 'local') {
       const existingOrigPath = resolveConfinedPath(ORIGINALS_DIR, existing.originalFilename);
       if (fs.existsSync(existingOrigPath)) {
         await fs.promises.unlink(params.tempPath).catch(() => {});
-        if (existing.thumbnailStatus !== 'ready') {
+        if (!skipAsyncThumb && existing.thumbnailStatus !== 'ready') {
           triggerAsyncThumbnail(existing);
         }
         logDiag('Storage upload completed', {
@@ -724,14 +816,16 @@ async function finalizeTempUploadToStorage(params: {
     }
   }
 
-  const shortHash = params.sha256.slice(0, 16);
-  const originalFilename = `${shortHash}_${params.safeStem}${params.magic.canonicalExt}`;
+  const shortHash = effectiveSha256.slice(0, 16);
+  const variantTag = params.variant && ALLOWED_UPLOAD_VARIANTS.has(params.variant) ? `${params.variant}_` : '';
+  const originalFilename = `${shortHash}_${variantTag}${params.safeStem}${params.magic.canonicalExt}`;
   const thumbFilename = `${shortHash}.webp`;
 
   logDiag('Storage upload started', {
     provider,
     storageKey: originalFilename,
-    sizeBytes: params.sizeBytes,
+    sizeBytes: effectiveSizeBytes,
+    variant: params.variant || 'default',
   });
 
   if (provider === 'vercel_blob' || provider === 'cloudinary') {
@@ -760,7 +854,7 @@ async function finalizeTempUploadToStorage(params: {
     }
 
     const record: MediaIndexRecord = {
-      hash: params.sha256,
+      hash: effectiveSha256,
       kind: params.magic.kind,
       mimeType: params.magic.mimeType,
       originalFilename,
@@ -774,7 +868,7 @@ async function finalizeTempUploadToStorage(params: {
       createdAt: new Date().toISOString(),
     };
 
-    mediaIndex.set(params.sha256, record);
+    mediaIndex.set(effectiveSha256, record);
     void persistIndexStrict().catch(() => {});
     logDiag('Storage upload completed', {
       provider,
@@ -791,7 +885,7 @@ async function finalizeTempUploadToStorage(params: {
 
   // Confirm stored file exists and has non-zero size before persisting index record
   const storedStat = await fs.promises.stat(destOriginalPath);
-  if (!storedStat.isFile() || storedStat.size !== params.sizeBytes) {
+  if (!storedStat.isFile() || storedStat.size !== effectiveSizeBytes) {
     await fs.promises.unlink(destOriginalPath).catch(() => {});
     throw new Error('Stored file integrity check failed after write.');
   }
@@ -804,27 +898,28 @@ async function finalizeTempUploadToStorage(params: {
     deduplicated: false,
   });
 
+  const localOriginalUrl = `/media/originals/${encodeURIComponent(originalFilename)}`;
   const record: MediaIndexRecord = {
-    hash: params.sha256,
+    hash: effectiveSha256,
     kind: params.magic.kind,
     mimeType: params.magic.mimeType,
     originalFilename,
     thumbFilename,
     displayName: params.displayName,
-    originalUrl: `/media/originals/${encodeURIComponent(originalFilename)}`,
-    thumbUrl: `/media/thumbs/${encodeURIComponent(thumbFilename)}`,
+    originalUrl: localOriginalUrl,
+    thumbUrl: skipAsyncThumb ? localOriginalUrl : `/media/thumbs/${encodeURIComponent(thumbFilename)}`,
     sizeBytes: storedStat.size,
-    thumbnailStatus: 'processing',
+    thumbnailStatus: skipAsyncThumb ? 'ready' : 'processing',
     uploadedByUid: params.uid,
     createdAt: new Date().toISOString(),
   };
 
-  mediaIndex.set(params.sha256, record);
+  mediaIndex.set(effectiveSha256, record);
   try {
     await persistIndexStrict();
   } catch (err) {
     // Roll back disk storage write if database/index persistence fails
-    mediaIndex.delete(params.sha256);
+    mediaIndex.delete(effectiveSha256);
     await fs.promises.unlink(destOriginalPath).catch(() => {});
     throw new Error(
       `Failed to persist media database record: ${err instanceof Error ? err.message : 'Disk index write error'}`
@@ -836,8 +931,9 @@ async function finalizeTempUploadToStorage(params: {
     url: record.originalUrl,
   });
 
-  // Generate WebP thumbnail / video poster asynchronously without delaying upload completion
-  triggerAsyncThumbnail(record);
+  if (!skipAsyncThumb) {
+    triggerAsyncThumbnail(record);
+  }
 
   return { record, deduplicated: false };
 }
@@ -934,6 +1030,16 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
 
   let fileProcessPromise: Promise<void> | null = null;
   let streamRejected = false;
+  let requestedVariant = '';
+
+  bb.on('field', (name, val) => {
+    if (name === 'variant') {
+      const candidate = String(val || '').trim().toLowerCase();
+      if (ALLOWED_UPLOAD_VARIANTS.has(candidate)) {
+        requestedVariant = candidate;
+      }
+    }
+  });
 
   bb.on('file', (fieldname, fileStream, info) => {
     if (fileSeen || (fieldname && fieldname !== 'file' && fieldname !== 'media')) {
@@ -945,7 +1051,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
     const { displayName, safeStem, ext } = sanitizeDisplayAndStem(info.filename || 'upload');
     const declaredMime = (info.mimeType || '').toLowerCase().trim();
 
-    const looksLikeImgExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext);
+    const looksLikeImgExt = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.svg'].includes(ext);
     const looksLikeVidExt = ['.mp4', '.webm'].includes(ext);
     const looksLikeImgMime = declaredMime.startsWith('image/') && ALLOWED_MIME_TYPES.has(declaredMime);
     const looksLikeVidMime = declaredMime.startsWith('video/') && ALLOWED_MIME_TYPES.has(declaredMime);
@@ -956,7 +1062,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       abortWithError(
         415,
         'UNSUPPORTED_MEDIA_TYPE',
-        `Unsupported file "${displayName}". Allowed formats: JPG, JPEG, PNG, WEBP, MP4, WEBM.`
+        `Unsupported file "${displayName}". Allowed formats: JPG, JPEG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM.`
       );
       return;
     }
@@ -982,6 +1088,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       fileName: displayName,
       declaredMime,
       maxBytes,
+      variant: requestedVariant || 'default',
     });
 
     ensureUploadDirs();
@@ -1048,13 +1155,13 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
           return;
         }
 
-        if (headerBytesLen < 32) {
-          const needed = 32 - headerBytesLen;
+        if (headerBytesLen < 512) {
+          const needed = 512 - headerBytesLen;
           const slice = chunk.subarray(0, needed);
           headerChunks.push(slice);
           headerBytesLen += slice.length;
 
-          if (headerBytesLen >= 12 && !magicVerified) {
+          if (!magicVerified && ext !== '.svg' && declaredMime !== 'image/svg+xml' && headerBytesLen >= 16) {
             const combined = Buffer.concat(headerChunks);
             magicVerified = detectMagicMediaType(combined);
             if (!magicVerified) {
@@ -1063,7 +1170,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
               abortWithError(
                 415,
                 'INVALID_FILE_SIGNATURE',
-                `Invalid file content for "${displayName}". Magic bytes do not match a valid JPG, PNG, WEBP, MP4, or WEBM file.`
+                `Invalid file content for "${displayName}". Magic bytes do not match a valid JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, or WEBM file.`
               );
               resolve();
               return;
@@ -1131,6 +1238,18 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
               resolve();
               return;
             }
+            if (
+              (expectedKind === 'image' && magicVerified.kind !== 'image') ||
+              (expectedKind === 'video' && magicVerified.kind !== 'video')
+            ) {
+              abortWithError(
+                415,
+                'MIME_EXTENSION_MISMATCH',
+                `File "${displayName}" extension/MIME (${expectedKind}) does not match actual binary signature (${magicVerified.mimeType}).`
+              );
+              resolve();
+              return;
+            }
 
             const sha256 = hasher.digest('hex');
             const currentTmp = tempPath;
@@ -1145,6 +1264,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
               safeStem,
               sizeBytes: bytesReceived,
               uid: caller!.uid,
+              variant: requestedVariant,
             });
 
             responded = true;
@@ -1611,6 +1731,12 @@ export function createMediaServingRouter(): Router {
         else if (ext === '.webm') res.setHeader('Content-Type', 'video/webm');
         else if (ext === '.png') res.setHeader('Content-Type', 'image/png');
         else if (ext === '.webp') res.setHeader('Content-Type', 'image/webp');
+        else if (ext === '.avif') res.setHeader('Content-Type', 'image/avif');
+        else if (ext === '.gif') res.setHeader('Content-Type', 'image/gif');
+        else if (ext === '.svg') {
+          res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        }
         else if (ext === '.jpg' || ext === '.jpeg') res.setHeader('Content-Type', 'image/jpeg');
       },
     })
@@ -1618,7 +1744,7 @@ export function createMediaServingRouter(): Router {
 
   router.get('/customer-temp/:filename', (req: Request, res: Response) => {
     const rawName = path.basename(String(req.params.filename || ''));
-    if (!/^[a-f0-9]{16}_[a-zA-Z0-9_-]{1,48}\.(?:jpg|jpeg|png|webp)$/i.test(rawName)) {
+    if (!/^[a-f0-9]{16}_[a-zA-Z0-9_-]{1,48}\.(?:jpg|jpeg|png|webp|avif)$/i.test(rawName)) {
       res.status(404).end();
       return;
     }
@@ -1630,7 +1756,14 @@ export function createMediaServingRouter(): Router {
         return;
       }
       const ext = path.extname(rawName).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      const mime =
+        ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.avif'
+          ? 'image/avif'
+          : 'image/jpeg';
       res.setHeader('Content-Type', mime);
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1648,8 +1781,8 @@ export function createMediaServingRouter(): Router {
 }
 
 export const MAX_CUSTOMER_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per customer inquiry photo
-const ALLOWED_CUSTOMER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-const ALLOWED_CUSTOMER_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const ALLOWED_CUSTOMER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif']);
+const ALLOWED_CUSTOMER_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/avif']);
 
 // Secure customer-facing image attachment upload for Customer AI Assistant inquiries
 export async function handleCustomerAssistantImageUpload(req: Request, res: Response): Promise<void> {
@@ -1918,7 +2051,7 @@ export async function handleMediaCleanup(req: Request, res: Response): Promise<v
   if (!caller) return;
 
   const urls = Array.isArray((req.body as { urls?: unknown })?.urls)
-    ? ((req.body as { urls: unknown[] }).urls.filter((u): u is string => typeof u === 'string').slice(0, 20))
+    ? ((req.body as { urls: unknown[] }).urls.filter((u): u is string => typeof u === 'string').slice(0, 80))
     : [];
 
   let cleanedCount = 0;
@@ -1946,9 +2079,17 @@ export async function handleMediaCleanup(req: Request, res: Response): Promise<v
   } else if (provider === 'local') {
     syncIndexFromDisk();
     for (const rawUrl of urls) {
-      if (!rawUrl.startsWith('/media/originals/')) continue;
+      if (!rawUrl.startsWith('/media/originals/') && !rawUrl.startsWith('/media/thumbs/')) continue;
       const filename = decodeURIComponent(path.basename(rawUrl));
       try {
+        if (rawUrl.startsWith('/media/thumbs/')) {
+          const confinedThumb = resolveConfinedPath(THUMBS_DIR, filename);
+          if (fs.existsSync(confinedThumb)) {
+            await fs.promises.unlink(confinedThumb).catch(() => {});
+            cleanedCount += 1;
+          }
+          continue;
+        }
         const confinedOrig = resolveConfinedPath(ORIGINALS_DIR, filename);
         if (fs.existsSync(confinedOrig)) {
           await fs.promises.unlink(confinedOrig).catch(() => {});

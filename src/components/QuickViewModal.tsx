@@ -8,6 +8,8 @@ import {
   getLocalizedProductFullDesc,
   getLocalizedProductTitle,
   getProductCardThumbUrl,
+  getProductImageSrcSet,
+  getProductVariantUrl,
 } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 
@@ -36,8 +38,11 @@ export const QuickViewModal: React.FC<{
       <div className="bg-white dark:bg-[#161D24] max-w-2xl w-full rounded-2xl overflow-hidden shadow-2xl border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-1 md:grid-cols-2">
         <div className="aspect-[3/4] bg-[#F8F9FB] dark:bg-[#1A222B]">
           <SafeImage
-            src={getProductCardThumbUrl(product) || product.images?.[0]}
+            src={getProductVariantUrl(product, product.images?.[0], 'large') || product.images?.[0]}
+            srcSet={getProductImageSrcSet(product, product.images?.[0])}
+            sizes="(max-width: 768px) 92vw, 336px"
             alt={title}
+            eager
             className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]"
           />
         </div>

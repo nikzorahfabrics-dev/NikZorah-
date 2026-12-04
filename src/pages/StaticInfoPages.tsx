@@ -66,6 +66,8 @@ export const AboutPage: React.FC = () => {
           <img
             src="/assets/images/nikzorah_studio_fabrics_1795620182206.jpg"
             alt={isUr ? 'نک زورا اسٹوڈیو فیبرکس' : 'NikZorah studio fabrics'}
+            width={800}
+            height={600}
             loading="lazy"
             decoding="async"
             className="w-full h-full object-cover"

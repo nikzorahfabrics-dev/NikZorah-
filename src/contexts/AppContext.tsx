@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -73,7 +73,7 @@ export const DEFAULT_PUBLIC_SETTINGS: PublicSettingsDoc = {
     'Discover the latest NikZorah Pakistani fabrics and refined timepieces in PKR with Cash on Delivery nationwide.',
   heroDescriptionUr:
     'نک زورا کے ساتھ خالص پاکستانی فیبرکس، ان سٹچڈ سوٹ اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔',
-  logoUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg',
+  logoUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27-160.webp',
   whatsappNumber: OFFICIAL_WHATSAPP,
   contactEmail: PUBLIC_SUPPORT_EMAIL,
   aboutUsEn:
@@ -540,13 +540,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await initializeCatalogCollections({ force, allowSeedWrites: canWrite });
   };
 
-  // Verify Firestore schema collections ('products', 'categories', 'subcategories') on startup,
-  // and seed structural categories/subcategories once verified owner signs in (with zero fake products).
+  // Seed structural categories/subcategories only when a verified owner signs in
+  // (guest visitors already load categories, subcategories, and products via subscribeStorefrontCatalog).
   useEffect(() => {
     const isVerifiedOwner = Boolean(user?.emailVerified && isAuthorizedAdminEmail(user.email));
+    if (!isVerifiedOwner) return;
     initializeCatalogCollections({
       force: false,
-      allowSeedWrites: isVerifiedOwner,
+      allowSeedWrites: true,
     }).catch(() => {});
   }, [user?.uid, user?.emailVerified, user?.email]);
 
@@ -872,10 +873,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const openAiWithPrompt = (prompt: string) => {
+  const openAiWithPrompt = useCallback((prompt: string) => {
     setAiPromptPreset(prompt);
     setAiOpen(true);
-  };
+  }, []);
 
   const logout = async () => {
     await signOut(auth);
@@ -966,73 +967,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return activeCategories.filter((c) => c.visibleOnHome !== false);
   }, [activeCategories, publicSettings.pinnedCategorySlugs]);
 
+  const featureFlags = useMemo(
+    () => resolveFeatureFlags(publicSettings.featureFlags),
+    [publicSettings.featureFlags]
+  );
+
+  const contextValue = useMemo<AppContextValue>(
+    () => ({
+      language,
+      setLanguage,
+      theme,
+      setTheme,
+      toggleTheme,
+      t,
+      user,
+      authReady,
+      refreshAuthUser,
+      userAccount,
+      privateProfile,
+      staffRole,
+      isSuperAdmin,
+      isAnyStaff,
+      hasStaffPermission,
+      isApprovedWholesale,
+      isApprovedReseller,
+      publicSettings,
+      featureFlags,
+      categories,
+      subcategories,
+      activeCategories,
+      featuredCategories,
+      collections,
+      products,
+      catalogLoading,
+      initializeCatalogSchema,
+      tierPricing,
+      banners,
+      reviews,
+      knowledgeBase,
+      cart,
+      savedForLater,
+      addToCart,
+      updateCartQty,
+      removeFromCart,
+      saveForLater,
+      moveSavedToCart,
+      removeSavedForLater,
+      clearCart,
+      wishlistIds,
+      toggleWishlist,
+      recentlyViewedIds,
+      trackProductView,
+      searchHistory,
+      addSearchHistory,
+      cartDrawerOpen,
+      setCartDrawerOpen,
+      aiOpen,
+      setAiOpen,
+      aiPromptPreset,
+      openAiWithPrompt,
+      logout,
+      toast,
+      showToast,
+      getEffectivePrice,
+      policyDocs,
+      publicationInfo,
+      cookieConsent,
+      cookieBannerOpen,
+      setCookieBannerOpen,
+      updateCookieConsent,
+    }),
+    [
+      language,
+      theme,
+      t,
+      user,
+      authReady,
+      userAccount,
+      privateProfile,
+      staffRole,
+      isSuperAdmin,
+      isAnyStaff,
+      isApprovedWholesale,
+      isApprovedReseller,
+      publicSettings,
+      featureFlags,
+      categories,
+      subcategories,
+      activeCategories,
+      featuredCategories,
+      collections,
+      products,
+      catalogLoading,
+      tierPricing,
+      banners,
+      reviews,
+      knowledgeBase,
+      cart,
+      savedForLater,
+      wishlistIds,
+      recentlyViewedIds,
+      searchHistory,
+      cartDrawerOpen,
+      aiOpen,
+      aiPromptPreset,
+      openAiWithPrompt,
+      toast,
+      policyDocs,
+      publicationInfo,
+      cookieConsent,
+      cookieBannerOpen,
+    ]
+  );
+
   return (
-    <AppContext.Provider
-      value={{
-        language,
-        setLanguage,
-        theme,
-        setTheme,
-        toggleTheme,
-        t,
-        user,
-        authReady,
-        refreshAuthUser,
-        userAccount,
-        privateProfile,
-        staffRole,
-        isSuperAdmin,
-        isAnyStaff,
-        hasStaffPermission,
-        isApprovedWholesale,
-        isApprovedReseller,
-        publicSettings,
-        featureFlags: resolveFeatureFlags(publicSettings.featureFlags),
-        categories,
-        subcategories,
-        activeCategories,
-        featuredCategories,
-        collections,
-        products,
-        catalogLoading,
-        initializeCatalogSchema,
-        tierPricing,
-        banners,
-        reviews,
-        knowledgeBase,
-        cart,
-        savedForLater,
-        addToCart,
-        updateCartQty,
-        removeFromCart,
-        saveForLater,
-        moveSavedToCart,
-        removeSavedForLater,
-        clearCart,
-        wishlistIds,
-        toggleWishlist,
-        recentlyViewedIds,
-        trackProductView,
-        searchHistory,
-        addSearchHistory,
-        cartDrawerOpen,
-        setCartDrawerOpen,
-        aiOpen,
-        setAiOpen,
-        aiPromptPreset,
-        openAiWithPrompt,
-        logout,
-        toast,
-        showToast,
-        getEffectivePrice,
-        policyDocs,
-        publicationInfo,
-        cookieConsent,
-        cookieBannerOpen,
-        setCookieBannerOpen,
-        updateCookieConsent,
-      }}
-    >
+    <AppContext.Provider value={contextValue}>
       {children}
     </AppContext.Provider>
   );

@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, ArrowRight, Layers, Pin } from 'lucide-react';
 import { productMatchesCategory, useApp } from '../contexts/AppContext';
+import { getProductVariantUrl } from '../lib/i18nHelpers';
 import type { CategoryDoc, ProductDoc } from '../types/nikzorah';
 
 export function cleanStaticAssetUrl(url?: string): string {
@@ -38,6 +38,8 @@ const LEGACY_STUDIO_IMAGES = new Set([
 
 interface MediaSource {
   webp?: string;
+  webpSrcSet?: string;
+  sizes?: string;
   src: string;
 }
 
@@ -57,24 +59,37 @@ interface SubLinkItem {
 
 const FABRICS_MEDIA: Record<string, MediaSource> = {
   hero: {
+    webpSrcSet: '/assets/aistudio/1_8ba5acf1-600.webp 600w, /assets/aistudio/1_8ba5acf1-1000.webp 1000w',
+    sizes: '(max-width: 1024px) 92vw, 560px',
     src: '/assets/aistudio/1_8ba5acf1.png',
   },
   velvetKhaddar: {
+    webp: '/assets/aistudio/01_2dfc95ec-400.webp',
     src: '/assets/aistudio/01_2dfc95ec.jpeg',
   },
   lawnPrinted: {
+    webp: '/assets/aistudio/02_1d7a7c1d-400.webp',
     src: '/assets/aistudio/02_1d7a7c1d.jpeg',
   },
 };
 
 const WATCHES_MEDIA: Record<string, MediaSource> = {
   hero: {
+    webpSrcSet:
+      '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-400.webp 400w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-600.webp 600w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-1000.webp 1000w',
+    sizes: '(max-width: 1024px) 92vw, 560px',
     src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
   goldBlack: {
+    webpSrcSet:
+      '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-400.webp 400w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-600.webp 600w',
+    sizes: '(max-width: 640px) 30vw, 180px',
     src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
   silverPair: {
+    webpSrcSet:
+      '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-400.webp 400w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-600.webp 600w',
+    sizes: '(max-width: 640px) 30vw, 180px',
     src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
   },
 };
@@ -85,21 +100,30 @@ const FABRICS_GALLERY: GalleryHighlight[] = [
     labelEn: '3 Piece & Embroidered',
     labelUr: 'تھری پیس و کڑھائی',
     to: '/fabrics?sub=embroidered-suits',
-    media: { src: '/assets/aistudio/01_2dfc95ec.jpeg' },
+    media: {
+      webp: '/assets/aistudio/01_2dfc95ec-400.webp',
+      src: '/assets/aistudio/01_2dfc95ec.jpeg',
+    },
   },
   {
     key: 'velvet-khaddar',
     labelEn: 'Velvet & Khaddar',
     labelUr: 'ویلوٹ و کھدر',
     to: '/fabrics?sub=velvet',
-    media: { src: '/assets/aistudio/03_877d4597.jpeg' },
+    media: {
+      webp: '/assets/aistudio/03_877d4597-400.webp',
+      src: '/assets/aistudio/03_877d4597.jpeg',
+    },
   },
   {
     key: 'lawn-printed',
     labelEn: 'Lawn & Prints',
     labelUr: 'لان اور پرنٹڈ',
     to: '/fabrics?sub=lawn',
-    media: { src: '/assets/aistudio/04_ddd9125e.jpeg' },
+    media: {
+      webp: '/assets/aistudio/04_ddd9125e-400.webp',
+      src: '/assets/aistudio/04_ddd9125e.jpeg',
+    },
   },
 ];
 
@@ -109,21 +133,36 @@ const WATCHES_GALLERY: GalleryHighlight[] = [
     labelEn: 'Arabic Numeral Dials',
     labelUr: 'عربک ہندسوں والے ڈائل',
     to: '/watches',
-    media: { src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
+    media: {
+      webpSrcSet:
+        '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-400.webp 400w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-600.webp 600w',
+      sizes: '(max-width: 640px) 30vw, 180px',
+      src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
+    },
   },
   {
     key: 'gold-black',
     labelEn: 'Gold & Black Dial',
     labelUr: 'گولڈ و بلیک ڈائل',
     to: '/watches?sub=luxury-watches',
-    media: { src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
+    media: {
+      webpSrcSet:
+        '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-400.webp 400w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-600.webp 600w',
+      sizes: '(max-width: 640px) 30vw, 180px',
+      src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
+    },
   },
   {
     key: 'silver-pair',
     labelEn: "Men's & Women's Steel",
     labelUr: 'مردانہ و خواتین اسٹیل',
     to: '/watches?sub=mens-watches',
-    media: { src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png' },
+    media: {
+      webpSrcSet:
+        '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-400.webp 400w, /assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4-600.webp 600w',
+      sizes: '(max-width: 640px) 30vw, 180px',
+      src: '/assets/aistudio/Black_Yin-Yang_Dial_Watch_Collage_282f2ae4.png',
+    },
   },
 ];
 
@@ -176,7 +215,10 @@ function resolveMediaSource(cat: CategoryDoc): MediaSource {
 
   if (customImg) return { src: customImg };
   if (cat.bannerUrl?.trim()) return { src: cleanStaticAssetUrl(cat.bannerUrl.trim()) };
-  return { src: '/assets/images/nikzorah_heritage_loom_1795614458485.jpg' };
+  return {
+    webp: '/assets/images/nikzorah_heritage_loom_1795614458485-800.webp',
+    src: '/assets/images/nikzorah_heritage_loom_1795614458485.jpg',
+  };
 }
 
 const LazyPromoPicture: React.FC<{
@@ -185,26 +227,35 @@ const LazyPromoPicture: React.FC<{
   fallbackTitle: string;
   aspectClass?: string;
   imgClassName?: string;
+  eager?: boolean;
 }> = ({
   media,
   alt,
   fallbackTitle,
   aspectClass = 'aspect-[4/5]',
   imgClassName = 'w-full h-full object-contain bg-[#FAF9F7] dark:bg-[#11171E] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 will-change-transform',
+  eager = false,
 }) => {
   const [failed, setFailed] = useState(false);
   const src = cleanStaticAssetUrl(media.src);
   const webp = media.webp ? cleanStaticAssetUrl(media.webp) : undefined;
+  const webpSourceSet = media.webpSrcSet || webp;
 
   return (
     <div className={`${aspectClass} bg-[#FAF9F7] dark:bg-[#11171E] overflow-hidden relative`}>
       {!failed && src ? (
         <picture className="block w-full h-full">
-          {webp && <source srcSet={webp} type="image/webp" />}
+          {webpSourceSet && (
+            <source
+              srcSet={webpSourceSet}
+              sizes={media.webpSrcSet ? media.sizes : undefined}
+              type="image/webp"
+            />
+          )}
           <img
             src={src}
             alt={alt}
-            loading="eager"
+            loading={eager ? 'eager' : 'lazy'}
             decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
@@ -248,7 +299,6 @@ export const FeaturedPicks: React.FC = () => {
     getEffectivePrice,
     t,
   } = useApp();
-  const shouldReduceMotion = useReducedMotion();
 
   const models = useMemo<PromotionalCardModel[]>(() => {
     return featuredCategories.map((cat) => {
@@ -397,14 +447,9 @@ export const FeaturedPicks: React.FC = () => {
       {flagshipModels.length > 0 && (
         <div className={`grid ${flagshipGridCols} gap-7 lg:gap-9`}>
           {flagshipModels.map((item, idx) => (
-            <motion.article
+            <article
               key={item.category.slug}
-              initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.15 }}
-              whileHover={shouldReduceMotion ? undefined : { y: -4 }}
-              transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-              className="group flex flex-col rounded-2xl overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] shadow-xs hover:shadow-xl hover:border-[#F06A28]/45 transition-shadow transition-colors duration-300"
+              className="group flex flex-col rounded-2xl overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] shadow-xs hover:shadow-xl hover:-translate-y-1 hover:border-[#F06A28]/45 transition-all duration-300"
             >
               {/* Primary Lazy-Loaded Photography */}
               <Link
@@ -522,8 +567,10 @@ export const FeaturedPicks: React.FC = () => {
                               className="group/sku flex items-center gap-2 p-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28] transition-colors bg-[#FAF9F7] dark:bg-[#11171E]"
                             >
                               <img
-                                src={prod.images?.[0] || ''}
+                                src={getProductVariantUrl(prod, prod.images?.[0], 'thumb')}
                                 alt={prodName}
+                                width={36}
+                                height={36}
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
@@ -564,7 +611,7 @@ export const FeaturedPicks: React.FC = () => {
                   </span>
                 </div>
               </div>
-            </motion.article>
+            </article>
           ))}
         </div>
       )}
@@ -581,11 +628,9 @@ export const FeaturedPicks: React.FC = () => {
           } gap-6`}
         >
           {extraModels.map((item, idx) => (
-            <motion.article
+            <article
               key={item.category.slug}
-              whileHover={shouldReduceMotion ? undefined : { y: -3 }}
-              transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-              className="group flex flex-col rounded-xl overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] shadow-xs hover:shadow-md transition-shadow duration-200"
+              className="group flex flex-col rounded-xl overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#161D24] shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
             >
               <Link to={item.to} className="block overflow-hidden">
                 <LazyPromoPicture
@@ -629,7 +674,7 @@ export const FeaturedPicks: React.FC = () => {
                   </Link>
                 </div>
               </div>
-            </motion.article>
+            </article>
           ))}
         </div>
       )}

@@ -33,8 +33,8 @@ import type { ProductDoc } from '../types/nikzorah';
 export const MAX_ASSISTANT_IMAGES = 5;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const LEGACY_BADGE_URL = '/assets/aistudio/NikZorah_Luxury_E-Commerce_Badge_532064a8.png';
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
-const ALLOWED_EXTENSION_RE = /\.(jpe?g|png|webp)$/i;
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/avif']);
+const ALLOWED_EXTENSION_RE = /\.(jpe?g|png|webp|avif)$/i;
 
 interface ChatAttachmentThumb {
   id: string;
@@ -124,18 +124,40 @@ async function optimizeImageForAssistant(
   file: File
 ): Promise<{ base64Data: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; blob: Blob }> {
   const objectUrl = URL.createObjectURL(file);
+  let bitmap: ImageBitmap | null = null;
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Unable to read image pixels. Please pick another file.'));
-      el.src = objectUrl;
-    });
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = null;
+      }
+    }
 
-    const maxEdge = 1280;
-    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    let source: CanvasImageSource;
+    let natWidth = 1;
+    let natHeight = 1;
+
+    if (bitmap) {
+      source = bitmap;
+      natWidth = bitmap.width || 1;
+      natHeight = bitmap.height || 1;
+    } else {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Unable to read image pixels. Please pick another file.'));
+        el.src = objectUrl;
+      });
+      source = img;
+      natWidth = img.naturalWidth || 1;
+      natHeight = img.naturalHeight || 1;
+    }
+
+    const maxEdge = 1200;
+    const scale = Math.min(1, maxEdge / Math.max(natWidth, natHeight));
+    const width = Math.max(1, Math.round(natWidth * scale));
+    const height = Math.max(1, Math.round(natHeight * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -145,29 +167,27 @@ async function optimizeImageForAssistant(
       throw new Error('Image canvas is unavailable in this browser.');
     }
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
+    ctx.drawImage(source, 0, 0, width, height);
 
-    const outMime: 'image/jpeg' | 'image/png' | 'image/webp' =
-      file.type.toLowerCase() === 'image/webp'
-        ? 'image/webp'
-        : file.type.toLowerCase() === 'image/png' && width * height <= 600_000
-        ? 'image/png'
-        : 'image/jpeg';
+    const outMime: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/webp';
 
-    const quality = outMime === 'image/png' ? undefined : 0.84;
-
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => {
-          if (b && b.size > 0) resolve(b);
-          else reject(new Error('Image compression failed.'));
-        },
-        outMime,
-        quality
-      );
-    });
+    let blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), outMime, 0.82)
+    );
+    let finalMime: 'image/jpeg' | 'image/png' | 'image/webp' = outMime;
+    if (!blob || blob.size === 0) {
+      finalMime = 'image/jpeg';
+      blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => {
+            if (b && b.size > 0) resolve(b);
+            else reject(new Error('Image compression failed.'));
+          },
+          'image/jpeg',
+          0.82
+        );
+      });
+    }
 
     const base64Data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -180,8 +200,9 @@ async function optimizeImageForAssistant(
       reader.readAsDataURL(blob);
     });
 
-    return { base64Data, mimeType: outMime, blob };
+    return { base64Data, mimeType: finalMime, blob };
   } finally {
+    if (bitmap) bitmap.close();
     URL.revokeObjectURL(objectUrl);
   }
 }

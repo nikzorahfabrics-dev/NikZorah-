@@ -20,10 +20,32 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use('/public/assets', express.static(path.join(distPath, 'assets')));
-    app.use('/src/assets', express.static(path.join(distPath, 'assets')));
-    app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
+    const assetStaticOpts = {
+      maxAge: '365d',
+      immutable: true,
+    };
+    app.use('/assets', express.static(path.join(distPath, 'assets'), assetStaticOpts));
+    app.use('/public/assets', express.static(path.join(distPath, 'assets'), assetStaticOpts));
+    app.use('/src/assets', express.static(path.join(distPath, 'assets'), assetStaticOpts));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(`${path.sep}index.html`) || filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          } else if (
+            /\.(js|css|webp|avif|png|jpe?g|gif|svg|woff2?)$/i.test(filePath)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/admin')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

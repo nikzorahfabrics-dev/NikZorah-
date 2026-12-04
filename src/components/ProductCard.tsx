@@ -7,6 +7,8 @@ import {
   getLocalizedProductShortDesc,
   getLocalizedProductTitle,
   getProductCardThumbUrl,
+  getProductImageSrcSet,
+  getProductVariantUrl,
 } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 import type { ProductDoc } from '../types/nikzorah';
@@ -63,21 +65,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   )?.url;
   const primaryOriginalUrl = mainOrgUrl || product.organizedImages?.[0]?.url || product.images?.[0];
   const primaryImage = getProductCardThumbUrl(product) || primaryOriginalUrl;
+  const primarySrcSet = getProductImageSrcSet(product, primaryOriginalUrl);
   const secondaryOriginalUrl =
     product.images?.find((u) => Boolean(u) && u !== primaryOriginalUrl) ||
     product.organizedImages?.find((img) => Boolean(img.url) && img.url !== primaryOriginalUrl)?.url;
-  const secondaryThumb = secondaryOriginalUrl
-    ? product.mediaMetadata?.find(
-        (m) => m.kind === 'image' && m.originalUrl === secondaryOriginalUrl && m.thumbUrl
-      )?.thumbUrl
+  const secondaryCandidate = secondaryOriginalUrl
+    ? getProductVariantUrl(product, secondaryOriginalUrl, 'card')
     : undefined;
   const secondaryImage =
-    secondaryThumb && secondaryThumb !== primaryImage
-      ? secondaryThumb
-      : secondaryOriginalUrl && secondaryOriginalUrl !== primaryImage
-      ? secondaryOriginalUrl
+    secondaryCandidate && secondaryCandidate !== primaryImage
+      ? secondaryCandidate
       : undefined;
 
+  const [showSecondary, setShowSecondary] = useState(false);
   const [selectedColor, setSelectedColor] = useState<string | undefined>(product.colors?.[0]);
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>(product.variants?.[0]);
 
@@ -132,7 +132,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
     return (
       <article className="group flex flex-col sm:flex-row bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] rounded-xl overflow-hidden hover:shadow-md transition-all">
         <Link to={`/product/${product.id}`} className="relative sm:w-52 aspect-[3/4] sm:aspect-[3/4] bg-[#F4F2EE] dark:bg-[#1A222B] shrink-0 overflow-hidden">
-          <SafeImage src={primaryImage} alt={title} showSkeleton className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]" />
+          <SafeImage
+            src={primaryImage}
+            srcSet={primarySrcSet}
+            sizes="(max-width: 640px) 92vw, 208px"
+            alt={title}
+            showSkeleton
+            className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]"
+          />
           {badge && (
             <span className={`absolute top-3 start-3 px-2 py-0.5 text-[11px] font-semibold rounded-md ${badge.cls}`}>
               {badge.label}
@@ -204,9 +211,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
 
   return (
     <article className="group flex flex-col bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] rounded-xl overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
-      <Link to={`/product/${product.id}`} className="block relative aspect-[3/4] overflow-hidden bg-[#F8F9FB] dark:bg-[#1A222B]">
+      <Link
+        to={`/product/${product.id}`}
+        onMouseEnter={() => secondaryImage && setShowSecondary(true)}
+        onFocus={() => secondaryImage && setShowSecondary(true)}
+        className="block relative aspect-[3/4] overflow-hidden bg-[#F8F9FB] dark:bg-[#1A222B]"
+      >
         <SafeImage
           src={primaryImage}
+          srcSet={primarySrcSet}
+          sizes="(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 280px"
           alt={title}
           fallbackLabel={title}
           showSkeleton
@@ -214,9 +228,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
             secondaryImage ? '' : 'group-hover:scale-[1.03]'
           }`}
         />
-        {secondaryImage && (
+        {secondaryImage && showSecondary && (
           <SafeImage
             src={secondaryImage}
+            srcSet={getProductImageSrcSet(product, secondaryOriginalUrl)}
+            sizes="(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 280px"
             alt={`${title} alternate view`}
             fallbackLabel={title}
             className="absolute inset-0 z-[2] w-full h-full object-contain object-center bg-[#F8F9FB] dark:bg-[#1A222B] opacity-0 pointer-events-none transition-all duration-500 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:scale-[1.02]"

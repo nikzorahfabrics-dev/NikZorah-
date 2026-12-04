@@ -1,7 +1,10 @@
 import React from 'react';
 import { useApp } from '../contexts/AppContext';
 
-export const DEFAULT_BRAND_LOGO_URL = '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg';
+export const DEFAULT_BRAND_LOGO_URL =
+  '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27-160.webp';
+const LEGACY_JPEG_LOGO_URL =
+  '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg';
 const LEGACY_BADGE_URL = '/assets/aistudio/NikZorah_Luxury_E-Commerce_Badge_532064a8.png';
 
 export const BrandLogo: React.FC<{
@@ -20,7 +23,9 @@ export const BrandLogo: React.FC<{
 
   const savedLogo = (publicSettings.logoUrl || '').trim();
   const logoSrc =
-    savedLogo && savedLogo !== LEGACY_BADGE_URL ? savedLogo : DEFAULT_BRAND_LOGO_URL;
+    savedLogo && savedLogo !== LEGACY_BADGE_URL && savedLogo !== LEGACY_JPEG_LOGO_URL
+      ? savedLogo
+      : DEFAULT_BRAND_LOGO_URL;
 
   return (
     <span className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
@@ -30,6 +35,9 @@ export const BrandLogo: React.FC<{
         <img
           src={logoSrc}
           alt="NikZorah"
+          width={40}
+          height={40}
+          decoding="async"
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover scale-[1.04]"
         />

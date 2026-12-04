@@ -40,30 +40,55 @@ function makeRef(prefix: string): string {
 }
 
 async function compressPhotoFallback(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 900;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas unavailable'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.72));
-      };
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.src = String(reader.result || '');
-    };
-    reader.onerror = () => reject(new Error('Failed to read image'));
-    reader.readAsDataURL(file);
-  });
+  const maxDim = 900;
+  let bitmap: ImageBitmap | null = null;
+  let objectUrl = '';
+
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    let source: CanvasImageSource;
+    let natW = 0;
+    let natH = 0;
+
+    if (bitmap) {
+      source = bitmap;
+      natW = bitmap.width || 1;
+      natH = bitmap.height || 1;
+    } else {
+      objectUrl = URL.createObjectURL(file);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Invalid image file'));
+        el.src = objectUrl;
+      });
+      source = img;
+      natW = img.naturalWidth || img.width || 1;
+      natH = img.naturalHeight || img.height || 1;
+    }
+
+    const scale = Math.min(1, maxDim / Math.max(natW, natH));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(natW * scale));
+    canvas.height = Math.max(1, Math.round(natH * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+    const webp = canvas.toDataURL('image/webp', 0.8);
+    if (webp.startsWith('data:image/webp')) return webp;
+    return canvas.toDataURL('image/jpeg', 0.78);
+  } finally {
+    if (bitmap) bitmap.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 const inputCls =

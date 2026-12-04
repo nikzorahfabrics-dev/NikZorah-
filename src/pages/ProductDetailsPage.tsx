@@ -30,6 +30,8 @@ import {
   getLocalizedProductSeo,
   getLocalizedProductShortDesc,
   getLocalizedProductTitle,
+  getProductImageSrcSet,
+  getProductVariantUrl,
 } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { ProductCard } from '../components/ProductCard';
@@ -308,7 +310,7 @@ export const ProductDetailsPage: React.FC = () => {
       code: product.code,
       nameEn: resolveCartProductNameEn(product),
       nameUr: product.title?.ur || product.nameUr,
-      imageUrl: images[0],
+      imageUrl: getProductVariantUrl(product, images[0], 'card') || images[0],
       variant: selectedVariant || product.variants?.[0],
       color: selectedColor || product.colors?.[0],
       quantity: safeQty,
@@ -381,9 +383,12 @@ export const ProductDetailsPage: React.FC = () => {
                       className="group relative aspect-[3/4] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
                     >
                       <SafeImage
-                        src={img}
+                        src={getProductVariantUrl(product, img, 'large')}
+                        srcSet={getProductImageSrcSet(product, img)}
+                        sizes="(max-width: 640px) 46vw, 340px"
                         alt={`${title} ${i + 1}`}
                         eager={i === 0}
+                        fetchPriority={i === 0 ? 'high' : undefined}
                         className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B] transition-transform duration-500 group-hover:scale-105"
                       />
                     </button>
@@ -391,25 +396,22 @@ export const ProductDetailsPage: React.FC = () => {
                 </div>
                 {images.length > 4 && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {images.slice(4).map((img, extraIdx) => {
-                      const thumbMeta = product.mediaMetadata?.find(
-                        (m) => m.kind === 'image' && m.originalUrl === img
-                      );
-                      return (
-                        <button
-                          key={extraIdx}
-                          type="button"
-                          onClick={() => setLightboxImage(img)}
-                          className="w-16 h-20 shrink-0 rounded-lg overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28]"
-                        >
-                          <SafeImage
-                            src={thumbMeta?.thumbUrl || img}
-                            alt={`${title} ${extraIdx + 5}`}
-                            className="w-full h-full object-cover"
-                          />
-                        </button>
-                      );
-                    })}
+                    {images.slice(4).map((img, extraIdx) => (
+                      <button
+                        key={extraIdx}
+                        type="button"
+                        onClick={() => setLightboxImage(img)}
+                        className="w-16 h-20 shrink-0 rounded-lg overflow-hidden border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28]"
+                      >
+                        <SafeImage
+                          src={getProductVariantUrl(product, img, 'thumb')}
+                          alt={`${title} ${extraIdx + 5}`}
+                          width={64}
+                          height={80}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -419,7 +421,15 @@ export const ProductDetailsPage: React.FC = () => {
                 onClick={() => images[0] && setLightboxImage(images[0])}
                 className="w-full aspect-[4/5] rounded-xl overflow-hidden bg-[#F7F6F4] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E]"
               >
-                <SafeImage src={images[0]} alt={title} eager className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]" />
+                <SafeImage
+                  src={getProductVariantUrl(product, images[0], 'large')}
+                  srcSet={getProductImageSrcSet(product, images[0])}
+                  sizes="(max-width: 1024px) 94vw, 660px"
+                  alt={title}
+                  eager
+                  fetchPriority="high"
+                  className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]"
+                />
               </button>
             ) : null}
 

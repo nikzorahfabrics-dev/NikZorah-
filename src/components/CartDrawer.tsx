@@ -99,6 +99,8 @@ export const CartDrawer: React.FC = () => {
                 <SafeImage
                   src={item.imageUrl}
                   alt={item.nameEn}
+                  width={80}
+                  height={96}
                   className="w-20 h-24 object-cover rounded-lg border border-[#E5E7EB] dark:border-[#26313E] shrink-0"
                 />
                 <div className="flex-1 min-w-0 flex flex-col justify-between">

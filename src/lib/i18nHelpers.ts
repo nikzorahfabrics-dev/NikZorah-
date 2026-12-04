@@ -155,17 +155,87 @@ export function getLocalizedCollectionName(
   return lang === 'ur' && col.nameUr?.trim() ? col.nameUr : col.nameEn || fallback;
 }
 
+function findMatchedMediaMeta(product: ProductDoc, targetUrl: string | undefined) {
+  if (!targetUrl || !Array.isArray(product.mediaMetadata)) return undefined;
+  return product.mediaMetadata.find(
+    (m) =>
+      m.kind === 'image' &&
+      (m.originalUrl === targetUrl ||
+        m.largeUrl === targetUrl ||
+        m.cardUrl === targetUrl ||
+        m.thumbUrl === targetUrl)
+  );
+}
+
+export function getProductVariantUrl(
+  product: ProductDoc,
+  targetUrl: string | undefined,
+  variant: 'thumb' | 'card' | 'large'
+): string {
+  const fallbackOriginal =
+    targetUrl ||
+    product.organizedImages?.find((img) => img.role === 'Main Product Image' && img.url)?.url ||
+    product.organizedImages?.[0]?.url ||
+    product.images?.[0] ||
+    '';
+
+  if (!fallbackOriginal) {
+    const firstMeta = product.mediaMetadata?.find((m) => m.kind === 'image');
+    return (
+      firstMeta?.cardUrl ||
+      firstMeta?.thumbUrl ||
+      firstMeta?.largeUrl ||
+      firstMeta?.originalUrl ||
+      ''
+    );
+  }
+
+  const meta = findMatchedMediaMeta(product, fallbackOriginal);
+  if (!meta) return fallbackOriginal;
+
+  if (variant === 'thumb') {
+    return meta.thumbUrl || meta.cardUrl || meta.largeUrl || meta.originalUrl || fallbackOriginal;
+  }
+  if (variant === 'card') {
+    return meta.cardUrl || meta.thumbUrl || meta.largeUrl || meta.originalUrl || fallbackOriginal;
+  }
+  return meta.largeUrl || meta.originalUrl || meta.cardUrl || fallbackOriginal;
+}
+
+export function getProductImageSrcSet(
+  product: ProductDoc,
+  targetUrl: string | undefined
+): string | undefined {
+  if (!targetUrl) return undefined;
+  const meta = findMatchedMediaMeta(product, targetUrl);
+  if (!meta) return undefined;
+
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  const pushEntry = (url: string | undefined, widthDescriptor: string) => {
+    const clean = url?.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    entries.push(`${clean} ${widthDescriptor}`);
+  };
+
+  pushEntry(meta.thumbUrl, '300w');
+  pushEntry(meta.cardUrl, '600w');
+  pushEntry(meta.largeUrl, '1200w');
+  pushEntry(meta.originalUrl, '1600w');
+
+  return entries.length >= 2 ? entries.join(', ') : undefined;
+}
+
 export function getProductCardThumbUrl(product: ProductDoc): string {
   const mainOrg = product.organizedImages?.find((img) => img.role === 'Main Product Image' && img.url);
   const primaryUrl = mainOrg?.url || product.organizedImages?.[0]?.url || product.images?.[0] || '';
   if (primaryUrl) {
-    const matchedMeta = product.mediaMetadata?.find(
-      (m) => m.kind === 'image' && m.originalUrl === primaryUrl && m.thumbUrl
-    );
-    return matchedMeta?.thumbUrl || primaryUrl;
+    const matchedMeta = findMatchedMediaMeta(product, primaryUrl);
+    return matchedMeta?.cardUrl || matchedMeta?.thumbUrl || matchedMeta?.largeUrl || primaryUrl;
   }
   const fallbackMeta = product.mediaMetadata?.find(
-    (m) => m.kind === 'image' && (m.thumbUrl || m.originalUrl)
+    (m) => m.kind === 'image' && (m.cardUrl || m.thumbUrl || m.originalUrl)
   );
-  return fallbackMeta?.thumbUrl || fallbackMeta?.originalUrl || '';
+  return fallbackMeta?.cardUrl || fallbackMeta?.thumbUrl || fallbackMeta?.originalUrl || '';
 }

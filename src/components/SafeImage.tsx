@@ -3,11 +3,16 @@ import { Sparkles } from 'lucide-react';
 
 interface SafeImageProps {
   src?: string;
+  srcSet?: string;
+  sizes?: string;
   alt: string;
   className?: string;
   fallbackLabel?: string;
   showSkeleton?: boolean;
   eager?: boolean;
+  fetchPriority?: 'high' | 'low' | 'auto';
+  width?: number;
+  height?: number;
 }
 
 function cleanImageUrl(url?: string): string {
@@ -30,16 +35,22 @@ function cleanImageUrl(url?: string): string {
 
 export const SafeImage: React.FC<SafeImageProps> = ({
   src,
+  srcSet,
+  sizes,
   alt,
   className = '',
   fallbackLabel,
   showSkeleton = false,
   eager = false,
+  fetchPriority,
+  width,
+  height,
 }) => {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const cleanSrc = cleanImageUrl(src);
+  const cleanSrcSet = srcSet?.trim() || undefined;
 
   useEffect(() => {
     setFailed(false);
@@ -77,10 +88,15 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       <img
         ref={imgRef}
         src={cleanSrc}
+        srcSet={cleanSrcSet}
+        sizes={cleanSrcSet ? sizes : undefined}
         alt={alt}
+        width={width}
+        height={height}
         referrerPolicy="no-referrer"
         loading={eager ? 'eager' : 'lazy'}
         decoding="async"
+        fetchPriority={fetchPriority}
         onLoad={() => setLoaded(true)}
         onError={() => {
           setFailed(true);

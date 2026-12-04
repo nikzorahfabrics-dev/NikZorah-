@@ -1,6 +1,5 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { motion } from 'motion/react';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -8,10 +7,14 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { WhatsAppButton } from './components/WhatsAppButton';
-import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { HomePage } from './pages/HomePage';
-import { CartDrawer } from './components/CartDrawer';
 
+const CookieConsentBanner = lazy(() =>
+  import('./components/CookieConsentBanner').then((m) => ({ default: m.CookieConsentBanner }))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer }))
+);
 const ShopPage = lazy(() =>
   import('./pages/ShopPage').then((m) => ({ default: m.ShopPage }))
 );
@@ -77,18 +80,13 @@ const ToastBanner: React.FC = () => {
 
 const AppShell: React.FC = () => {
   const location = useLocation();
+  const { cartDrawerOpen, cookieBannerOpen } = useApp();
   const isAdminRoute = location.pathname.startsWith('/admin');
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#1E242B] dark:bg-[#0F1419] dark:text-[#F1F5F9] pb-14 md:pb-0">
       {!isAdminRoute && <Navbar />}
-      <motion.div
-        key={location.pathname}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.2 }}
-        className="flex-1"
-      >
+      <main className="flex-1">
         <Suspense fallback={<PageLoader />}>
           <Routes>
             <Route path="/" element={<HomePage />} />
@@ -140,7 +138,7 @@ const AppShell: React.FC = () => {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
-      </motion.div>
+      </main>
       {!isAdminRoute && <Footer />}
       {!isAdminRoute && <MobileBottomNav />}
       {!isAdminRoute && (
@@ -149,8 +147,16 @@ const AppShell: React.FC = () => {
         </Suspense>
       )}
       <WhatsAppButton />
-      <CartDrawer />
-      {!isAdminRoute && <CookieConsentBanner />}
+      {cartDrawerOpen && (
+        <Suspense fallback={null}>
+          <CartDrawer />
+        </Suspense>
+      )}
+      {!isAdminRoute && cookieBannerOpen && (
+        <Suspense fallback={null}>
+          <CookieConsentBanner />
+        </Suspense>
+      )}
       <ToastBanner />
     </div>
   );

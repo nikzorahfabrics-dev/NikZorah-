@@ -20,8 +20,91 @@ export const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB chunks (well below 32 M
 export const UPLOAD_CONCURRENCY_IMAGES = 3;
 export const UPLOAD_CONCURRENCY_VIDEOS = 2;
 
-const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const ALLOWED_IMAGE_MIME = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/avif',
+  'image/gif',
+  'image/svg+xml',
+]);
 const ALLOWED_VIDEO_MIME = new Set(['video/mp4', 'video/webm']);
+export type UploadVariantName = 'master' | 'large' | 'card' | 'thumb';
+
+export function detectAnimatedGifBytes(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.length < 14) return false;
+  const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+  if (sig !== 'GIF87a' && sig !== 'GIF89a') return false;
+
+  let pos = 13;
+  const packed = bytes[10];
+  if ((packed & 0x80) !== 0) {
+    const gctSize = 3 * (1 << ((packed & 0x07) + 1));
+    pos += gctSize;
+  }
+
+  let frameCount = 0;
+  let gceCount = 0;
+
+  while (pos < bytes.length) {
+    const block = bytes[pos++];
+    if (block === 0x3b) break; // Trailer
+    if (block === 0x21) {
+      if (pos >= bytes.length) break;
+      const label = bytes[pos++];
+      if (label === 0xf9) gceCount += 1;
+      while (pos < bytes.length) {
+        const subLen = bytes[pos++];
+        if (subLen === 0) break;
+        pos += subLen;
+      }
+      if (frameCount > 1 || gceCount > 1) return true;
+      continue;
+    }
+    if (block === 0x2c) {
+      frameCount += 1;
+      if (frameCount > 1 || gceCount > 1) return true;
+      if (pos + 9 > bytes.length) break;
+      const localPacked = bytes[pos + 8];
+      pos += 9;
+      if ((localPacked & 0x80) !== 0) {
+        pos += 3 * (1 << ((localPacked & 0x07) + 1));
+      }
+      if (pos >= bytes.length) break;
+      pos += 1; // LZW minimum code size
+      while (pos < bytes.length) {
+        const subLen = bytes[pos++];
+        if (subLen === 0) break;
+        pos += subLen;
+      }
+      continue;
+    }
+    // Unknown byte: avoid infinite loop
+    break;
+  }
+
+  return frameCount > 1 || gceCount > 1;
+}
+
+export function sanitizeSvgText(rawInput: string): string | null {
+  if (!rawInput || rawInput.includes('\0')) return null;
+  const trimmed = rawInput.replace(/^\uFEFF/, '').trim();
+  if (!/<svg[\s>]/i.test(trimmed) || !/<\/svg\s*>/i.test(trimmed)) return null;
+  const cleaned = trimmed
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[^>]*\/?>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<object\b[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/<embed\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\b(?:href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, '')
+    .replace(/(?:javascript|vbscript):/gi, '');
+
+  if (!/<svg[\s>]/i.test(cleaned) || !/<\/svg\s*>/i.test(cleaned)) return null;
+  return cleaned;
+}
 
 export class UploadCancelledError extends Error {
   constructor(message = 'Upload cancelled.') {
@@ -87,11 +170,15 @@ export function validateMediaFile(
   const mime = (file.type || '').toLowerCase();
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
-  const isImg = ALLOWED_IMAGE_MIME.has(mime) || ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
+  const isImg =
+    ALLOWED_IMAGE_MIME.has(mime) || ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'svg'].includes(ext);
   const isVid = ALLOWED_VIDEO_MIME.has(mime) || ['mp4', 'webm'].includes(ext);
 
   if (expectedKind === 'image' && !isImg) {
-    return { kind: 'image', error: `Unsupported image "${file.name}". Allowed: JPG, JPEG, PNG, WEBP.` };
+    return {
+      kind: 'image',
+      error: `Unsupported image "${file.name}". Allowed: JPG, JPEG, PNG, WEBP, AVIF, GIF, SVG.`,
+    };
   }
   if (expectedKind === 'video' && !isVid) {
     return { kind: 'video', error: `Unsupported video "${file.name}". Allowed: MP4, WEBM.` };
@@ -99,7 +186,7 @@ export function validateMediaFile(
   if (!isImg && !isVid) {
     return {
       kind: 'image',
-      error: `Unsupported file "${file.name}". Allowed: JPG, JPEG, PNG, WEBP, MP4, WEBM.`,
+      error: `Unsupported file "${file.name}". Allowed: JPG, JPEG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM.`,
     };
   }
 
@@ -129,59 +216,111 @@ interface ImageDerivatives {
   visionDataUrl: string;
 }
 
+async function decodeOrientationAwareSource(file: File): Promise<{
+  width: number;
+  height: number;
+  drawTo: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  cleanup: () => void;
+}> {
+  let bitmap: ImageBitmap | null = null;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch {
+      bitmap = null;
+    }
+  }
+  if (bitmap) {
+    const bm = bitmap;
+    return {
+      width: bm.width || 1,
+      height: bm.height || 1,
+      drawTo: (ctx, w, h) => ctx.drawImage(bm, 0, 0, w, h),
+      cleanup: () => bm.close(),
+    };
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error(`Unable to decode image "${file.name}".`));
+      el.src = objectUrl;
+    });
+    return {
+      width: img.naturalWidth || img.width || 800,
+      height: img.naturalHeight || img.height || 800,
+      drawTo: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+      cleanup: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
 async function generateImageDerivatives(file: File): Promise<ImageDerivatives> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error(`Unable to decode image "${file.name}".`));
+  const mime = (file.type || '').toLowerCase();
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (mime === 'image/svg+xml' || ext === 'svg') {
+    const dataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+    return {
+      width: 800,
+      height: 800,
+      localThumbUrl: dataUrl,
+      visionDataUrl: '',
     };
-    img.onload = () => {
-      try {
-        const naturalWidth = img.naturalWidth || img.width || 800;
-        const naturalHeight = img.naturalHeight || img.height || 800;
+  }
 
-        const visionScale = Math.min(1, 960 / Math.max(naturalWidth, naturalHeight));
-        const vw = Math.max(1, Math.round(naturalWidth * visionScale));
-        const vh = Math.max(1, Math.round(naturalHeight * visionScale));
-        const visionCanvas = document.createElement('canvas');
-        visionCanvas.width = vw;
-        visionCanvas.height = vh;
-        const vCtx = visionCanvas.getContext('2d');
-        let visionDataUrl = '';
-        if (vCtx) {
-          vCtx.drawImage(img, 0, 0, vw, vh);
-          visionDataUrl = visionCanvas.toDataURL('image/jpeg', 0.84);
-        }
+  const decoded = await decodeOrientationAwareSource(file);
+  try {
+    const naturalWidth = decoded.width;
+    const naturalHeight = decoded.height;
 
-        const thumbScale = Math.min(1, 320 / Math.max(naturalWidth, naturalHeight));
-        const tw = Math.max(1, Math.round(naturalWidth * thumbScale));
-        const th = Math.max(1, Math.round(naturalHeight * thumbScale));
-        const thumbCanvas = document.createElement('canvas');
-        thumbCanvas.width = tw;
-        thumbCanvas.height = th;
-        const tCtx = thumbCanvas.getContext('2d');
-        let localThumbUrl = '';
-        if (tCtx) {
-          tCtx.drawImage(img, 0, 0, tw, th);
-          localThumbUrl = thumbCanvas.toDataURL('image/webp', 0.8);
-        }
+    const visionScale = Math.min(1, 960 / Math.max(naturalWidth, naturalHeight));
+    const vw = Math.max(1, Math.round(naturalWidth * visionScale));
+    const vh = Math.max(1, Math.round(naturalHeight * visionScale));
+    const visionCanvas = document.createElement('canvas');
+    visionCanvas.width = vw;
+    visionCanvas.height = vh;
+    const vCtx = visionCanvas.getContext('2d');
+    let visionDataUrl = '';
+    if (vCtx) {
+      decoded.drawTo(vCtx, vw, vh);
+      visionDataUrl = visionCanvas.toDataURL('image/jpeg', 0.84);
+    }
 
-        resolve({
-          width: naturalWidth,
-          height: naturalHeight,
-          localThumbUrl,
-          visionDataUrl,
-        });
-      } catch (err) {
-        reject(err);
-      } finally {
-        URL.revokeObjectURL(objectUrl);
-      }
+    const thumbScale = Math.min(1, 300 / Math.max(naturalWidth, naturalHeight));
+    const tw = Math.max(1, Math.round(naturalWidth * thumbScale));
+    const th = Math.max(1, Math.round(naturalHeight * thumbScale));
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = tw;
+    thumbCanvas.height = th;
+    const tCtx = thumbCanvas.getContext('2d');
+    let localThumbUrl = '';
+    if (tCtx) {
+      decoded.drawTo(tCtx, tw, th);
+      const webpUrl = thumbCanvas.toDataURL('image/webp', 0.78);
+      localThumbUrl = webpUrl.startsWith('data:image/webp')
+        ? webpUrl
+        : thumbCanvas.toDataURL('image/png');
+    }
+
+    return {
+      width: naturalWidth,
+      height: naturalHeight,
+      localThumbUrl,
+      visionDataUrl,
     };
-    img.src = objectUrl;
-  });
+  } finally {
+    decoded.cleanup();
+  }
 }
 
 export async function createImageVisionDataUrlFromUrl(imageUrl: string): Promise<string> {
@@ -601,6 +740,209 @@ function isVercelHostedOrigin(): boolean {
   return host.endsWith('.vercel.app') || host.endsWith('.vercel.sh') || !host.endsWith('.run.app');
 }
 
+async function renderWebpVariant(
+  decoded: {
+    width: number;
+    height: number;
+    drawTo: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  },
+  sourceFile: File,
+  maxSide: number,
+  initialQuality: number,
+  maxBytes: number,
+  variantName: UploadVariantName
+): Promise<File> {
+  const cleanBase = sourceFile.name.replace(/\.[^.]+$/, '') || 'image';
+  const scale = Math.min(1, maxSide / Math.max(decoded.width, decoded.height));
+  const targetW = Math.max(1, Math.round(decoded.width * scale));
+  const targetH = Math.max(1, Math.round(decoded.height * scale));
+  const qualities = [initialQuality, Math.max(0.7, initialQuality - 0.06), 0.66];
+
+  for (let i = 0; i < qualities.length; i++) {
+    const dimFactor = i === qualities.length - 1 && targetW > 640 ? 0.85 : 1;
+    const w = Math.max(1, Math.round(targetW * dimFactor));
+    const h = Math.max(1, Math.round(targetH * dimFactor));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) break;
+    ctx.clearRect(0, 0, w, h);
+    decoded.drawTo(ctx, w, h);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/webp', qualities[i])
+    );
+    if (!blob || blob.size === 0) break;
+
+    // Prevent bloat: if source already is an ultra-compact WebP/AVIF at <= target dimension & smaller bytes, keep source
+    if (
+      scale === 1 &&
+      (sourceFile.type === 'image/webp' || sourceFile.type === 'image/avif') &&
+      blob.size >= sourceFile.size &&
+      sourceFile.size <= maxBytes
+    ) {
+      return sourceFile;
+    }
+
+    if (blob.size <= maxBytes || i === qualities.length - 1) {
+      return new File([blob], `${cleanBase}_${variantName}.webp`, { type: 'image/webp' });
+    }
+  }
+  return sourceFile;
+}
+
+interface PreparedImageVariants {
+  isPassthrough: boolean;
+  passthruReason?: 'svg' | 'animated-gif';
+  width: number;
+  height: number;
+  originalSizeBytes: number;
+  localThumbUrl: string;
+  visionDataUrl: string;
+  thumbFile: File;
+  cardFile: File;
+  largeFile: File;
+  masterFile: File;
+}
+
+async function prepareCompressedImageVariants(
+  file: File,
+  onCompressionProgress?: (pct: number) => void
+): Promise<PreparedImageVariants> {
+  onCompressionProgress?.(8);
+  const mime = (file.type || '').toLowerCase();
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+  // 1. SVG vector handling — never raster-compress; sanitize executable tags instead
+  if (mime === 'image/svg+xml' || ext === 'svg') {
+    const rawSvg = await file.text();
+    const cleanedSvg = sanitizeSvgText(rawSvg);
+    if (!cleanedSvg) {
+      throw new Error(`SVG "${file.name}" is malformed or contains unsupported markup.`);
+    }
+    const cleanFile = new File(
+      [cleanedSvg],
+      file.name.toLowerCase().endsWith('.svg') ? file.name : `${file.name}.svg`,
+      { type: 'image/svg+xml' }
+    );
+    onCompressionProgress?.(100);
+    return {
+      isPassthrough: true,
+      passthruReason: 'svg',
+      width: 800,
+      height: 800,
+      originalSizeBytes: file.size,
+      localThumbUrl: URL.createObjectURL(cleanFile),
+      visionDataUrl: '',
+      thumbFile: cleanFile,
+      cardFile: cleanFile,
+      largeFile: cleanFile,
+      masterFile: cleanFile,
+    };
+  }
+
+  // 2. GIF handling — preserve animated GIF untouched; compress single-frame GIF cleanly
+  if (mime === 'image/gif' || ext === 'gif') {
+    const headBytes = new Uint8Array(await file.arrayBuffer());
+    if (detectAnimatedGifBytes(headBytes)) {
+      if (file.size > SERVERLESS_SAFE_IMAGE_BYTES && isVercelHostedOrigin()) {
+        throw new Error(
+          `Animated GIF "${file.name}" (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds serverless limit (3.6 MB).`
+        );
+      }
+      const dims = await decodeOrientationAwareSource(file)
+        .then((d) => {
+          const out = { width: d.width, height: d.height };
+          d.cleanup();
+          return out;
+        })
+        .catch(() => ({ width: 800, height: 800 }));
+      onCompressionProgress?.(100);
+      return {
+        isPassthrough: true,
+        passthruReason: 'animated-gif',
+        width: dims.width,
+        height: dims.height,
+        originalSizeBytes: file.size,
+        localThumbUrl: URL.createObjectURL(file),
+        visionDataUrl: '',
+        thumbFile: file,
+        cardFile: file,
+        largeFile: file,
+        masterFile: file,
+      };
+    }
+  }
+
+  // 3. Static raster image — EXIF-oriented decode + WebP multi-variant compression
+  onCompressionProgress?.(22);
+  const decoded = await decodeOrientationAwareSource(file);
+  try {
+    const w0 = decoded.width;
+    const h0 = decoded.height;
+    const maxDim = Math.max(w0, h0);
+
+    // Vision + instant local preview
+    const vScale = Math.min(1, 960 / maxDim);
+    const vCanvas = document.createElement('canvas');
+    vCanvas.width = Math.max(1, Math.round(w0 * vScale));
+    vCanvas.height = Math.max(1, Math.round(h0 * vScale));
+    const vCtx = vCanvas.getContext('2d');
+    let visionDataUrl = '';
+    if (vCtx) {
+      decoded.drawTo(vCtx, vCanvas.width, vCanvas.height);
+      visionDataUrl = vCanvas.toDataURL('image/jpeg', 0.84);
+    }
+    onCompressionProgress?.(40);
+
+    const thumbFile = await renderWebpVariant(decoded, file, 300, 0.78, 120 * 1024, 'thumb');
+    const localThumbUrl = URL.createObjectURL(thumbFile);
+    onCompressionProgress?.(58);
+
+    const cardFile = await renderWebpVariant(decoded, file, 600, 0.82, 450 * 1024, 'card');
+    onCompressionProgress?.(76);
+
+    const largeFile = await renderWebpVariant(
+      decoded,
+      file,
+      1200,
+      0.83,
+      Math.min(1.4 * 1024 * 1024, SERVERLESS_SAFE_IMAGE_BYTES),
+      'large'
+    );
+    onCompressionProgress?.(90);
+
+    const masterFile =
+      maxDim > 1200
+        ? await renderWebpVariant(
+            decoded,
+            file,
+            2048,
+            0.84,
+            Math.min(CLIENT_TARGET_IMAGE_BYTES, SERVERLESS_SAFE_IMAGE_BYTES),
+            'master'
+          )
+        : largeFile;
+
+    onCompressionProgress?.(100);
+    return {
+      isPassthrough: false,
+      width: w0,
+      height: h0,
+      originalSizeBytes: file.size,
+      localThumbUrl,
+      visionDataUrl,
+      thumbFile,
+      cardFile,
+      largeFile,
+      masterFile,
+    };
+  } finally {
+    decoded.cleanup();
+  }
+}
+
 async function optimizeImageUnderBytes(
   file: File,
   targetBytes = CLIENT_TARGET_IMAGE_BYTES
@@ -608,54 +950,15 @@ async function optimizeImageUnderBytes(
   if (file.size <= CLIENT_FAST_IMAGE_THRESHOLD_BYTES && file.type === 'image/webp') {
     return file;
   }
-  return new Promise((resolve) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(file);
-    };
-    img.onload = async () => {
-      try {
-        const w0 = img.naturalWidth || img.width || 1200;
-        const h0 = img.naturalHeight || img.height || 1200;
-        const maxSide = 2048;
-        const baseScale = Math.min(1, maxSide / Math.max(w0, h0));
-        const qualities = [0.85, 0.78, 0.72, 0.65];
-
-        for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
-          const dimFactor = qIdx === 3 ? 0.8 : 1;
-          const w = Math.max(1, Math.round(w0 * baseScale * dimFactor));
-          const h = Math.max(1, Math.round(h0 * baseScale * dimFactor));
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) break;
-          ctx.drawImage(img, 0, 0, w, h);
-
-          const blob = await new Promise<Blob | null>((res) =>
-            canvas.toBlob((b) => res(b), 'image/webp', qualities[qIdx])
-          );
-          if (blob && (blob.size <= targetBytes || qIdx === qualities.length - 1)) {
-            if (file.size <= SERVERLESS_SAFE_IMAGE_BYTES && blob.size >= file.size) {
-              resolve(file);
-              return;
-            }
-            const cleanBase = file.name.replace(/\.[^.]+$/, '') || 'image';
-            resolve(new File([blob], `${cleanBase}.webp`, { type: 'image/webp' }));
-            return;
-          }
-        }
-        resolve(file);
-      } catch {
-        resolve(file);
-      } finally {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-    img.src = objectUrl;
-  });
+  let decoded: Awaited<ReturnType<typeof decodeOrientationAwareSource>> | null = null;
+  try {
+    decoded = await decodeOrientationAwareSource(file);
+    return await renderWebpVariant(decoded, file, 2048, 0.84, targetBytes, 'master');
+  } catch {
+    return file;
+  } finally {
+    decoded?.cleanup();
+  }
 }
 
 async function tryCheckDuplicateMedia(
@@ -715,13 +1018,15 @@ async function uploadSingleRequestWithAuthRetry(
   kind: 'image' | 'video',
   options: {
     role?: ProductImageRole;
+    variant?: UploadVariantName;
+    skipRecompress?: boolean;
     signal?: AbortSignal;
     onProgress?: (transferred: number, total: number, pct: number, speedBytesPerSec: number) => void;
     onStageChange?: (stage: 'uploading' | 'processing') => void;
   }
 ): Promise<NormalizedBackendMediaData & { deduplicated: boolean }> {
   let uploadCandidate = file;
-  if (kind === 'image' && file.size > CLIENT_FAST_IMAGE_THRESHOLD_BYTES) {
+  if (!options.skipRecompress && kind === 'image' && file.size > CLIENT_FAST_IMAGE_THRESHOLD_BYTES) {
     uploadCandidate = await optimizeImageUnderBytes(file, CLIENT_TARGET_IMAGE_BYTES);
     if (uploadCandidate.size > SERVERLESS_SAFE_IMAGE_BYTES) {
       uploadCandidate = await optimizeImageUnderBytes(uploadCandidate, SERVERLESS_SAFE_IMAGE_BYTES);
@@ -732,6 +1037,7 @@ async function uploadSingleRequestWithAuthRetry(
     const fd = new FormData();
     fd.append('kind', kind);
     if (options.role) fd.append('role', options.role);
+    if (options.variant) fd.append('variant', options.variant);
     fd.append('file', targetFile, targetFile.name);
     return fd;
   };
@@ -924,6 +1230,8 @@ async function uploadMediaAdaptive(
   kind: 'image' | 'video',
   options: {
     role?: ProductImageRole;
+    variant?: UploadVariantName;
+    skipRecompress?: boolean;
     signal?: AbortSignal;
     onProgress?: (transferred: number, total: number, pct: number, speedBytesPerSec: number) => void;
     onStageChange?: (stage: 'uploading' | 'processing') => void;
@@ -955,6 +1263,8 @@ async function uploadMediaAdaptive(
 
 export interface UploadedImageResult {
   originalUrl: string;
+  largeUrl: string;
+  cardUrl: string;
   thumbUrl: string;
   visionDataUrl: string;
   hash: string;
@@ -962,7 +1272,12 @@ export interface UploadedImageResult {
   width: number;
   height: number;
   sizeBytes: number;
+  largeSizeBytes: number;
+  cardSizeBytes: number;
   thumbSizeBytes: number;
+  originalSizeBytes: number;
+  optimizedSizeBytes: number;
+  savedPercent: number;
   uploadMs: number;
   mimeType: string;
   metadata: ProductMediaMetadataItem;
@@ -976,80 +1291,227 @@ export async function processAndUploadProductImage(
     actorUid?: string;
     signal?: AbortSignal;
     onProgress?: (bytesTransferred: number, totalBytes: number, pct: number, speedBytesPerSec: number) => void;
-    onStageChange?: (stage: 'uploading' | 'processing') => void;
+    onCompressionProgress?: (pct: number) => void;
+    onStageChange?: (stage: 'compressing' | 'uploading' | 'processing') => void;
     onThumbReady?: (localThumbUrl: string, visionDataUrl: string) => void;
   }
 ): Promise<UploadedImageResult> {
   const startedAt = performance.now();
+  const uploadedSiblingUrls: string[] = [];
 
   try {
-    const derivativesPromise = generateImageDerivatives(file)
-      .then((d) => {
-        if (d.localThumbUrl) {
-          options.onThumbReady?.(d.localThumbUrl, d.visionDataUrl);
-        }
-        return d;
-      })
-      .catch(() => ({
-        width: 0,
-        height: 0,
-        localThumbUrl: '',
-        visionDataUrl: '',
-      }));
+    options.onStageChange?.('compressing');
+    const prepared = await prepareCompressedImageVariants(file, (pct) => {
+      options.onCompressionProgress?.(pct);
+    });
 
-    const [uploaded, derivatives] = await Promise.all([
-      uploadMediaAdaptive(file, 'image', {
+    if (prepared.localThumbUrl) {
+      options.onThumbReady?.(prepared.localThumbUrl, prepared.visionDataUrl);
+    }
+
+    if (options.signal?.aborted) {
+      throw new UploadCancelledError('Upload cancelled by user.');
+    }
+
+    options.onStageChange?.('uploading');
+
+    if (prepared.isPassthrough) {
+      const uploaded = await uploadMediaAdaptive(prepared.masterFile, 'image', {
         role: options.role,
+        variant: 'master',
+        skipRecompress: true,
         signal: options.signal,
         onProgress: options.onProgress,
-        onStageChange: options.onStageChange,
-      }),
-      derivativesPromise,
+        onStageChange: (st) => options.onStageChange?.(st),
+      });
+      uploadedSiblingUrls.push(uploaded.originalUrl);
+
+      const uploadMs = Math.round(performance.now() - startedAt);
+      const finalBytes = uploaded.sizeBytes || prepared.masterFile.size;
+      const savedPercent =
+        prepared.originalSizeBytes > 0
+          ? Math.max(0, Math.round(((prepared.originalSizeBytes - finalBytes) / prepared.originalSizeBytes) * 100))
+          : 0;
+
+      void recordPerformanceMetric({
+        metricType: 'image_upload',
+        fileType: uploaded.mimeType || file.type || 'image/svg+xml',
+        bytesOriginal: prepared.originalSizeBytes,
+        bytesOptimized: finalBytes,
+        durationMs: uploadMs,
+        cacheHit: Boolean(uploaded.deduplicated),
+        success: true,
+        actorUid: options.actorUid,
+      });
+
+      return {
+        originalUrl: uploaded.originalUrl,
+        largeUrl: uploaded.originalUrl,
+        cardUrl: uploaded.originalUrl,
+        thumbUrl: uploaded.thumbUrl || uploaded.originalUrl,
+        visionDataUrl: prepared.visionDataUrl,
+        hash: uploaded.hash,
+        deduplicated: Boolean(uploaded.deduplicated),
+        width: prepared.width,
+        height: prepared.height,
+        sizeBytes: finalBytes,
+        largeSizeBytes: finalBytes,
+        cardSizeBytes: finalBytes,
+        thumbSizeBytes: finalBytes,
+        originalSizeBytes: prepared.originalSizeBytes,
+        optimizedSizeBytes: finalBytes,
+        savedPercent,
+        uploadMs,
+        mimeType: uploaded.mimeType || prepared.masterFile.type || 'image/webp',
+        metadata: {
+          id: options.id,
+          kind: 'image',
+          originalUrl: uploaded.originalUrl,
+          largeUrl: uploaded.originalUrl,
+          cardUrl: uploaded.originalUrl,
+          thumbUrl: uploaded.thumbUrl || uploaded.originalUrl,
+          hash: uploaded.hash,
+          width: prepared.width || undefined,
+          height: prepared.height || undefined,
+          sizeBytes: finalBytes,
+          largeSizeBytes: finalBytes,
+          cardSizeBytes: finalBytes,
+          thumbSizeBytes: finalBytes,
+          originalSizeBytes: prepared.originalSizeBytes,
+          optimizedSizeBytes: finalBytes,
+          savedPercent,
+          uploadMs,
+          mimeType: uploaded.mimeType || prepared.masterFile.type,
+          role: options.role || 'Other Images',
+        },
+      };
+    }
+
+    // Upload responsive variants; reuse large as master when source max dimension <= 1200px
+    const needDistinctMaster = prepared.masterFile !== prepared.largeFile;
+    const totalUploadBytes =
+      prepared.thumbFile.size +
+      prepared.cardFile.size +
+      prepared.largeFile.size +
+      (needDistinctMaster ? prepared.masterFile.size : 0);
+
+    const variantTransferred: Record<UploadVariantName, number> = {
+      thumb: 0,
+      card: 0,
+      large: 0,
+      master: 0,
+    };
+
+    const reportCombinedProgress = (
+      variant: UploadVariantName,
+      loaded: number,
+      speedBytesPerSec: number
+    ) => {
+      variantTransferred[variant] = loaded;
+      const sumLoaded = Math.min(
+        totalUploadBytes,
+        variantTransferred.thumb +
+          variantTransferred.card +
+          variantTransferred.large +
+          variantTransferred.master
+      );
+      const pct = totalUploadBytes > 0 ? Math.min(100, Math.round((sumLoaded / totalUploadBytes) * 100)) : 0;
+      options.onProgress?.(sumLoaded, totalUploadBytes, pct, speedBytesPerSec);
+    };
+
+    const uploadVariant = async (variant: UploadVariantName, target: File) => {
+      const res = await uploadMediaAdaptive(target, 'image', {
+        role: options.role,
+        variant,
+        skipRecompress: true,
+        signal: options.signal,
+        onProgress: (loaded, _t, _p, spd) => reportCombinedProgress(variant, loaded, spd),
+      });
+      uploadedSiblingUrls.push(res.originalUrl);
+      return res;
+    };
+
+    const [thumbUp, cardUp, largeUp] = await Promise.all([
+      uploadVariant('thumb', prepared.thumbFile),
+      uploadVariant('card', prepared.cardFile),
+      uploadVariant('large', prepared.largeFile),
     ]);
 
+    const masterUp = needDistinctMaster
+      ? await uploadVariant('master', prepared.masterFile)
+      : largeUp;
+
+    options.onStageChange?.('processing');
+
     const uploadMs = Math.round(performance.now() - startedAt);
-    const resolvedThumb = uploaded.thumbUrl || uploaded.originalUrl;
-    const thumbBytes = uploaded.thumbSizeBytes || 0;
+    const optimizedMasterBytes = masterUp.sizeBytes || prepared.masterFile.size;
+    const cardBytes = cardUp.sizeBytes || prepared.cardFile.size;
+    const largeBytes = largeUp.sizeBytes || prepared.largeFile.size;
+    const thumbBytes = thumbUp.sizeBytes || prepared.thumbFile.size;
+    const savedPercent =
+      prepared.originalSizeBytes > 0
+        ? Math.max(
+            0,
+            Math.round(((prepared.originalSizeBytes - optimizedMasterBytes) / prepared.originalSizeBytes) * 100)
+          )
+        : 0;
 
     void recordPerformanceMetric({
       metricType: 'image_upload',
-      fileType: uploaded.mimeType || file.type || 'image/jpeg',
-      bytesOriginal: uploaded.sizeBytes || file.size,
-      bytesOptimized: thumbBytes,
+      fileType: masterUp.mimeType || 'image/webp',
+      bytesOriginal: prepared.originalSizeBytes,
+      bytesOptimized: optimizedMasterBytes,
       durationMs: uploadMs,
-      cacheHit: Boolean(uploaded.deduplicated),
+      cacheHit: Boolean(masterUp.deduplicated),
       success: true,
       actorUid: options.actorUid,
     });
 
     return {
-      originalUrl: uploaded.originalUrl,
-      thumbUrl: resolvedThumb,
-      visionDataUrl: derivatives.visionDataUrl,
-      hash: uploaded.hash,
-      deduplicated: Boolean(uploaded.deduplicated),
-      width: derivatives.width,
-      height: derivatives.height,
-      sizeBytes: uploaded.sizeBytes || file.size,
+      originalUrl: masterUp.originalUrl,
+      largeUrl: largeUp.originalUrl,
+      cardUrl: cardUp.originalUrl,
+      thumbUrl: thumbUp.originalUrl,
+      visionDataUrl: prepared.visionDataUrl,
+      hash: masterUp.hash,
+      deduplicated: Boolean(masterUp.deduplicated),
+      width: prepared.width,
+      height: prepared.height,
+      sizeBytes: optimizedMasterBytes,
+      largeSizeBytes: largeBytes,
+      cardSizeBytes: cardBytes,
       thumbSizeBytes: thumbBytes,
+      originalSizeBytes: prepared.originalSizeBytes,
+      optimizedSizeBytes: optimizedMasterBytes,
+      savedPercent,
       uploadMs,
-      mimeType: uploaded.mimeType || file.type || 'image/jpeg',
+      mimeType: masterUp.mimeType || 'image/webp',
       metadata: {
         id: options.id,
         kind: 'image',
-        originalUrl: uploaded.originalUrl,
-        thumbUrl: resolvedThumb,
-        hash: uploaded.hash,
-        width: derivatives.width || undefined,
-        height: derivatives.height || undefined,
-        sizeBytes: uploaded.sizeBytes || file.size,
-        thumbSizeBytes: thumbBytes || undefined,
+        originalUrl: masterUp.originalUrl,
+        largeUrl: largeUp.originalUrl,
+        cardUrl: cardUp.originalUrl,
+        thumbUrl: thumbUp.originalUrl,
+        hash: masterUp.hash,
+        width: prepared.width || undefined,
+        height: prepared.height || undefined,
+        sizeBytes: optimizedMasterBytes,
+        largeSizeBytes: largeBytes,
+        cardSizeBytes: cardBytes,
+        thumbSizeBytes: thumbBytes,
+        originalSizeBytes: prepared.originalSizeBytes,
+        optimizedSizeBytes: optimizedMasterBytes,
+        savedPercent,
         uploadMs,
-        mimeType: uploaded.mimeType || file.type || 'image/jpeg',
+        mimeType: masterUp.mimeType || 'image/webp',
         role: options.role || 'Other Images',
       },
     };
   } catch (err) {
+    if (uploadedSiblingUrls.length > 0) {
+      void cleanupOrphanedProductMedia(auth.currentUser, uploadedSiblingUrls);
+    }
     const uploadMs = Math.round(performance.now() - startedAt);
     const msg = err instanceof Error ? err.message : 'Image upload failed.';
     if (!(err instanceof UploadCancelledError)) {

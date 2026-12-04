@@ -1078,6 +1078,12 @@ export const AdminProductsTab: React.FC<{
         (p.images || []).forEach((u) => u && otherUrls.add(u));
         if (p.videoUrl) otherUrls.add(p.videoUrl);
         (p.productVideos || []).forEach((u) => u && otherUrls.add(u));
+        (p.mediaMetadata || []).forEach((m) => {
+          if (m.originalUrl) otherUrls.add(m.originalUrl);
+          if (m.largeUrl) otherUrls.add(m.largeUrl);
+          if (m.cardUrl) otherUrls.add(m.cardUrl);
+          if (m.thumbUrl) otherUrls.add(m.thumbUrl);
+        });
       }
       const orphanUrls: string[] = [];
       if (target) {
@@ -1085,6 +1091,11 @@ export const AdminProductsTab: React.FC<{
           ...(target.images || []),
           ...(target.videoUrl ? [target.videoUrl] : []),
           ...(target.productVideos || []),
+          ...(target.mediaMetadata || []).flatMap((m) =>
+            [m.originalUrl, m.largeUrl, m.cardUrl, m.thumbUrl].filter(
+              (u): u is string => Boolean(u)
+            )
+          ),
         ];
         for (const u of candidateUrls) {
           if (u && !otherUrls.has(u)) orphanUrls.push(u);
@@ -1116,8 +1127,8 @@ export const AdminProductsTab: React.FC<{
           </h2>
           <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] mt-0.5">
             {isUr
-              ? 'قیمت اور اسٹاک فوری اپ ڈیٹ کریں، اسٹیٹس تبدیل کریں، یا AI پروڈکٹ مینیجر میں ترمیم کے لیے کھولیں۔'
-              : 'Update prices & stock inline, toggle visibility, or open any product in AI Product Manager to replace media and edit specs.'}
+              ? 'اسٹاک فوری اپ ڈیٹ کریں، اسٹیٹس تبدیل کریں، یا قیمت، میڈیا اور تفصیلات میں ترمیم کے لیے AI پروڈکٹ مینیجر کھولیں۔'
+              : 'Update stock inline, toggle visibility, or open any product in AI Product Manager to edit price, media, and specs.'}
           </p>
         </div>
         {onAddNewProduct && (
@@ -1319,7 +1330,7 @@ export const AdminProductsTab: React.FC<{
             })}
             {filteredProducts.length === 0 && (
               <tr>
-                <td colSpan={7} className="p-8 text-center text-[#64748B]">
+                <td colSpan={6} className="p-8 text-center text-[#64748B]">
                   {allProducts.length === 0 ? (
                     <div className="space-y-3">
                       <p>

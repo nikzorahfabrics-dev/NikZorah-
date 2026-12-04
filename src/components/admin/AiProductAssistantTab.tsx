@@ -43,6 +43,7 @@ import {
   UPLOAD_CONCURRENCY_IMAGES,
   UPLOAD_CONCURRENCY_VIDEOS,
   UploadCancelledError,
+  cleanupOrphanedProductMedia,
   createImageVisionDataUrlFromUrl,
   processAndUploadProductImage,
   processAndUploadProductVideo,
@@ -86,12 +87,19 @@ const FIVE_STAGE_LABELS = [
 interface WorkingMediaItem extends OrganizedProductImage {
   id: string;
   fileName: string;
+  largeUrl?: string;
+  cardUrl?: string;
   thumbUrl?: string;
   hash?: string;
   width?: number;
   height?: number;
   sizeBytes?: number;
+  largeSizeBytes?: number;
+  cardSizeBytes?: number;
   thumbSizeBytes?: number;
+  originalSizeBytes?: number;
+  optimizedSizeBytes?: number;
+  savedPercent?: number;
   uploadMs?: number;
   mimeType?: string;
   aiDataUrl?: string;
@@ -116,10 +124,14 @@ interface UploadQueueItem {
   name: string;
   kind: 'image' | 'video';
   progress: number;
+  compressionProgress?: number;
   bytesTransferred: number;
   totalBytes: number;
+  originalSizeBytes?: number;
+  optimizedSizeBytes?: number;
+  savedPercent?: number;
   speedBytesPerSec?: number;
-  status: 'waiting' | 'uploading' | 'processing' | 'completed' | 'failed';
+  status: 'waiting' | 'compressing' | 'uploading' | 'processing' | 'completed' | 'failed';
   deduplicated?: boolean;
   errorMessage?: string;
   localPreviewUrl?: string;
@@ -132,6 +144,14 @@ function formatUploadSpeed(bytesPerSec?: number): string {
     return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
   }
   return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+}
+
+function formatByteLabel(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 const panelCls =
@@ -260,6 +280,7 @@ export const AiProductAssistantTab: React.FC<{
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
   const [saveErrorBanner, setSaveErrorBanner] = useState<string | null>(null);
   const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [retailPriceError, setRetailPriceError] = useState<string | null>(null);
   const [regeneratingDesc, setRegeneratingDesc] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
 
@@ -340,7 +361,12 @@ export const AiProductAssistantTab: React.FC<{
           categorySlug: prev.categorySlug || restoredCategory,
         }));
       }
-      if (typeof parsed.retailPrice === 'string' && parsed.retailPrice) {
+      if (
+        typeof parsed.retailPrice === 'string' &&
+        parsed.retailPrice.trim() !== '' &&
+        /^\d+(\.\d+)?$/.test(parsed.retailPrice.replace(/,/g, '').trim()) &&
+        Number(parsed.retailPrice.replace(/,/g, '').trim()) > 0
+      ) {
         setForm((prev) => ({
           ...prev,
           retailPrice: prev.retailPrice || parsed.retailPrice || '',
@@ -430,12 +456,19 @@ export const AiProductAssistantTab: React.FC<{
               id: meta?.id || `existing-img-${i}-${Date.now()}`,
               fileName: `Photo ${i + 1}`,
               url: img.url,
-              thumbUrl: meta?.thumbUrl,
+              largeUrl: meta?.largeUrl,
+              cardUrl: meta?.cardUrl,
+              thumbUrl: meta?.thumbUrl || img.thumbUrl,
               hash: meta?.hash,
               width: meta?.width,
               height: meta?.height,
               sizeBytes: meta?.sizeBytes,
+              largeSizeBytes: meta?.largeSizeBytes,
+              cardSizeBytes: meta?.cardSizeBytes,
               thumbSizeBytes: meta?.thumbSizeBytes,
+              originalSizeBytes: meta?.originalSizeBytes,
+              optimizedSizeBytes: meta?.optimizedSizeBytes,
+              savedPercent: meta?.savedPercent,
               role: img.role,
               caption: img.caption || '',
             };
@@ -446,12 +479,19 @@ export const AiProductAssistantTab: React.FC<{
               id: meta?.id || `existing-img-${i}-${Date.now()}`,
               fileName: `Photo ${i + 1}`,
               url,
+              largeUrl: meta?.largeUrl,
+              cardUrl: meta?.cardUrl,
               thumbUrl: meta?.thumbUrl,
               hash: meta?.hash,
               width: meta?.width,
               height: meta?.height,
               sizeBytes: meta?.sizeBytes,
+              largeSizeBytes: meta?.largeSizeBytes,
+              cardSizeBytes: meta?.cardSizeBytes,
               thumbSizeBytes: meta?.thumbSizeBytes,
+              originalSizeBytes: meta?.originalSizeBytes,
+              optimizedSizeBytes: meta?.optimizedSizeBytes,
+              savedPercent: meta?.savedPercent,
               role: i === 0 ? 'Main Product Image' : 'Other Images',
               caption: '',
             };
@@ -481,6 +521,7 @@ export const AiProductAssistantTab: React.FC<{
 
     setSaveErrorBanner(null);
     setCategoryError(null);
+    setRetailPriceError(null);
     setForm({
       code: editingProduct.code || '',
       nameEn: editingProduct.title?.en || editingProduct.nameEn || '',
@@ -707,9 +748,10 @@ export const AiProductAssistantTab: React.FC<{
       dupattaDesign: ext.dupattaDesign || prev.dupattaDesign,
       trouserDesign: ext.trouserDesign || prev.trouserDesign,
       retailPrice:
-        typeof ext.retailPrice === 'number' && ext.retailPrice > 0
+        prev.retailPrice ||
+        (typeof ext.retailPrice === 'number' && ext.retailPrice > 0
           ? String(ext.retailPrice)
-          : prev.retailPrice,
+          : ''),
       salePrice:
         typeof ext.discountPrice === 'number' && ext.discountPrice > 0
           ? String(ext.discountPrice)
@@ -893,12 +935,50 @@ export const AiProductAssistantTab: React.FC<{
     };
   }, [user, activeJobId, analyzingAi]);
 
+  const sessionUploadedUrlsRef = useRef<Set<string>>(new Set());
+
+  const trackSessionUploadedUrls = (urls: Array<string | undefined>) => {
+    for (const u of urls) {
+      if (u && u.trim()) sessionUploadedUrlsRef.current.add(u);
+    }
+  };
+
+  const cleanupRemovedSessionMedia = (item: Pick<WorkingMediaItem, 'id' | 'url' | 'largeUrl' | 'cardUrl' | 'thumbUrl'>) => {
+    if (!user) return;
+    const candidates = [item.url, item.largeUrl, item.cardUrl, item.thumbUrl].filter(
+      (u): u is string => Boolean(u && sessionUploadedUrlsRef.current.has(u))
+    );
+    if (candidates.length === 0) return;
+    const stillUsedElsewhere = new Set<string>();
+    for (const p of allProducts) {
+      (p.images || []).forEach((u) => u && stillUsedElsewhere.add(u));
+      (p.mediaMetadata || []).forEach((m) => {
+        if (m.originalUrl) stillUsedElsewhere.add(m.originalUrl);
+        if (m.largeUrl) stillUsedElsewhere.add(m.largeUrl);
+        if (m.cardUrl) stillUsedElsewhere.add(m.cardUrl);
+        if (m.thumbUrl) stillUsedElsewhere.add(m.thumbUrl);
+      });
+    }
+    const unreferenced = candidates.filter((u) => !stillUsedElsewhere.has(u));
+    if (unreferenced.length > 0) {
+      unreferenced.forEach((u) => sessionUploadedUrlsRef.current.delete(u));
+      void cleanupOrphanedProductMedia(user, unreferenced);
+    }
+  };
+
   const uploadSingleImageTask = async (qItem: UploadQueueItem, isFirstInBatch: boolean) => {
     const controller = qItem.abortController || new AbortController();
     setUploadQueue((prev) =>
       prev.map((q) =>
         q.id === qItem.id
-          ? { ...q, status: 'uploading', abortController: controller, errorMessage: undefined }
+          ? {
+              ...q,
+              status: 'compressing',
+              compressionProgress: 0,
+              originalSizeBytes: qItem.file.size,
+              abortController: controller,
+              errorMessage: undefined,
+            }
           : q
       )
     );
@@ -916,6 +996,13 @@ export const AiProductAssistantTab: React.FC<{
               revokeBlobUrl(q.localPreviewUrl);
               return { ...q, localPreviewUrl: localThumbUrl };
             })
+          );
+        },
+        onCompressionProgress: (pct) => {
+          setUploadQueue((prev) =>
+            prev.map((q) =>
+              q.id === qItem.id ? { ...q, compressionProgress: pct } : q
+            )
           );
         },
         onStageChange: (nextStage) => {
@@ -944,6 +1031,13 @@ export const AiProductAssistantTab: React.FC<{
         },
       });
 
+      trackSessionUploadedUrls([
+        uploaded.originalUrl,
+        uploaded.largeUrl,
+        uploaded.cardUrl,
+        uploaded.thumbUrl,
+      ]);
+
       setUploadQueue((prev) =>
         prev.map((q) => {
           if (q.id !== qItem.id) return q;
@@ -954,8 +1048,12 @@ export const AiProductAssistantTab: React.FC<{
             ...q,
             status: 'completed',
             progress: 100,
+            compressionProgress: 100,
             bytesTransferred: uploaded.sizeBytes,
             totalBytes: uploaded.sizeBytes,
+            originalSizeBytes: uploaded.originalSizeBytes,
+            optimizedSizeBytes: uploaded.optimizedSizeBytes,
+            savedPercent: uploaded.savedPercent,
             deduplicated: uploaded.deduplicated,
             localPreviewUrl: uploaded.thumbUrl || q.localPreviewUrl,
             abortController: undefined,
@@ -974,12 +1072,19 @@ export const AiProductAssistantTab: React.FC<{
             id: qItem.id,
             fileName: qItem.name,
             url: uploaded.originalUrl,
+            largeUrl: uploaded.largeUrl,
+            cardUrl: uploaded.cardUrl,
             thumbUrl: uploaded.thumbUrl,
             hash: uploaded.hash,
             width: uploaded.width,
             height: uploaded.height,
             sizeBytes: uploaded.sizeBytes,
+            largeSizeBytes: uploaded.largeSizeBytes,
+            cardSizeBytes: uploaded.cardSizeBytes,
             thumbSizeBytes: uploaded.thumbSizeBytes,
+            originalSizeBytes: uploaded.originalSizeBytes,
+            optimizedSizeBytes: uploaded.optimizedSizeBytes,
+            savedPercent: uploaded.savedPercent,
             uploadMs: uploaded.uploadMs,
             mimeType: uploaded.mimeType,
             role: (!prev.some((m) => m.role === 'Main Product Image') && (isFirstInBatch || prev.length === 0)
@@ -1242,14 +1347,17 @@ export const AiProductAssistantTab: React.FC<{
         name: file.name,
         kind: 'image',
         progress: 0,
+        compressionProgress: 0,
         bytesTransferred: 0,
         totalBytes: file.size,
+        originalSizeBytes: file.size,
         speedBytesPerSec: 0,
-        status: 'uploading',
+        status: 'compressing',
         abortController: controller,
       },
     ]);
     try {
+      const previousItem = mediaItems.find((m) => m.id === targetId);
       const uploaded = await processAndUploadProductImage(file, {
         id: targetId,
         actorUid: user?.uid,
@@ -1257,6 +1365,11 @@ export const AiProductAssistantTab: React.FC<{
         onThumbReady: (localThumbUrl) => {
           setUploadQueue((prev) =>
             prev.map((q) => (q.id === qId ? { ...q, localPreviewUrl: localThumbUrl } : q))
+          );
+        },
+        onCompressionProgress: (pct) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === qId ? { ...q, compressionProgress: pct } : q))
           );
         },
         onStageChange: (nextStage) => {
@@ -1274,6 +1387,15 @@ export const AiProductAssistantTab: React.FC<{
           );
         },
       });
+      trackSessionUploadedUrls([
+        uploaded.originalUrl,
+        uploaded.largeUrl,
+        uploaded.cardUrl,
+        uploaded.thumbUrl,
+      ]);
+      if (previousItem) {
+        cleanupRemovedSessionMedia(previousItem);
+      }
       setUploadQueue((prev) =>
         prev.map((q) =>
           q.id === qId
@@ -1281,7 +1403,11 @@ export const AiProductAssistantTab: React.FC<{
                 ...q,
                 status: 'completed',
                 progress: 100,
+                compressionProgress: 100,
                 bytesTransferred: uploaded.sizeBytes,
+                originalSizeBytes: uploaded.originalSizeBytes,
+                optimizedSizeBytes: uploaded.optimizedSizeBytes,
+                savedPercent: uploaded.savedPercent,
                 localPreviewUrl: uploaded.thumbUrl,
                 abortController: undefined,
               }
@@ -1295,12 +1421,19 @@ export const AiProductAssistantTab: React.FC<{
                 ...m,
                 fileName: file.name,
                 url: uploaded.originalUrl,
+                largeUrl: uploaded.largeUrl,
+                cardUrl: uploaded.cardUrl,
                 thumbUrl: uploaded.thumbUrl,
                 hash: uploaded.hash,
                 width: uploaded.width,
                 height: uploaded.height,
                 sizeBytes: uploaded.sizeBytes,
+                largeSizeBytes: uploaded.largeSizeBytes,
+                cardSizeBytes: uploaded.cardSizeBytes,
                 thumbSizeBytes: uploaded.thumbSizeBytes,
+                originalSizeBytes: uploaded.originalSizeBytes,
+                optimizedSizeBytes: uploaded.optimizedSizeBytes,
+                savedPercent: uploaded.savedPercent,
                 uploadMs: uploaded.uploadMs,
                 mimeType: uploaded.mimeType,
                 aiDataUrl: uploaded.visionDataUrl,
@@ -1308,7 +1441,7 @@ export const AiProductAssistantTab: React.FC<{
             : m
         )
       );
-      showToast('Original photo & WebP thumbnail replaced.', 'success');
+      showToast('Compressed image & responsive variants replaced.', 'success');
     } catch (err) {
       if (err instanceof UploadCancelledError) {
         setUploadQueue((prev) => prev.filter((q) => q.id !== qId));
@@ -1445,6 +1578,7 @@ export const AiProductAssistantTab: React.FC<{
     setAiErrorBanner(null);
     setSaveErrorBanner(null);
     setCategoryError(null);
+    setRetailPriceError(null);
     setAiStageIndex(0);
     setAiCacheHit(false);
     setActiveJobId(null);
@@ -1475,6 +1609,23 @@ export const AiProductAssistantTab: React.FC<{
       return;
     }
     setCategoryError(null);
+    const trimmedRetailPreview = form.retailPrice.replace(/,/g, '').trim();
+    if (
+      retailPriceError ||
+      (trimmedRetailPreview !== '' &&
+        (!/^\d+(\.\d+)?$/.test(trimmedRetailPreview) ||
+          !Number.isFinite(Number(trimmedRetailPreview)) ||
+          Number(trimmedRetailPreview) <= 0))
+    ) {
+      const msg =
+        language === 'ur'
+          ? 'ریٹیل قیمت (PKR) 0 سے زیادہ درست مثبت عدد ہونی چاہیے۔'
+          : 'Retail Price (PKR) must be a valid positive number greater than 0.';
+      setRetailPriceError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    setRetailPriceError(null);
     if (!cleanT && !cleanD && mediaItems.length === 0 && videoItems.length === 0) {
       showToast('Enter a Product Title or upload media to continue.', 'error');
       return;
@@ -1876,11 +2027,28 @@ export const AiProductAssistantTab: React.FC<{
       return;
     }
 
+    const trimmedRetailInput = form.retailPrice.replace(/,/g, '').trim();
+    if (
+      retailPriceError ||
+      (trimmedRetailInput !== '' &&
+        (!/^\d+(\.\d+)?$/.test(trimmedRetailInput) ||
+          !Number.isFinite(Number(trimmedRetailInput)) ||
+          Number(trimmedRetailInput) <= 0))
+    ) {
+      const msg =
+        '[invalid-product-payload] Retail Price (PKR) must be a valid positive number greater than 0.';
+      setRetailPriceError(msg);
+      setSaveErrorBanner(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
     const parseOptionalMoney = (raw: string): number | undefined => {
       const trimmed = String(raw ?? '').replace(/,/g, '').trim();
       if (!trimmed) return undefined;
+      if (!/^\d+(\.\d+)?$/.test(trimmed)) return undefined;
       const cleaned = Number(trimmed);
-      return Number.isFinite(cleaned) ? Math.max(0, cleaned) : undefined;
+      return Number.isFinite(cleaned) && cleaned > 0 ? cleaned : undefined;
     };
 
     const parseOptionalInt = (raw: string): number | undefined => {
@@ -1912,12 +2080,19 @@ export const AiProductAssistantTab: React.FC<{
           id: m.id,
           kind: 'image' as const,
           originalUrl: m.url,
+          ...(m.largeUrl ? { largeUrl: m.largeUrl } : {}),
+          ...(m.cardUrl ? { cardUrl: m.cardUrl } : {}),
           ...(m.thumbUrl ? { thumbUrl: m.thumbUrl } : {}),
           ...(m.hash ? { hash: m.hash } : {}),
           ...(typeof m.width === 'number' && Number.isFinite(m.width) ? { width: m.width } : {}),
           ...(typeof m.height === 'number' && Number.isFinite(m.height) ? { height: m.height } : {}),
           ...(typeof m.sizeBytes === 'number' && Number.isFinite(m.sizeBytes) ? { sizeBytes: m.sizeBytes } : {}),
+          ...(typeof m.largeSizeBytes === 'number' && Number.isFinite(m.largeSizeBytes) ? { largeSizeBytes: m.largeSizeBytes } : {}),
+          ...(typeof m.cardSizeBytes === 'number' && Number.isFinite(m.cardSizeBytes) ? { cardSizeBytes: m.cardSizeBytes } : {}),
           ...(typeof m.thumbSizeBytes === 'number' && Number.isFinite(m.thumbSizeBytes) ? { thumbSizeBytes: m.thumbSizeBytes } : {}),
+          ...(typeof m.originalSizeBytes === 'number' && Number.isFinite(m.originalSizeBytes) ? { originalSizeBytes: m.originalSizeBytes } : {}),
+          ...(typeof m.optimizedSizeBytes === 'number' && Number.isFinite(m.optimizedSizeBytes) ? { optimizedSizeBytes: m.optimizedSizeBytes } : {}),
+          ...(typeof m.savedPercent === 'number' && Number.isFinite(m.savedPercent) ? { savedPercent: m.savedPercent } : {}),
           ...(typeof m.uploadMs === 'number' && Number.isFinite(m.uploadMs) ? { uploadMs: m.uploadMs } : {}),
           ...(m.mimeType ? { mimeType: m.mimeType } : {}),
           role: m.role,
@@ -1995,6 +2170,7 @@ export const AiProductAssistantTab: React.FC<{
         dupattaDesign: form.dupattaDesign.trim().slice(0, 300),
         trouserDesign: form.trouserDesign.trim().slice(0, 300),
         components: form.components.trim().slice(0, 240),
+        careInstructions: form.careInstructions.trim().slice(0, 500),
         ...(retailNum !== undefined
           ? { retailPrice: retailNum }
           : editingProduct && typeof editingProduct.retailPrice === 'number'
@@ -2097,7 +2273,7 @@ export const AiProductAssistantTab: React.FC<{
       <input
         ref={replacePhotoInputRef}
         type="file"
-        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+        accept=".jpg,.jpeg,.png,.webp,.avif,.gif,.svg,image/jpeg,image/png,image/webp,image/avif,image/gif,image/svg+xml"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -2132,7 +2308,11 @@ export const AiProductAssistantTab: React.FC<{
     const isUr = language === 'ur';
     const hasFailedUploads = uploadQueue.some((q) => q.status === 'failed');
     const activeUploadsCount = uploadQueue.filter(
-      (q) => q.status === 'waiting' || q.status === 'uploading' || q.status === 'processing'
+      (q) =>
+        q.status === 'waiting' ||
+        q.status === 'compressing' ||
+        q.status === 'uploading' ||
+        q.status === 'processing'
     ).length;
 
     return (
@@ -2252,8 +2432,8 @@ export const AiProductAssistantTab: React.FC<{
                 </h3>
                 <p className="text-[11px] text-[#64748B] mt-0.5">
                   {isUr
-                    ? 'اصل کوالٹی محفوظ رہتی ہے + فوری WebP تھمب نیلز متوازی طور پر اپلوڈ ہوتے ہیں'
-                    : 'Original quality preserved + fast parallel WebP thumbnails (JPG, PNG, WEBP, MP4, WEBM)'}
+                    ? 'خودکار WebP کمپریشن اور ریسپانسیو سائز (thumb, card, large) · JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM'
+                    : 'Auto-compressed to WebP responsive sizes (thumb, card, large) · JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM'}
                 </p>
               </div>
               <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0" dir="ltr">
@@ -2303,7 +2483,7 @@ export const AiProductAssistantTab: React.FC<{
                 ref={mediaInputRef}
                 type="file"
                 multiple
-                accept=".jpg,.jpeg,.png,.webp,.mp4,.webm,image/jpeg,image/png,image/webp,video/mp4,video/webm"
+                accept=".jpg,.jpeg,.png,.webp,.avif,.gif,.svg,.mp4,.webm,image/jpeg,image/png,image/webp,image/avif,image/gif,image/svg+xml,video/mp4,video/webm"
                 className="hidden"
                 onChange={(e) => {
                   const files = Array.from(e.target.files || []);
@@ -2355,12 +2535,27 @@ export const AiProductAssistantTab: React.FC<{
                   const mbDone = (item.bytesTransferred / (1024 * 1024)).toFixed(2);
                   const mbTotal = Math.max(0.01, item.totalBytes / (1024 * 1024)).toFixed(2);
                   const speedText = formatUploadSpeed(item.speedBytesPerSec);
+                  const compPct = item.compressionProgress ?? 0;
+                  const displayBarPct = item.status === 'compressing' ? compPct : item.progress;
+
+                  const compressionSummary =
+                    typeof item.originalSizeBytes === 'number' &&
+                    typeof item.optimizedSizeBytes === 'number' &&
+                    item.originalSizeBytes > 0
+                      ? item.savedPercent && item.savedPercent > 0
+                        ? `${formatByteLabel(item.originalSizeBytes)} -> ${formatByteLabel(item.optimizedSizeBytes)} · ${item.savedPercent}% saved`
+                        : `${formatByteLabel(item.optimizedSizeBytes)} (WebP)`
+                      : '';
 
                   const statusLabel =
                     item.status === 'waiting'
                       ? isUr
                         ? 'اپلوڈ کے لیے تیار ہے۔'
-                        : 'Ready to upload.'
+                        : 'Ready to optimize & upload.'
+                      : item.status === 'compressing'
+                      ? isUr
+                        ? `WebP کمپریشن اور ریسپانسیو سائز تیار ہو رہے ہیں (${compPct}%)...`
+                        : `Compressing & generating responsive variants (${compPct}%)...`
                       : item.status === 'processing'
                       ? item.kind === 'video'
                         ? isUr
@@ -2368,18 +2563,18 @@ export const AiProductAssistantTab: React.FC<{
                           : 'Processing video...'
                         : isUr
                         ? 'تصویر پروسیس ہو رہی ہے...'
-                        : 'Processing image...'
+                        : 'Finalizing storage variants...'
                       : item.status === 'completed'
                       ? item.deduplicated
                         ? isUr
-                          ? 'اپلوڈ مکمل (موجودہ فائل دوبارہ استعمال کی گئی)'
-                          : 'Upload completed successfully (existing file reused)'
+                          ? `اپلوڈ مکمل (${compressionSummary || 'موجودہ فائل دوبارہ استعمال کی گئی'})`
+                          : `Uploaded${compressionSummary ? ` · ${compressionSummary}` : ' (reused)'}`
                         : isUr
-                        ? 'اپلوڈ کامیابی سے مکمل ہو گیا'
-                        : 'Upload completed successfully'
+                        ? `اپلوڈ مکمل${compressionSummary ? ` · ${compressionSummary}` : ''}`
+                        : `Uploaded${compressionSummary ? ` · ${compressionSummary}` : ''}`
                       : item.status === 'failed'
                       ? item.errorMessage || (isUr ? 'اپلوڈ ناکام ہو گیا۔ دوبارہ کوشش کریں۔' : 'Upload failed. Please try again.')
-                      : `${mbDone} / ${mbTotal} MB${speedText ? ` · ${speedText}` : ''}`;
+                      : `Uploading variants · ${mbDone} / ${mbTotal} MB${speedText ? ` · ${speedText}` : ''}`;
 
                   const cardTone =
                     item.status === 'failed'
@@ -2419,9 +2614,11 @@ export const AiProductAssistantTab: React.FC<{
                                   ? 'text-red-600 dark:text-red-400'
                                   : item.status === 'completed'
                                   ? 'text-emerald-700 dark:text-emerald-300'
+                                  : item.status === 'compressing'
+                                  ? 'text-amber-700 dark:text-amber-300'
                                   : 'text-[#64748B]'
                               }`}
-                              dir={item.status === 'uploading' ? 'ltr' : undefined}
+                              dir={item.status === 'uploading' || item.status === 'completed' ? 'ltr' : undefined}
                             >
                               {item.status === 'failed' ? 'Upload failed. Please try again. ' : ''}
                               {statusLabel}
@@ -2472,11 +2669,16 @@ export const AiProductAssistantTab: React.FC<{
                             </>
                           ) : (
                             <>
-                              <span className="inline-flex items-center gap-1 font-mono-tabular text-[#6366F1] font-semibold" dir="ltr">
-                                {(item.status === 'processing' || item.status === 'uploading') && (
+                              <span
+                                className={`inline-flex items-center gap-1 font-mono-tabular font-semibold ${
+                                  item.status === 'compressing' ? 'text-amber-600 dark:text-amber-300' : 'text-[#6366F1]'
+                                }`}
+                                dir="ltr"
+                              >
+                                {(item.status === 'compressing' || item.status === 'processing' || item.status === 'uploading') && (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 )}
-                                <span>{item.progress}%</span>
+                                <span>{displayBarPct}%</span>
                               </span>
                               <button
                                 type="button"
@@ -2498,11 +2700,13 @@ export const AiProductAssistantTab: React.FC<{
                             className={`h-full transition-all duration-150 ${
                               item.status === 'completed'
                                 ? 'bg-emerald-500'
+                                : item.status === 'compressing'
+                                ? 'bg-amber-500'
                                 : item.status === 'processing'
                                 ? 'bg-[#6366F1] animate-pulse'
                                 : 'bg-[#6366F1]'
                             }`}
-                            style={{ width: `${item.progress}%` }}
+                            style={{ width: `${displayBarPct}%` }}
                           />
                         </div>
                       )}
@@ -2538,9 +2742,15 @@ export const AiProductAssistantTab: React.FC<{
                           {typeof m.sizeBytes === 'number' && m.sizeBytes > 0 && (
                             <span
                               dir="ltr"
-                              className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9px] font-mono-tabular"
+                              className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-mono-tabular"
+                              title={
+                                m.originalSizeBytes && m.savedPercent
+                                  ? `Original: ${formatByteLabel(m.originalSizeBytes)} -> Optimized: ${formatByteLabel(m.sizeBytes)} (${m.savedPercent}% saved)`
+                                  : undefined
+                              }
                             >
-                              {(m.sizeBytes / (1024 * 1024)).toFixed(1)}MB
+                              {formatByteLabel(m.sizeBytes)}
+                              {m.savedPercent && m.savedPercent > 0 ? ` · -${m.savedPercent}%` : ''}
                             </span>
                           )}
                         </div>
@@ -2574,6 +2784,7 @@ export const AiProductAssistantTab: React.FC<{
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              cleanupRemovedSessionMedia(m);
                               setMediaItems((prev) => prev.filter((item) => item.id !== m.id));
                             }}
                             aria-label="Remove photo"
@@ -2718,24 +2929,81 @@ export const AiProductAssistantTab: React.FC<{
                   <input
                     id="nz-product-retail-price-input"
                     type="number"
-                    min="0"
+                    min="0.01"
                     step="any"
+                    inputMode="decimal"
                     value={form.retailPrice}
                     onChange={(e) => {
                       const val = e.target.value;
-                      if (val === '' || (!val.startsWith('-') && !val.includes('-') && Number(val) >= 0)) {
-                        setForm((prev) => ({ ...prev, retailPrice: val }));
+                      if (val === '') {
+                        if (e.target.validity?.badInput) {
+                          setRetailPriceError(
+                            isUr
+                              ? 'صرف درست مثبت عدد درج کریں۔ منفی یا غلط الفاظ قابل قبول نہیں۔'
+                              : 'Enter a valid positive number greater than 0. Negative values and invalid text are not allowed.'
+                          );
+                          return;
+                        }
+                        setRetailPriceError(null);
+                        setForm((prev) => ({ ...prev, retailPrice: '' }));
+                        return;
                       }
+                      const normalized = val.replace(/,/g, '').trim();
+                      if (
+                        normalized.startsWith('-') ||
+                        normalized.includes('-') ||
+                        !/^\d+(\.\d+)?$/.test(normalized) ||
+                        !Number.isFinite(Number(normalized)) ||
+                        Number(normalized) <= 0
+                      ) {
+                        setRetailPriceError(
+                          isUr
+                            ? 'ریٹیل قیمت 0 سے زیادہ مثبت عدد ہونی چاہیے۔ منفی قیمت یا غلط تحریر قبول نہیں کی جائے گی۔'
+                            : 'Retail price must be a valid positive number greater than 0. Negative values and invalid text are rejected.'
+                        );
+                        return;
+                      }
+                      setRetailPriceError(null);
+                      setForm((prev) => ({ ...prev, retailPrice: normalized }));
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === '-' || e.key === 'e' || e.key === 'E') {
+                      if (e.key === '-' || e.key === '+' || e.key === 'e' || e.key === 'E') {
                         e.preventDefault();
+                        setRetailPriceError(
+                          isUr
+                            ? 'صرف درست مثبت عدد درج کریں۔ منفی یا غلط الفاظ قابل قبول نہیں۔'
+                            : 'Enter a valid positive number greater than 0. Negative values and invalid text are not allowed.'
+                        );
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData('text').replace(/,/g, '').trim();
+                      if (
+                        pasted !== '' &&
+                        (!/^\d+(\.\d+)?$/.test(pasted) || !Number.isFinite(Number(pasted)) || Number(pasted) <= 0)
+                      ) {
+                        e.preventDefault();
+                        setRetailPriceError(
+                          isUr
+                            ? 'ریٹیل قیمت 0 سے زیادہ مثبت عدد ہونی چاہیے۔ منفی قیمت یا غلط تحریر قبول نہیں کی جائے گی۔'
+                            : 'Retail price must be a valid positive number greater than 0. Negative values and invalid text are rejected.'
+                        );
                       }
                     }}
                     placeholder="Enter retail price in PKR"
-                    className="w-full ps-14 pe-3.5 py-2.5 text-sm font-mono-tabular rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]"
+                    aria-invalid={Boolean(retailPriceError)}
+                    className={`w-full ps-14 pe-3.5 py-2.5 text-sm font-mono-tabular rounded-xl border bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1] ${
+                      retailPriceError
+                        ? 'border-red-400 dark:border-red-500/70'
+                        : 'border-[#E5E7EB] dark:border-white/10'
+                    }`}
                   />
                 </div>
+                {retailPriceError && (
+                  <p className="mt-1 text-[11px] text-red-600 dark:text-red-400" role="alert">
+                    {retailPriceError}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -3392,15 +3660,83 @@ export const AiProductAssistantTab: React.FC<{
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="text-[11px] text-[#64748B] block mb-1">Retail Price PKR (Optional)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={form.retailPrice}
-                          onChange={(e) => setForm({ ...form, retailPrice: e.target.value })}
-                          placeholder="Optional"
-                          className={`${inputCls} font-mono-tabular`}
-                        />
+                        <label
+                          htmlFor="nz-review-retail-price-input"
+                          className="text-[11px] text-[#64748B] block mb-1"
+                        >
+                          Retail Price (PKR)
+                        </label>
+                        <div className="relative">
+                          <span className="absolute inset-y-0 start-0 flex items-center ps-2.5 pointer-events-none text-[11px] font-semibold text-[#64748B]">
+                            PKR
+                          </span>
+                          <input
+                            id="nz-review-retail-price-input"
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            inputMode="decimal"
+                            value={form.retailPrice}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '') {
+                                if (e.target.validity?.badInput) {
+                                  setRetailPriceError(
+                                    'Enter a valid positive number greater than 0. Negative values and invalid text are not allowed.'
+                                  );
+                                  return;
+                                }
+                                setRetailPriceError(null);
+                                setForm((prev) => ({ ...prev, retailPrice: '' }));
+                                return;
+                              }
+                              const normalized = val.replace(/,/g, '').trim();
+                              if (
+                                normalized.startsWith('-') ||
+                                normalized.includes('-') ||
+                                !/^\d+(\.\d+)?$/.test(normalized) ||
+                                !Number.isFinite(Number(normalized)) ||
+                                Number(normalized) <= 0
+                              ) {
+                                setRetailPriceError(
+                                  'Retail price must be a valid positive number greater than 0. Negative values and invalid text are rejected.'
+                                );
+                                return;
+                              }
+                              setRetailPriceError(null);
+                              setForm((prev) => ({ ...prev, retailPrice: normalized }));
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === '-' || e.key === '+' || e.key === 'e' || e.key === 'E') {
+                                e.preventDefault();
+                                setRetailPriceError(
+                                  'Enter a valid positive number greater than 0. Negative values and invalid text are not allowed.'
+                                );
+                              }
+                            }}
+                            onPaste={(e) => {
+                              const pasted = e.clipboardData.getData('text').replace(/,/g, '').trim();
+                              if (
+                                pasted !== '' &&
+                                (!/^\d+(\.\d+)?$/.test(pasted) || !Number.isFinite(Number(pasted)) || Number(pasted) <= 0)
+                              ) {
+                                e.preventDefault();
+                                setRetailPriceError(
+                                  'Retail price must be a valid positive number greater than 0. Negative values and invalid text are rejected.'
+                                );
+                              }
+                            }}
+                            placeholder="Enter retail price in PKR"
+                            className={`${inputCls} ps-11 font-mono-tabular ${
+                              retailPriceError ? 'border-red-400 dark:border-red-500/70' : ''
+                            }`}
+                          />
+                        </div>
+                        {retailPriceError && (
+                          <p className="mt-1 text-[10px] text-red-600 dark:text-red-400" role="alert">
+                            {retailPriceError}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="text-[11px] text-[#64748B] block mb-1">Sale Price PKR (Optional)</label>
