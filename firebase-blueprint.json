@@ -14,6 +14,9 @@
         "loyaltyPoints": { "type": "number" },
         "referralCode": { "type": "string", "minLength": 4, "maxLength": 32 },
         "referredBy": { "type": "string", "maxLength": 32 },
+        "accountStatus": { "type": "string", "enum": ["active", "deleted"] },
+        "deletedBy": { "type": "string", "maxLength": 128 },
+        "deletedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -599,6 +602,111 @@
       },
       "required": ["jobId", "inputHash", "createdBy", "status", "stageIndex", "stageLabel", "createdAt", "updatedAt"]
     },
+    "AdminConfigRegistry": {
+      "title": "AdminConfigRegistry",
+      "description": "Four-Admin registry enforcing immutable Main Admin (Slot 1) and up to 3 Main-Admin-approved Secondary Admins.",
+      "type": "object",
+      "properties": {
+        "mainAdminEmail": { "type": "string", "const": "nikzorahgroupofcompanies@gmail.com" },
+        "secondaryAdminEmails": { "type": "array", "maxItems": 3 },
+        "maxAdmins": { "type": "number", "const": 4 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mainAdminEmail", "secondaryAdminEmails", "maxAdmins", "updatedAt"]
+    },
+    "AdminAccessRequest": {
+      "title": "AdminAccessRequest",
+      "description": "Secondary Admin onboarding request requiring Main Admin approval and blocked when 4 active Admins exist.",
+      "type": "object",
+      "properties": {
+        "candidateEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "requestedByEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "requestedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "decidedByEmail": { "type": "string", "maxLength": 200 },
+        "decidedByUid": { "type": "string", "maxLength": 128 },
+        "decidedAt": { "type": "string", "format": "date-time" },
+        "decisionNote": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["candidateEmail", "requestedByEmail", "requestedByUid", "status", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable admin team governance and access change security log.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "actorEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetEmail": { "type": "string", "maxLength": 200 },
+        "targetPath": { "type": "string", "maxLength": 200 },
+        "result": { "type": "string", "enum": ["success", "denied", "error"] },
+        "correlationId": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "actorEmail", "actorUid", "summary", "createdAt"]
+    },
+    "AccountDeletionRequest": {
+      "title": "AccountDeletionRequest",
+      "description": "Customer account deletion request reviewed by Admin and executed exclusively by Main Admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "executed"] },
+        "historicalOrdersPolicy": { "type": "string", "maxLength": 300 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByEmail": { "type": "string", "maxLength": 200 },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "executedByUid": { "type": "string", "maxLength": 128 },
+        "executedByEmail": { "type": "string", "maxLength": 200 },
+        "executedAt": { "type": "string", "format": "date-time" },
+        "historicalOrdersRetainedCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "CustomerExportLog": {
+      "title": "CustomerExportLog",
+      "description": "Append-only audit log for admin customer data exports.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "format": { "type": "string", "enum": ["json", "csv"] },
+        "scope": { "type": "string", "maxLength": 80 },
+        "recordCount": { "type": "number" },
+        "result": { "type": "string", "enum": ["success", "denied"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "format", "recordCount", "createdAt"]
+    },
+    "SecurityAlert": {
+      "title": "SecurityAlert",
+      "description": "Risk-based suspicious admin activity alert queue for Main Admin review.",
+      "type": "object",
+      "properties": {
+        "alertType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 450 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "dismissed"] },
+        "reviewedByEmail": { "type": "string", "maxLength": 200 },
+        "resolutionNote": { "type": "string", "maxLength": 300 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertType", "severity", "summary", "status", "createdAt"]
+    },
     "PerformanceMetric": {
       "title": "PerformanceMetric",
       "description": "Real upload and AI pipeline execution metrics for admin monitoring.",
@@ -617,9 +725,95 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["metricType", "durationMs", "success", "createdAt"]
+    },
+    "SecurityLog": {
+      "title": "SecurityLog",
+      "description": "Append-only 90-day tamper-evident security log entry with SHA-256 hash chaining.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "eventType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "targetPath": { "type": "string", "maxLength": 200 },
+        "ipHint": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 450 },
+        "outcome": { "type": "string", "enum": ["allowed", "blocked", "alert", "error"] },
+        "retentionDays": { "type": "number" },
+        "retainUntil": { "type": "string", "format": "date-time" },
+        "prevHash": { "type": "string", "maxLength": 64 },
+        "entryHash": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "eventType", "severity", "actorUid", "summary", "outcome", "retentionDays", "retainUntil", "prevHash", "entryHash", "createdAt"]
+    },
+    "SecurityControl": {
+      "title": "SecurityControl",
+      "description": "Granular sensitive feature circuit breaker state controlled by Main Admin or emergency anomaly guard.",
+      "type": "object",
+      "properties": {
+        "feature": { "type": "string", "enum": ["aiAssistant", "mediaUpload", "customerDataExport", "checkoutWrites", "orderCustomerMutations"] },
+        "enabled": { "type": "boolean" },
+        "trippedAutomatically": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["feature", "enabled", "updatedAt"]
+    },
+    "DatabaseBackup": {
+      "title": "DatabaseBackup",
+      "description": "Verified backup metadata entry with SHA-256 checksum and 30-day retention.",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "retentionDays": { "type": "number" },
+        "retainUntil": { "type": "string", "format": "date-time" },
+        "checksumSha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "collectionsIncluded": { "type": "array" },
+        "totalRecords": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "failed"] },
+        "encryptedExport": { "type": "boolean" },
+        "triggeredByEmail": { "type": "string", "maxLength": 200 },
+        "errorSummary": { "type": "string", "maxLength": 280 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupId", "retentionDays", "retainUntil", "checksumSha256", "collectionsIncluded", "totalRecords", "status", "createdAt"]
+    },
+    "BackupRestoreRequest": {
+      "title": "BackupRestoreRequest",
+      "description": "Immutable Main-Admin-only backup restore execution audit record.",
+      "type": "object",
+      "properties": {
+        "restoreId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "selectedBackupId": { "type": "string", "maxLength": 128 },
+        "selectedBackupDate": { "type": "string", "maxLength": 64 },
+        "targetCollections": { "type": "array" },
+        "requestedByEmail": { "type": "string", "maxLength": 200 },
+        "preRestoreBackupId": { "type": "string", "maxLength": 128 },
+        "preRestoreChecksumSha256": { "type": "string", "maxLength": 64 },
+        "restoredCount": { "type": "number" },
+        "verifiedCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "failed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restoreId", "targetCollections", "requestedByEmail", "preRestoreBackupId", "restoredCount", "verifiedCount", "status", "createdAt"]
     }
   },
   "firestore": {
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfigRegistry" },
+      "description": "Main-Admin-controlled 4-Admin registry document (registry)."
+    },
+    "/adminAccessRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdminAccessRequest" },
+      "description": "Secondary Admin access request queue (Main Admin approves/rejects)."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable admin governance security log."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "User account tier and loyalty metadata."
@@ -735,6 +929,34 @@
     "/performanceMetrics/{metricId}": {
       "schema": { "$ref": "#/entities/PerformanceMetric" },
       "description": "Real media upload and AI processing latency/cache telemetry."
+    },
+    "/accountDeletionRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccountDeletionRequest" },
+      "description": "Customer account deletion workflow queue."
+    },
+    "/customerExportLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CustomerExportLog" },
+      "description": "Immutable audit log of admin customer data exports."
+    },
+    "/securityAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SecurityAlert" },
+      "description": "Risk-based suspicious activity alerts for Main Admin review."
+    },
+    "/securityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SecurityLog" },
+      "description": "Append-only 90-day tamper-evident security event log."
+    },
+    "/securityControls/{featureKey}": {
+      "schema": { "$ref": "#/entities/SecurityControl" },
+      "description": "Granular sensitive feature circuit breaker controls."
+    },
+    "/databaseBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/DatabaseBackup" },
+      "description": "Checksummed backup metadata with 30-day retention tracking."
+    },
+    "/backupRestoreRequests/{restoreId}": {
+      "schema": { "$ref": "#/entities/BackupRestoreRequest" },
+      "description": "Immutable Main-Admin-only database restore execution records."
     }
   }
 }

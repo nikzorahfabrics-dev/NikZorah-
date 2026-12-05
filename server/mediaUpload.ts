@@ -5,7 +5,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import Busboy from 'busboy';
-import { authenticateProductAdmin, type VerifiedFirebaseUser } from './aiProductAssistant.js';
+import { authenticateProductAdmin, firebaseConfig, type VerifiedFirebaseUser } from './aiProductAssistant.js';
+import { isValidHttpsBlobUrl } from './securityMiddleware.js';
 
 const __filename =
   typeof import.meta !== 'undefined' && import.meta.url
@@ -606,6 +607,9 @@ function isAllowedOrigin(req: Request): string | null {
   if (!origin) return null;
   try {
     const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
     const originHost = parsed.hostname.toLowerCase();
 
     const rawForwarded = String(req.headers['x-forwarded-host'] || '')
@@ -623,20 +627,38 @@ function isAllowedOrigin(req: Request): string | null {
       }
     }
 
+    const extraAllowedHosts = String(process.env.ALLOWED_CORS_ORIGINS || '')
+      .split(',')
+      .map((entry) => {
+        const trimmed = entry.trim();
+        if (!trimmed) return '';
+        try {
+          return new URL(trimmed).hostname.toLowerCase();
+        } catch {
+          return trimmed.split(':')[0].toLowerCase();
+        }
+      })
+      .filter(Boolean);
+
+    const projectHostWeb = firebaseConfig.projectId
+      ? `${firebaseConfig.projectId.toLowerCase()}.web.app`
+      : '';
+    const projectHostFirebase = firebaseConfig.projectId
+      ? `${firebaseConfig.projectId.toLowerCase()}.firebaseapp.com`
+      : '';
+
+    const isLocalHost =
+      process.env.NODE_ENV !== 'production' &&
+      (originHost === 'localhost' || originHost === '127.0.0.1');
+
     if (
       (rawForwarded && originHost === rawForwarded) ||
       (reqHost && originHost === reqHost) ||
       (configuredAppHost && originHost === configuredAppHost) ||
-      originHost === 'localhost' ||
-      originHost === '127.0.0.1' ||
-      originHost.endsWith('.vercel.app') ||
-      originHost.endsWith('.vercel.sh') ||
-      originHost.endsWith('.run.app') ||
-      originHost.endsWith('.usercontent.goog') ||
-      originHost.endsWith('.googleusercontent.com') ||
-      originHost.endsWith('.web.app') ||
-      originHost.endsWith('.firebaseapp.com') ||
-      originHost.endsWith('.google.com')
+      (projectHostWeb && originHost === projectHostWeb) ||
+      (projectHostFirebase && originHost === projectHostFirebase) ||
+      extraAllowedHosts.includes(originHost) ||
+      isLocalHost
     ) {
       return origin;
     }
@@ -2059,7 +2081,7 @@ export async function handleMediaCleanup(req: Request, res: Response): Promise<v
 
   if (provider === 'vercel_blob') {
     const token = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
-    const blobUrls = urls.filter((u) => u.includes('.blob.vercel-storage.com/'));
+    const blobUrls = urls.filter((u) => isValidHttpsBlobUrl(u));
     if (blobUrls.length > 0 && token) {
       try {
         const resp = await fetch('https://blob.vercel-storage.com/delete', {

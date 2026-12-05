@@ -6,9 +6,15 @@ import {
   fromFirestoreValue,
   toFirestoreValue,
   toSafeTokenDiagnostics,
+  verifyRecentAdminReauth,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
-import { isAuthorizedAdminEmail } from '../shared/businessPolicy.js';
+import { recordServerAdminAudit } from './adminAuditService.js';
+import {
+  defaultSecurityMonitoring,
+  detectUnusualProductMutation,
+} from './securityMonitoring.js';
+import { ADMIN_REAUTH_MAX_AGE_SEC, isMainAdminEmail } from '../shared/businessPolicy.js';
 import {
   PRODUCT_ALLOWED_FIELDS,
   isPlainObject,
@@ -231,14 +237,12 @@ async function authenticateAndLog(
         ok: false,
         status: authResult.status,
         code: authResult.code,
-        diagnostics: authResult.diagnostics || null,
       })
     );
     res.status(authResult.status).json({
       success: false,
       error: authResult.details,
       code: authResult.code,
-      ...(authResult.diagnostics ? { diagnostics: authResult.diagnostics } : {}),
     });
     return null;
   }
@@ -248,7 +252,8 @@ async function authenticateAndLog(
     '[PRODUCT_SAVE] AUTH_CHECK',
     JSON.stringify({
       ok: true,
-      ...authResult.diagnostics,
+      uid: caller.uid,
+      adminRole: caller.adminRole || (caller.isMainAdmin ? 'main_admin' : 'secondary_admin'),
     })
   );
   console.info(
@@ -256,7 +261,7 @@ async function authenticateAndLog(
     JSON.stringify({
       ok: true,
       uid: caller.uid,
-      isBootstrappedAdmin: isAuthorizedAdminEmail(caller.email),
+      isMainAdmin: caller.isMainAdmin === true || isMainAdminEmail(caller.email),
     })
   );
   return caller;
@@ -277,14 +282,13 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
     if (!result.ok || !result.doc) {
       res.status(result.status).json({
         success: false,
-        error: result.error || 'Product not found.',
+        error: result.status === 404 ? 'Product not found.' : 'Unable to retrieve product details.',
         code:
           result.status === 404
             ? 'PRODUCT_NOT_FOUND'
             : result.status === 403
             ? 'PERMISSION_DENIED'
             : 'FIRESTORE_READ_FAILED',
-        diagnostics: toSafeTokenDiagnostics(caller),
       });
       return;
     }
@@ -292,7 +296,7 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'get', productId, error: msg }));
-    res.status(500).json({ success: false, error: msg, code: 'FIRESTORE_READ_ERROR' });
+    res.status(500).json({ success: false, error: 'Unable to load product right now.', code: 'FIRESTORE_READ_ERROR' });
   }
 }
 
@@ -432,10 +436,11 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
-        error: `Firestore rejected product save (HTTP ${commitResp.status}): ${detail}`,
+        error:
+          commitResp.status === 403
+            ? 'Permission denied while saving product.'
+            : 'Failed to save product. Please verify all fields and try again.',
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
-        diagnostics,
-        writeDiagnostics,
       });
       return;
     }
@@ -469,11 +474,31 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       '[PRODUCT_SAVE] SUCCESS',
       JSON.stringify({ action: 'create', productId: newProductId, code: verify.doc.code })
     );
+    void recordServerAdminAudit({
+      idToken: caller.idToken,
+      action: 'product_create',
+      caller,
+      targetPath: `products/${newProductId}`,
+      summary: `Created product ${String(verify.doc.code || newProductId)} (PKR ${String(verify.doc.retailPrice ?? 0)}, stock ${String(verify.doc.stockQuantity ?? 0)}).`,
+      result: 'success',
+    });
+    const anomalyCreate = detectUnusualProductMutation({ nextProduct: verify.doc });
+    if (anomalyCreate.suspicious) {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'unusual_price_or_stock_change',
+        severity: 'high',
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        targetPath: `products/${newProductId}`,
+        summary: `Unusual price/stock detected on created product ${String(verify.doc.code || newProductId)}: ${anomalyCreate.reasons.join(' ')}`,
+        idToken: caller.idToken,
+      });
+    }
     res.status(201).json(responseBody);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'create', error: msg }));
-    res.status(500).json({ success: false, error: msg, code: 'PRODUCT_CREATE_FAILED' });
+    res.status(500).json({ success: false, error: 'Unable to create product right now.', code: 'PRODUCT_CREATE_FAILED' });
   }
 }
 
@@ -524,14 +549,13 @@ async function performProductUpdate(
       );
       res.status(existingRead.status).json({
         success: false,
-        error: existingRead.error || 'Product not found.',
+        error: existingRead.status === 404 ? 'Product not found.' : 'Unable to verify existing product record.',
         code:
           existingRead.status === 404
             ? 'PRODUCT_NOT_FOUND'
             : existingRead.status === 403
             ? 'PERMISSION_DENIED'
             : 'FIRESTORE_PREREAD_FAILED',
-        diagnostics,
       });
       return;
     }
@@ -690,10 +714,11 @@ async function performProductUpdate(
       );
       res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
         success: false,
-        error: `Firestore rejected product update (HTTP ${commitResp.status}): ${detail}`,
+        error:
+          commitResp.status === 403
+            ? 'Permission denied while updating product.'
+            : 'Failed to update product. Please verify all fields and try again.',
         code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
-        diagnostics,
-        writeDiagnostics,
       });
       return;
     }
@@ -726,11 +751,34 @@ async function performProductUpdate(
       '[PRODUCT_SAVE] SUCCESS',
       JSON.stringify({ action, productId, published: verify.doc.published, approvalStatus: verify.doc.approvalStatus })
     );
+    void recordServerAdminAudit({
+      idToken: caller.idToken,
+      action: `product_${action}`,
+      caller,
+      targetPath: `products/${productId}`,
+      summary: `Product ${String(verify.doc.code || productId)} ${action}d (PKR ${String(verify.doc.retailPrice ?? 0)}, stock ${String(verify.doc.stockQuantity ?? 0)}, published=${String(verify.doc.published)}).`,
+      result: 'success',
+    });
+    const anomalyUpdate = detectUnusualProductMutation({
+      existingProduct: existingDoc,
+      nextProduct: verify.doc,
+    });
+    if (anomalyUpdate.suspicious) {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'unusual_price_or_stock_change',
+        severity: 'high',
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        targetPath: `products/${productId}`,
+        summary: `Unusual price/stock change on product ${String(verify.doc.code || productId)}: ${anomalyUpdate.reasons.join(' ')}`,
+        idToken: caller.idToken,
+      });
+    }
     res.json(responseBody);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action, productId, error: msg }));
-    res.status(500).json({ success: false, error: msg, code: 'PRODUCT_UPDATE_FAILED' });
+    res.status(500).json({ success: false, error: 'Unable to update product right now.', code: 'PRODUCT_UPDATE_FAILED' });
   }
 }
 
@@ -773,6 +821,24 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
   const caller = await authenticateAndLog(req, res, 'delete', productId);
   if (!caller) return;
 
+  const reauthCheck = verifyRecentAdminReauth(caller, ADMIN_REAUTH_MAX_AGE_SEC);
+  if (reauthCheck.ok === false) {
+    void recordServerAdminAudit({
+      idToken: caller.idToken,
+      action: 'product_delete_denied',
+      caller,
+      targetPath: `products/${productId}`,
+      summary: `Blocked product deletion for ${productId}: recent password reauthentication required.`,
+      result: 'denied',
+    });
+    res.status(reauthCheck.status).json({
+      success: false,
+      error: reauthCheck.error,
+      code: reauthCheck.code,
+    });
+    return;
+  }
+
   if (!firebaseConfig.projectId) {
     res.status(500).json({
       success: false,
@@ -804,22 +870,32 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
     if (!delResp.ok) {
       const rawText = await delResp.text();
       const detail = parseFirestoreRestError(rawText, delResp.status);
-      const diagnostics = toSafeTokenDiagnostics(caller);
+      console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'delete', productId, status: delResp.status, detail }));
       res.status(delResp.status >= 400 ? delResp.status : 500).json({
         success: false,
-        error: `Firestore rejected product deletion (HTTP ${delResp.status}): ${detail}`,
+        error:
+          delResp.status === 403
+            ? 'Permission denied while deleting product.'
+            : 'Unable to delete product right now.',
         code: delResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_DELETE_REJECTED',
-        diagnostics,
       });
       return;
     }
 
     console.info('[PRODUCT_SAVE] SUCCESS', JSON.stringify({ action: 'delete', productId, by: caller.email }));
+    void recordServerAdminAudit({
+      idToken: caller.idToken,
+      action: 'product_delete',
+      caller,
+      targetPath: `products/${productId}`,
+      summary: `Deleted product ${productId} after fresh password reauthentication.`,
+      result: 'success',
+    });
     res.json({ success: true, id: productId });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'delete', productId, error: msg }));
-    res.status(500).json({ success: false, error: msg, code: 'PRODUCT_DELETE_FAILED' });
+    res.status(500).json({ success: false, error: 'Unable to delete product right now.', code: 'PRODUCT_DELETE_FAILED' });
   }
 }
 

@@ -920,9 +920,15 @@ export const AiAssistantWidget: React.FC = () => {
         }
       }
 
+      const idToken =
+        user && user.emailVerified ? await user.getIdToken().catch(() => '') : '';
+
       const res = await fetch('/api/ai/assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
         body: JSON.stringify({
           message: text,
           images: outgoingImages.map((img) => ({

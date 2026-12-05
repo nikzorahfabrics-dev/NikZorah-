@@ -18,12 +18,13 @@ import {
   OperationType,
 } from '../lib/firebase';
 import {
-  isAuthorizedAdminEmail,
+  isMainAdminEmail,
   PUBLIC_SUPPORT_EMAIL,
   RETAIL_ONLY_MODE,
   sanitizePublicSupportEmail,
   STANDARD_DELIVERY_CHARGE_PKR,
 } from '../../shared/businessPolicy';
+import { sendAdminAuditEvent } from '../lib/adminSecurityClient';
 import {
   initializeCatalogCollections,
   subscribeStorefrontCatalog,
@@ -120,6 +121,18 @@ export function productMatchesCategory(product: ProductDoc, categorySlug: string
   return false;
 }
 
+export interface CustomerVerifiedSessionState {
+  checked: boolean;
+  verified: boolean;
+  channel?: 'email' | 'phone';
+  verifiedAtMs?: number;
+  expiresAtMs?: number;
+  locked?: boolean;
+  lockedUntilMs?: number;
+  remainingSeconds?: number;
+  deleted?: boolean;
+}
+
 interface AppContextValue {
   language: Language;
   setLanguage: (lang: Language) => void;
@@ -130,10 +143,15 @@ interface AppContextValue {
   user: User | null;
   authReady: boolean;
   refreshAuthUser: () => Promise<boolean>;
+  customerVerifiedSession: CustomerVerifiedSessionState;
+  refreshCustomerVerificationSession: () => Promise<boolean>;
   userAccount: UserAccount | null;
   privateProfile: UserPrivateProfile | null;
   staffRole: StaffRoleDoc | null;
+  isMainAdmin: boolean;
   isSuperAdmin: boolean;
+  serverAdminVerified: boolean;
+  adminSessionExpired: boolean;
   isAnyStaff: boolean;
   hasStaffPermission: (roles: StaffRoleType[]) => boolean;
   isApprovedWholesale: boolean;
@@ -209,6 +227,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
   const [privateProfile, setPrivateProfile] = useState<UserPrivateProfile | null>(null);
   const [staffRole, setStaffRole] = useState<StaffRoleDoc | null>(null);
+  const [serverAdminStatus, setServerAdminStatus] = useState<{
+    uid: string;
+    authorized: boolean;
+    isMainAdmin: boolean;
+  } | null>(null);
+  const [adminSessionExpired, setAdminSessionExpired] = useState(false);
+  const [customerVerifiedSession, setCustomerVerifiedSession] =
+    useState<CustomerVerifiedSessionState>({
+      checked: false,
+      verified: false,
+    });
 
   const [publicSettings, setPublicSettings] = useState<PublicSettingsDoc>(DEFAULT_PUBLIC_SETTINGS);
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
@@ -345,7 +374,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setLanguage = (lang: Language) => {
     setStoredLanguage(lang);
-    if (user && user.emailVerified) {
+    if (user && (user.emailVerified || Boolean(user.phoneNumber))) {
       setDoc(
         doc(db, 'users', user.uid, 'private', 'profile'),
         {
@@ -360,6 +389,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setTheme = (mode: ThemeMode) => setThemeState(mode);
   const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
+  const refreshCustomerVerificationSession = useCallback(async (): Promise<boolean> => {
+    const current = auth.currentUser;
+    if (!current) {
+      setCustomerVerifiedSession({ checked: true, verified: false });
+      return false;
+    }
+    try {
+      const token = await current.getIdToken();
+      const resp = await fetch('/api/customer/auth/session', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        verified?: boolean;
+        channel?: 'email' | 'phone';
+        verifiedAtMs?: number;
+        expiresAtMs?: number;
+        locked?: boolean;
+        lockedUntilMs?: number;
+        remainingSeconds?: number;
+        code?: string;
+      };
+      if (resp.status === 403 && data.code === 'ACCOUNT_DELETED') {
+        await signOut(auth).catch(() => {});
+        setUser(null);
+        setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
+        showToast(
+          language === 'ur'
+            ? 'یہ اکاؤنٹ مستقل طور پر حذف اور غیر فعال کر دیا گیا ہے۔'
+            : 'This account has been permanently deactivated.',
+          'error'
+        );
+        return false;
+      }
+      const nextState: CustomerVerifiedSessionState = {
+        checked: true,
+        verified: resp.ok && data.verified === true,
+        channel: data.channel,
+        verifiedAtMs: data.verifiedAtMs,
+        expiresAtMs: data.expiresAtMs,
+        locked: Boolean(data.locked),
+        lockedUntilMs: data.lockedUntilMs,
+        remainingSeconds: data.remainingSeconds,
+      };
+      setCustomerVerifiedSession(nextState);
+      return nextState.verified;
+    } catch {
+      setCustomerVerifiedSession({ checked: true, verified: false });
+      return false;
+    }
+  }, [language]);
+
   const refreshAuthUser = async (): Promise<boolean> => {
     const current = auth.currentUser;
     if (!current) return false;
@@ -368,7 +454,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await current.getIdToken(true);
       setUser(auth.currentUser);
       setAuthRevision((r) => r + 1);
-      return Boolean(auth.currentUser?.emailVerified);
+      return Boolean(auth.currentUser?.emailVerified || auth.currentUser?.phoneNumber);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (
@@ -380,6 +466,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await signOut(auth).catch(() => {});
         setUser(null);
         setAuthRevision((r) => r + 1);
+        setCustomerVerifiedSession({ checked: true, verified: false });
       }
       return false;
     }
@@ -395,12 +482,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUserAccount(null);
         setPrivateProfile(null);
         setStaffRole(null);
+        setServerAdminStatus(null);
+        setAdminSessionExpired(false);
+        setCustomerVerifiedSession({ checked: true, verified: false });
         return;
       }
 
       let activeUser: User | null = firebaseUser;
       try {
-        if (!firebaseUser.emailVerified || isAuthorizedAdminEmail(firebaseUser.email)) {
+        if (!firebaseUser.emailVerified || isMainAdminEmail(firebaseUser.email)) {
           await firebaseUser.reload();
           await firebaseUser.getIdToken(true);
           activeUser = auth.currentUser || firebaseUser;
@@ -420,6 +510,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setUserAccount(null);
           setPrivateProfile(null);
           setStaffRole(null);
+          setServerAdminStatus(null);
+          setAdminSessionExpired(false);
+          setCustomerVerifiedSession({ checked: true, verified: false });
           return;
         }
       }
@@ -428,14 +521,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthReady(true);
       setAuthRevision((r) => r + 1);
 
-      if (activeUser.emailVerified) {
+      if (activeUser.emailVerified || Boolean(activeUser.phoneNumber)) {
         const userRef = doc(db, 'users', activeUser.uid);
         try {
           const snap = await getDoc(userRef);
+          if (snap.exists() && snap.data()?.accountStatus === 'deleted') {
+            await signOut(auth).catch(() => {});
+            setUser(null);
+            setUserAccount(null);
+            setPrivateProfile(null);
+            setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
+            return;
+          }
           if (!snap.exists()) {
             await setDoc(userRef, {
               uid: activeUser.uid,
-              displayName: activeUser.displayName || activeUser.email?.split('@')[0] || 'NikZorah Guest',
+              displayName:
+                activeUser.displayName ||
+                activeUser.email?.split('@')[0] ||
+                activeUser.phoneNumber ||
+                'NikZorah Guest',
               photoURL: activeUser.photoURL || '',
               accountType: 'customer',
               approvalStatus: 'approved',
@@ -522,10 +627,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [user]);
 
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setCustomerVerifiedSession({ checked: true, verified: false });
+      return;
+    }
+    void refreshCustomerVerificationSession();
+  }, [authReady, user?.uid, authRevision, refreshCustomerVerificationSession]);
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setServerAdminStatus(null);
+      setAdminSessionExpired(false);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        if (cancelled) return;
+        const resp = await fetch('/api/admin/auth/verify', {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+          },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          authorized?: boolean;
+          isMainAdmin?: boolean;
+          code?: string;
+        };
+        if (!resp.ok) {
+          if (!cancelled) {
+            setAdminSessionExpired(resp.status === 401 && data.code === 'ADMIN_SESSION_EXPIRED');
+            setServerAdminStatus({
+              uid: user.uid,
+              authorized: false,
+              isMainAdmin: false,
+            });
+          }
+          return;
+        }
+        if (!cancelled) {
+          setAdminSessionExpired(false);
+          setServerAdminStatus({
+            uid: user.uid,
+            authorized: data.authorized === true,
+            isMainAdmin: data.isMainAdmin === true,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setAdminSessionExpired(false);
+          setServerAdminStatus((prev) =>
+            prev && prev.uid === user.uid
+              ? prev
+              : {
+                  uid: user.uid,
+                  authorized: isMainAdminEmail(user.email),
+                  isMainAdmin: isMainAdminEmail(user.email),
+                }
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [authReady, user, authRevision]);
+
+  const serverAdminVerified = Boolean(
+    user?.emailVerified &&
+      serverAdminStatus &&
+      serverAdminStatus.uid === user.uid &&
+      serverAdminStatus.authorized
+  );
+
+  const isMainAdmin = useMemo(() => {
+    if (!user?.emailVerified) return false;
+    if (isMainAdminEmail(user.email)) return true;
+    return Boolean(serverAdminVerified && serverAdminStatus?.isMainAdmin);
+  }, [user, authRevision, serverAdminVerified, serverAdminStatus]);
+
   const isSuperAdmin = useMemo(() => {
     if (!user?.emailVerified) return false;
-    return isAuthorizedAdminEmail(user.email);
-  }, [user, authRevision]);
+    if (isMainAdminEmail(user.email)) return true;
+    return serverAdminVerified;
+  }, [user, authRevision, serverAdminVerified]);
 
   const isAnyStaff = useMemo(() => {
     return isSuperAdmin;
@@ -536,20 +733,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const initializeCatalogSchema = async (force = false) => {
-    const canWrite = Boolean(user?.emailVerified && isAuthorizedAdminEmail(user.email));
+    const canWrite = Boolean(user?.emailVerified && isSuperAdmin);
     await initializeCatalogCollections({ force, allowSeedWrites: canWrite });
   };
 
-  // Seed structural categories/subcategories only when a verified owner signs in
+  // Seed structural categories/subcategories only when a verified admin signs in
   // (guest visitors already load categories, subcategories, and products via subscribeStorefrontCatalog).
   useEffect(() => {
-    const isVerifiedOwner = Boolean(user?.emailVerified && isAuthorizedAdminEmail(user.email));
-    if (!isVerifiedOwner) return;
+    if (!user?.emailVerified || !isSuperAdmin) return;
     initializeCatalogCollections({
       force: false,
       allowSeedWrites: true,
     }).catch(() => {});
-  }, [user?.uid, user?.emailVerified, user?.email]);
+  }, [user?.uid, user?.emailVerified, isSuperAdmin]);
 
   const isApprovedWholesale = useMemo(
     () =>
@@ -721,7 +917,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // Ignore storage quota or restricted storage environments
     }
-    if (user && user.emailVerified) {
+    if (user && (user.emailVerified || Boolean(user.phoneNumber))) {
       void (async () => {
         try {
           await setDoc(
@@ -842,7 +1038,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : [...wishlistIds, productId];
     setWishlistIds(next);
     localStorage.setItem('nz_wishlist', JSON.stringify(next));
-    if (user && user.emailVerified) {
+    if (user && (user.emailVerified || Boolean(user.phoneNumber))) {
       try {
         await setDoc(doc(db, 'wishlists', user.uid), {
           userId: user.uid,
@@ -879,7 +1075,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const logout = async () => {
+    const active = auth.currentUser;
+    if (active && isSuperAdmin) {
+      await sendAdminAuditEvent(active, {
+        action: 'admin_logout',
+        targetPath: 'admin/session',
+        summary: 'Admin signed out cleanly',
+        result: 'success',
+      });
+    }
+    await fetch('/api/customer/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+    }).catch(() => {});
     await signOut(auth);
+    setCustomerVerifiedSession({ checked: true, verified: false });
+    setAdminSessionExpired(false);
     showToast(language === 'ur' ? 'آپ سائن آؤٹ ہو چکے ہیں' : 'Signed out successfully', 'info');
   };
 
@@ -983,10 +1194,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       user,
       authReady,
       refreshAuthUser,
+      customerVerifiedSession,
+      refreshCustomerVerificationSession,
       userAccount,
       privateProfile,
       staffRole,
+      isMainAdmin,
       isSuperAdmin,
+      serverAdminVerified,
+      adminSessionExpired,
       isAnyStaff,
       hasStaffPermission,
       isApprovedWholesale,
@@ -1043,10 +1259,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       t,
       user,
       authReady,
+      customerVerifiedSession,
+      refreshCustomerVerificationSession,
       userAccount,
       privateProfile,
       staffRole,
+      isMainAdmin,
       isSuperAdmin,
+      serverAdminVerified,
+      adminSessionExpired,
       isAnyStaff,
       isApprovedWholesale,
       isApprovedReseller,

@@ -2,9 +2,42 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, FacebookAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
+import { initializeAppCheck, ReCaptchaV3Provider, getToken, type AppCheck } from 'firebase/app-check';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+let appCheckInstance: AppCheck | null = null;
+const appCheckSiteKey =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  typeof import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY === 'string'
+    ? import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY.trim()
+    : '';
+
+if (typeof window !== 'undefined' && appCheckSiteKey) {
+  try {
+    appCheckInstance = initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(appCheckSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch {
+    appCheckInstance = null;
+  }
+}
+
+export async function getOptionalAppCheckHeader(): Promise<Record<string, string>> {
+  if (!appCheckInstance) return {};
+  try {
+    const result = await getToken(appCheckInstance, false);
+    if (result?.token) {
+      return { 'X-Firebase-AppCheck': result.token };
+    }
+  } catch {
+    // Non-fatal while App Check rollout is optional
+  }
+  return {};
+}
 
 // CRITICAL: Pass firebaseConfig.firestoreDatabaseId so Firestore connects to the provisioned database
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);

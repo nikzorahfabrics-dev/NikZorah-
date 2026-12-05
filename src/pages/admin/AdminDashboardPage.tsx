@@ -32,6 +32,9 @@ import {
   Languages,
   RefreshCw,
   AlertTriangle,
+  Download,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { sendEmailVerification } from 'firebase/auth';
 import {
@@ -47,13 +50,14 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { useApp } from '../../contexts/AppContext';
-import { db, formatFirestoreErrorMessage, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { auth, db, formatFirestoreErrorMessage, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { updateProductInventoryStock } from '../../lib/firestore';
+import { AdminReauthModal } from '../../components/admin/AdminReauthModal';
+import { sendAdminAuditEvent } from '../../lib/adminSecurityClient';
 import { BrandLogo } from '../../components/BrandLogo';
 import {
   ADMIN_NOTIFICATION_EMAIL,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
-  isAuthorizedAdminEmail,
   PRIMARY_ADMIN_EMAIL,
   PUBLIC_SUPPORT_EMAIL,
   RETURN_COMPLAINT_DEADLINE_HOURS,
@@ -89,6 +93,14 @@ const AdminSupportRequestsPanel = lazy(() =>
 );
 const PerformanceMonitorPanel = lazy(() =>
   import('../../components/admin/PerformanceMonitorPanel').then((m) => ({ default: m.PerformanceMonitorPanel }))
+);
+const AdminTeamPanel = lazy(() =>
+  import('../../components/admin/AdminTeamPanel').then((m) => ({ default: m.AdminTeamPanel }))
+);
+const AdminSecurityRecoveryPanel = lazy(() =>
+  import('../../components/admin/AdminSecurityRecoveryPanel').then((m) => ({
+    default: m.AdminSecurityRecoveryPanel,
+  }))
 );
 
 const AdminTabLoader: React.FC = () => (
@@ -159,6 +171,7 @@ export const AdminDashboardPage: React.FC = () => {
     authReady,
     refreshAuthUser,
     isAnyStaff,
+    isMainAdmin,
     isSuperAdmin,
     hasStaffPermission,
     publicSettings,
@@ -174,10 +187,13 @@ export const AdminDashboardPage: React.FC = () => {
 
   const [serverVerifyState, setServerVerifyState] = useState<'idle' | 'verifying' | 'verified' | 'denied'>('idle');
   const [serverVerifyError, setServerVerifyError] = useState<string | null>(null);
+  const [serverVerifyCode, setServerVerifyCode] = useState<string | null>(null);
   const [serverVerifyInfo, setServerVerifyInfo] = useState<{
     uid: string;
     email: string;
     emailVerified: boolean;
+    isMainAdmin: boolean;
+    role: string;
     adminEnvMismatch: boolean;
     supportEmail: string;
   } | null>(null);
@@ -185,6 +201,39 @@ export const AdminDashboardPage: React.FC = () => {
   const [verifyingAction, setVerifyingAction] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [customerExportBusy, setCustomerExportBusy] = useState<'csv' | 'json' | null>(null);
+  const [pendingReauthAction, setPendingReauthAction] = useState<{
+    label: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [securityAlerts, setSecurityAlerts] = useState<
+    Array<{
+      id: string;
+      type: string;
+      severity: string;
+      attemptedEmail?: string;
+      actorEmail?: string;
+      summary: string;
+      count?: number;
+      status: string;
+      createdAt?: string;
+    }>
+  >([]);
+  const [deletionRequests, setDeletionRequests] = useState<
+    Array<{
+      id: string;
+      uid: string;
+      email?: string;
+      phone?: string;
+      status: string;
+      reason?: string;
+      requestedAt?: string;
+      reviewedByEmail?: string;
+      executedAt?: string;
+    }>
+  >([]);
+  const [staffSecurityLoading, setStaffSecurityLoading] = useState(false);
+  const [staffSecurityActionId, setStaffSecurityActionId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<ProductDoc | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [headerSearch, setHeaderSearch] = useState('');
@@ -247,6 +296,7 @@ export const AdminDashboardPage: React.FC = () => {
     if (!user || !isAnyStaff) {
       setServerVerifyState('idle');
       setServerVerifyError(null);
+      setServerVerifyCode(null);
       setServerVerifyInfo(null);
       return;
     }
@@ -268,11 +318,14 @@ export const AdminDashboardPage: React.FC = () => {
         });
         const data = (await resp.json().catch(() => ({}))) as {
           authorized?: boolean;
+          role?: string;
+          isMainAdmin?: boolean;
           uid?: string;
           email?: string;
           emailVerified?: boolean;
           adminEnvMismatch?: boolean;
           supportEmail?: string;
+          code?: string;
           error?: string;
         };
 
@@ -281,26 +334,30 @@ export const AdminDashboardPage: React.FC = () => {
         if (
           resp.ok &&
           data.authorized === true &&
-          data.emailVerified === true &&
-          isAuthorizedAdminEmail(data.email)
+          data.emailVerified === true
         ) {
+          setServerVerifyCode(null);
           setServerVerifyInfo({
             uid: String(data.uid || user.uid),
             email: String(data.email || user.email || PRIMARY_ADMIN_EMAIL),
             emailVerified: true,
+            isMainAdmin: Boolean(data.isMainAdmin),
+            role: String(data.role || (isMainAdmin ? 'main_admin' : 'secondary_admin')),
             adminEnvMismatch: Boolean(data.adminEnvMismatch),
             supportEmail: String(data.supportEmail || PUBLIC_SUPPORT_EMAIL),
           });
           setServerVerifyState('verified');
         } else {
+          setServerVerifyCode(data.code || null);
           setServerVerifyError(
             data.error ||
-              `Server authorization denied for ${user.email || user.uid}. Only verified ${PRIMARY_ADMIN_EMAIL} is permitted.`
+              `Server authorization denied for ${user.email || user.uid}. Only authorized NikZorah Admin accounts are permitted.`
           );
           setServerVerifyState('denied');
         }
       } catch (err) {
         if (cancelled) return;
+        setServerVerifyCode(null);
         setServerVerifyError(
           err instanceof Error ? err.message : 'Unable to verify Admin session with backend API.'
         );
@@ -312,6 +369,53 @@ export const AdminDashboardPage: React.FC = () => {
       cancelled = true;
     };
   }, [authReady, user, isAnyStaff, verifyNonce]);
+
+  useEffect(() => {
+    if (tab !== 'customers' || serverVerifyState !== 'verified') return;
+    const activeUser = auth.currentUser || user;
+    if (!activeUser) return;
+    void sendAdminAuditEvent(activeUser, {
+      action: 'customer_view',
+      targetPath: 'admin/customers',
+      summary: `Viewed Verified Customers directory (${topCustomers.length} entries)`,
+    });
+  }, [tab, serverVerifyState]);
+
+  const loadStaffSecurityData = async () => {
+    const activeUser = auth.currentUser || user;
+    if (!activeUser || serverVerifyState !== 'verified') return;
+    setStaffSecurityLoading(true);
+    try {
+      const token = await activeUser.getIdToken();
+      const [alertsResp, delResp] = await Promise.all([
+        fetch('/api/admin/security-alerts', {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          cache: 'no-store',
+        }),
+        fetch('/api/admin/deletion-requests', {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          cache: 'no-store',
+        }),
+      ]);
+      if (alertsResp.ok) {
+        const aJson = (await alertsResp.json().catch(() => ({}))) as { alerts?: typeof securityAlerts };
+        if (Array.isArray(aJson.alerts)) setSecurityAlerts(aJson.alerts);
+      }
+      if (delResp.ok) {
+        const dJson = (await delResp.json().catch(() => ({}))) as { requests?: typeof deletionRequests };
+        if (Array.isArray(dJson.requests)) setDeletionRequests(dJson.requests);
+      }
+    } catch {
+      // Non-blocking
+    } finally {
+      setStaffSecurityLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'staff' || serverVerifyState !== 'verified') return;
+    void loadStaffSecurityData();
+  }, [tab, serverVerifyState]);
 
   useEffect(() => {
     if (!isAnyStaff || serverVerifyState !== 'verified') return;
@@ -456,13 +560,33 @@ export const AdminDashboardPage: React.FC = () => {
       );
     }
 
-    fetch('/api/integrations/status')
-      .then((r) => r.json())
-      .then((d) => setIntegrationStatus(d))
-      .catch(() => {});
+    let cancelledIntegrations = false;
+    (async () => {
+      try {
+        const token = user ? await user.getIdToken() : '';
+        if (!token || cancelledIntegrations) return;
+        const resp = await fetch('/api/integrations/status', {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+          },
+          cache: 'no-store',
+        });
+        if (!resp.ok || cancelledIntegrations) return;
+        const d = await resp.json();
+        if (!cancelledIntegrations) {
+          setIntegrationStatus(d);
+        }
+      } catch {
+        // Non-blocking integration telemetry read
+      }
+    })();
 
-    return () => unsubs.forEach((u) => u());
-  }, [isAnyStaff, isSuperAdmin, serverVerifyState]);
+    return () => {
+      cancelledIntegrations = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [isAnyStaff, isSuperAdmin, serverVerifyState, user]);
 
   // Real Financial & Order Metrics
   const metrics = useMemo(() => {
@@ -665,8 +789,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   if (!user || !isAnyStaff || serverVerifyState !== 'verified') {
     const signedInEmail = (user?.email || '').trim().toLowerCase();
-    const isUnverifiedPrimary = Boolean(user && isAuthorizedAdminEmail(signedInEmail) && !user.emailVerified);
-    const isSupportOnlyAccount = Boolean(user && signedInEmail === PUBLIC_SUPPORT_EMAIL);
+    const isUnverifiedUser = Boolean(user && !user.emailVerified);
     const isServerDenied = Boolean(user && isAnyStaff && serverVerifyState === 'denied');
 
     return (
@@ -682,11 +805,15 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="space-y-2">
             {user && (
               <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300 font-mono-tabular">
-                403 Forbidden
+                {serverVerifyCode === 'ADMIN_SESSION_EXPIRED' ? '401 Session Expired' : '403 Forbidden'}
               </span>
             )}
             <h1 className="text-2xl font-semibold text-[#1E242B] dark:text-white">
-              {user
+              {serverVerifyCode === 'ADMIN_SESSION_EXPIRED'
+                ? isUr
+                  ? 'ایڈمن سیشن کی میعاد ختم ہو گئی (8 گھنٹے)'
+                  : 'Admin Session Expired (8h Limit)'
+                : user
                 ? isUr
                   ? 'ایڈمن پینل تک رسائی ممنوع ہے'
                   : 'Admin Access Denied'
@@ -696,55 +823,45 @@ export const AdminDashboardPage: React.FC = () => {
             </h1>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] leading-relaxed">
               {isServerDenied ? (
-                <span>{serverVerifyError || 'Server authorization rejected this Admin session.'}</span>
-              ) : isUnverifiedPrimary ? (
+                <span>
+                  {serverVerifyCode === 'ADMIN_SESSION_EXPIRED'
+                    ? isUr
+                      ? 'آپ کا ایڈمن لاگ ان سیشن 8 گھنٹے کی سیکیورٹی حد سے تجاوز کر گیا ہے۔ جاری رکھنے کے لیے سائن آؤٹ کر کے دوبارہ سائن ان کریں۔'
+                      : 'Your Admin session exceeded the 8-hour security window. Please sign out and sign in again via Admin Login to continue.'
+                    : serverVerifyError || 'Server authorization rejected this Admin session.'}
+                </span>
+              ) : isUnverifiedUser ? (
                 isUr ? (
                   <>
                     آپ کا ای میل (<span className="font-mono-tabular">{user?.email}</span>) ابھی تک تصدیق شدہ نہیں ہے۔ ایڈمن ڈیش بورڈ کھولنے کے لیے اپنا ای میل تصدیق کریں یا گوگل سے سائن ان کریں۔
                   </>
                 ) : (
                   <>
-                    Your account (<span className="font-mono-tabular">{user?.email}</span>) requires email verification before accessing the Admin Panel. Verify your inbox link or sign in with Google.
-                  </>
-                )
-              ) : isSupportOnlyAccount ? (
-                isUr ? (
-                  <>
-                    ای میل <span className="font-mono-tabular">{PUBLIC_SUPPORT_EMAIL}</span> صرف عوامی کسٹمر سپورٹ کے لیے مختص ہے اور اسے ایڈمن پینل تک رسائی کی اجازت نہیں ہے۔ صرف{' '}
-                    <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span> مجاز ہے۔
-                  </>
-                ) : (
-                  <>
-                    <span className="font-mono-tabular font-semibold">{PUBLIC_SUPPORT_EMAIL}</span> is reserved strictly for public Customer Support and has zero Admin privileges. Only{' '}
-                    <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> can access Admin Dashboard.
+                    Your account (<span className="font-mono-tabular">{user?.email || signedInEmail}</span>) requires email verification before Admin access can be checked. Verify your inbox link or sign in with Google.
                   </>
                 )
               ) : user ? (
                 isUr ? (
                   <>
-                    موجودہ اکاؤنٹ (<span className="font-mono-tabular">{user.email || user.uid}</span>) کو ایڈمن پینل تک رسائی کی اجازت نہیں ہے۔ صرف{' '}
-                    <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span> مجاز ہے۔
+                    موجودہ اکاؤنٹ (<span className="font-mono-tabular">{user.email || user.uid}</span>) کو ایڈمن پینل تک رسائی کی اجازت نہیں ہے۔ صرف مجاز مین ایڈمن یا منظور شدہ سیکنڈری ایڈمن مجاز ہیں۔
                   </>
                 ) : (
                   <>
-                    Account <span className="font-mono-tabular font-semibold">{user.email || user.uid}</span> is not authorized for administrative access. Only{' '}
-                    <span className="font-mono-tabular font-semibold">{PRIMARY_ADMIN_EMAIL}</span> is permitted.
+                    Account <span className="font-mono-tabular font-semibold">{user.email || user.uid}</span> is not authorized for administrative access. Only the Main Admin or an approved Secondary Admin (up to 4 total Admins) is permitted.
                   </>
                 )
               ) : isUr ? (
                 <>
-                  اسٹور مینجمنٹ تک رسائی کے لیے اپنے مجاز نک زورا ایڈمن اکاؤنٹ (
-                  <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span>) سے سائن ان کریں۔
+                  اسٹور مینجمنٹ تک رسائی کے لیے اپنے مجاز نک زورا ایڈمن اکاؤنٹ سے سائن ان کریں۔
                 </>
               ) : (
                 <>
-                  Sign in with your authorized NikZorah administrator account (
-                  <span className="font-mono-tabular">{PRIMARY_ADMIN_EMAIL}</span>) to access store management.
+                  Sign in with an authorized NikZorah administrator account to access store management.
                 </>
               )}
             </p>
           </div>
-          {isUnverifiedPrimary && user && (
+          {isUnverifiedUser && user && (
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
@@ -845,8 +962,6 @@ export const AdminDashboardPage: React.FC = () => {
         .filter(Boolean)
         .slice(0, 8);
       const safeSupportEmail = sanitizePublicSupportEmail(cmsForm.contactEmail);
-      const blockedAdminInPublic =
-        (cmsForm.contactEmail || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
       const cleanCms = Object.fromEntries(
         Object.entries(cmsForm).filter(([, val]) => val !== undefined)
       );
@@ -867,14 +982,12 @@ export const AdminDashboardPage: React.FC = () => {
         { merge: true }
       );
       recordAudit('UPDATE_CMS', 'appSettings/public', 'Updated storefront content, support email & shipping rates');
-      if (blockedAdminInPublic) {
-        showToast(
-          `${PRIMARY_ADMIN_EMAIL} is reserved for Super Admin only. Public support email remains ${safeSupportEmail}.`,
-          'info'
-        );
-      } else {
-        showToast('Store settings & manual shipping configuration saved.', 'success');
-      }
+      void sendAdminAuditEvent(auth.currentUser || user, {
+        action: 'settings_update',
+        targetPath: 'appSettings/public',
+        summary: 'Updated storefront content, support email & shipping rates',
+      });
+      showToast('Store settings & manual shipping configuration saved.', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
     }
@@ -897,6 +1010,11 @@ export const AdminDashboardPage: React.FC = () => {
         { merge: true }
       );
       recordAudit('UPDATE_FEATURE_FLAG', 'appSettings/public', `Feature flag ${key} -> ${value}`);
+      void sendAdminAuditEvent(auth.currentUser || user, {
+        action: 'settings_update',
+        targetPath: 'appSettings/public',
+        summary: `Feature flag ${key} -> ${value}`,
+      });
       showToast(`Integration flag "${key}" ${value ? 'enabled' : 'disabled'}.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
@@ -927,6 +1045,11 @@ export const AdminDashboardPage: React.FC = () => {
         { merge: true }
       );
       recordAudit('RESET_COD_ONLY_FLAGS', 'appSettings/public', 'All external gateways/couriers disabled; COD active');
+      void sendAdminAuditEvent(auth.currentUser || user, {
+        action: 'settings_update',
+        targetPath: 'appSettings/public',
+        summary: 'Reset integration flags to COD-only mode',
+      });
       showToast('COD-only development mode restored (all external APIs disabled).', 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'appSettings/public');
@@ -1781,16 +1904,93 @@ export const AdminDashboardPage: React.FC = () => {
 
           {tab === 'customers' && (
             <div className="space-y-4">
-              <div>
-                <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                  {isUr ? 'تصدیق شدہ کسٹمرز' : 'Verified Customers'}{' '}
-                  (<span className="font-mono-tabular">{topCustomers.length}</span>)
-                </h2>
-                <p className="text-xs text-[#64748B]">
-                  {isUr
-                    ? 'مکمل اور فعال فائر اسٹور آرڈرز سے براہِ راست تیار کردہ خریداروں کی فہرست۔'
-                    : 'Live buyer directory aggregated directly from completed and active Firestore orders.'}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'تصدیق شدہ کسٹمرز' : 'Verified Customers'}{' '}
+                    (<span className="font-mono-tabular">{topCustomers.length}</span>)
+                  </h2>
+                  <p className="text-xs text-[#64748B]">
+                    {isUr
+                      ? 'مکمل اور فعال فائر اسٹور آرڈرز سے براہِ راست تیار کردہ خریداروں کی فہرست۔'
+                      : 'Live buyer directory aggregated directly from completed and active Firestore orders.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(['csv', 'json'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      disabled={customerExportBusy !== null}
+                      onClick={async () => {
+                        const activeUser = auth.currentUser || user;
+                        if (!activeUser) return;
+                        setCustomerExportBusy(fmt);
+                        try {
+                          const token = await activeUser.getIdToken();
+                          const resp = await fetch('/api/admin/customers/export', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Authorization: `Bearer ${token}`,
+                            },
+                            body: JSON.stringify({ format: fmt, scope: 'customers_tab' }),
+                          });
+                          const data = (await resp.json().catch(() => ({}))) as {
+                            ok?: boolean;
+                            csv?: string;
+                            records?: unknown[];
+                            recordCount?: number;
+                            error?: string;
+                          };
+                          if (!resp.ok || !data.ok) {
+                            showToast(data.error || 'Customer export failed.', 'error');
+                            return;
+                          }
+                          const content =
+                            fmt === 'csv'
+                              ? data.csv || ''
+                              : JSON.stringify(data.records || [], null, 2);
+                          const blob = new Blob([content], {
+                            type: fmt === 'csv' ? 'text/csv;charset=utf-8' : 'application/json',
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `nikzorah-customers-${new Date().toISOString().slice(0, 10)}.${fmt}`;
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          URL.revokeObjectURL(url);
+                          showToast(
+                            `Exported ${data.recordCount ?? 0} customer records (${fmt.toUpperCase()}) with audit logging.`,
+                            'success'
+                          );
+                        } catch {
+                          showToast('Network error during audited customer export.', 'error');
+                        } finally {
+                          setCustomerExportBusy(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 bg-white dark:bg-[#161B22] text-xs font-medium hover:border-[#6366F1] disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {customerExportBusy === fmt
+                          ? isUr
+                            ? 'ایکسپورٹ جاری...'
+                            : 'Exporting...'
+                          : fmt === 'csv'
+                          ? isUr
+                            ? 'CSV ایکسپورٹ'
+                            : 'Export CSV'
+                          : isUr
+                          ? 'JSON ایکسپورٹ'
+                          : 'Export JSON'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className={`${cardCls} overflow-x-auto`}>
                 <table className="w-full text-xs">
@@ -1830,57 +2030,57 @@ export const AdminDashboardPage: React.FC = () => {
 
           {tab === 'staff' && (
             <div className="space-y-6">
+              <Suspense fallback={<AdminTabLoader />}>
+                <AdminTeamPanel onTeamUpdated={() => setVerifyNonce((n) => n + 1)} />
+              </Suspense>
+
+              <Suspense fallback={<AdminTabLoader />}>
+                <AdminSecurityRecoveryPanel />
+              </Suspense>
+
               <div className={`${cardCls} p-6 space-y-5`}>
                 <div>
                   <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
-                    {isUr ? 'ایڈمن سیکیورٹی اور ای میل علیحدگی پالیسی' : 'Exclusive Admin Security & Email Isolation Policy'}
+                    {isUr ? 'آفیشل بزنس اور سیکیورٹی پالیسی' : 'Official Contact & Admin Security Policy'}
                   </h2>
                   <p className="text-xs text-[#64748B] mt-1">
                     {isUr
-                      ? 'ایڈمن پینل، پروڈکٹ APIs اور سیکیورٹی ترتیبات صرف بنیادی سپر ایڈمن ای میل کے لیے مختص ہیں۔ دیگر تمام ای میلز (بشمول سپورٹ ای میل) HTTP 403 کے ساتھ بلاک رہتی ہیں۔'
-                      : 'Admin Dashboard, protected backend APIs, and store configuration are exclusively locked to the verified Primary Super Admin account. Secondary RBAC assignments are permanently disabled.'}
+                      ? 'ایڈمن پینل اور محفوظ APIs زیادہ سے زیادہ 4 تصدیق شدہ ایڈمنز (1 مین ایڈمن + زیادہ سے زیادہ 3 سیکنڈری ایڈمنز) تک محدود ہیں۔ غیر مجاز صارفین HTTP 403 پر مسترد رہتے ہیں۔'
+                      : 'Admin Dashboard and protected backend APIs are strictly restricted to verified Main Admin and up to 3 Main-Admin-approved Secondary Admins (4 maximum). Unauthorized callers receive HTTP 403.'}
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                   <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/60 dark:bg-emerald-950/20 space-y-1.5">
                     <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
-                      {isUr ? 'واحد سپر ایڈمن (فعال)' : 'Exclusive Super Admin'}
+                      {isUr ? 'آفیشل مین ایڈمن و رابطہ ای میل' : 'Official Main Admin & Contact Email'}
                     </span>
                     <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white break-all">
                       {PRIMARY_ADMIN_EMAIL}
                     </p>
                     <p className="text-[#64748B]">
-                      {isUr ? 'تصدیق شدہ ای میل لازمی · مکمل اختیارات' : 'Email verification required · Full Admin & API access'}
+                      {isUr
+                        ? 'مستقل بنیادی مالک · مکمل اسٹور و ٹیم گورننس اختیارات'
+                        : 'Permanent Primary Owner · Full store, team governance & official customer correspondence'}
                     </p>
                     {serverVerifyInfo && (
                       <p dir="ltr" className="font-mono-tabular text-[11px] text-emerald-700 dark:text-emerald-300 pt-1">
-                        Verified UID: {serverVerifyInfo.uid}
+                        Session: {serverVerifyInfo.email} ({serverVerifyInfo.role}) · UID: {serverVerifyInfo.uid}
                       </p>
                     )}
                   </div>
 
                   <div className="p-4 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] space-y-1.5">
                     <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4338CA] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
-                      {isUr ? 'سیکیورٹی اور ایڈمن الرٹس' : 'Admin Notifications'}
-                    </span>
-                    <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white break-all">
-                      {ADMIN_NOTIFICATION_EMAIL}
-                    </p>
-                    <p className="text-[#64748B]">
-                      {isUr ? 'آرڈر، سسٹم اور سیکیورٹی اطلاعات' : 'Receives admin security & audit notifications'}
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 space-y-1.5">
-                    <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
-                      {isUr ? 'عوامی کسٹمر سپورٹ (غیر ایڈمن)' : 'Customer Support Only (No Admin)'}
+                      {isUr ? 'سیکیورٹی اور کسٹمر سپورٹ ای میل' : 'Security Alerts & Customer Support'}
                     </span>
                     <p dir="ltr" className="font-mono-tabular font-semibold text-sm text-[#1E242B] dark:text-white break-all">
                       {PUBLIC_SUPPORT_EMAIL}
                     </p>
                     <p className="text-[#64748B]">
-                      {isUr ? 'فوٹر، رابطہ صفحہ اور شکایات · ایڈمن لاگ ان بلاک (403)' : 'Public storefront contact only · Blocked (HTTP 403) from /admin'}
+                      {isUr
+                        ? 'تمام آرڈر اطلاعات، فوٹر، پالیسی صفحات اور کسٹمر سپورٹ ای میلز'
+                        : `Official email across Footer, Contact, Policies & Admin alerts (${ADMIN_NOTIFICATION_EMAIL})`}
                     </p>
                   </div>
                 </div>
@@ -1915,6 +2115,272 @@ export const AdminDashboardPage: React.FC = () => {
                 )}
               </div>
 
+              <div className={`${cardCls} p-6 space-y-4`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
+                      {isUr ? 'اکاؤنٹ حذف کرنے کی کسٹمر درخواستیں' : 'Customer Account Deletion Requests'} (
+                      <span className="font-mono-tabular">{deletionRequests.length}</span>)
+                    </h3>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      {isUr
+                        ? 'کوئی بھی ایڈمن درخواست منظور یا مسترد کر سکتا ہے، لیکن حتمی مستقل حذف صرف مین ایڈمن حالیہ تصدیق کے بعد انجام دے سکتے ہیں۔'
+                        : 'Any of the 4 Admins can approve or reject pending requests; permanent execution requires Main Admin plus recent reauthentication.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={staffSecurityLoading}
+                    onClick={() => void loadStaffSecurityData()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 text-xs font-medium hover:border-[#6366F1] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${staffSecurityLoading ? 'animate-spin' : ''}`} />
+                    <span>{isUr ? 'ریفریش' : 'Refresh'}</span>
+                  </button>
+                </div>
+
+                {deletionRequests.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-2">
+                    {isUr ? 'کوئی اکاؤنٹ حذف کرنے کی درخواست موجود نہیں۔' : 'No customer account deletion requests recorded.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    {deletionRequests.map((req) => (
+                      <div
+                        key={req.id}
+                        className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span dir="ltr" className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                              {req.email || req.phone || req.uid}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                                req.status === 'executed'
+                                  ? 'bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-300'
+                                  : req.status === 'approved'
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                  : req.status === 'rejected'
+                                  ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              }`}
+                            >
+                              {req.status}
+                            </span>
+                          </div>
+                          {req.reason && (
+                            <p className="text-[#475569] dark:text-[#9CA3AF]">Reason: {req.reason}</p>
+                          )}
+                          <p dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">
+                            UID: {req.uid} · Requested: {req.requestedAt ? new Date(req.requestedAt).toLocaleString() : '—'}
+                            {req.reviewedByEmail ? ` · Reviewed by ${req.reviewedByEmail}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {req.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={staffSecurityActionId === req.id}
+                                onClick={async () => {
+                                  const activeUser = auth.currentUser || user;
+                                  if (!activeUser) return;
+                                  setStaffSecurityActionId(req.id);
+                                  try {
+                                    const token = await activeUser.getIdToken();
+                                    const resp = await fetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
+                                      method: 'POST',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        Authorization: `Bearer ${token}`,
+                                      },
+                                      body: JSON.stringify({ decision: 'approved' }),
+                                    });
+                                    const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+                                    if (!resp.ok || !json.ok) {
+                                      showToast(json.error || 'Unable to approve request.', 'error');
+                                    } else {
+                                      showToast('Deletion request approved. Main Admin may now execute.', 'success');
+                                      await loadStaffSecurityData();
+                                    }
+                                  } finally {
+                                    setStaffSecurityActionId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50"
+                              >
+                                {isUr ? 'منظور کریں' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={staffSecurityActionId === req.id}
+                                onClick={async () => {
+                                  const activeUser = auth.currentUser || user;
+                                  if (!activeUser) return;
+                                  setStaffSecurityActionId(req.id);
+                                  try {
+                                    const token = await activeUser.getIdToken();
+                                    const resp = await fetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
+                                      method: 'POST',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        Authorization: `Bearer ${token}`,
+                                      },
+                                      body: JSON.stringify({ decision: 'rejected' }),
+                                    });
+                                    const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+                                    if (!resp.ok || !json.ok) {
+                                      showToast(json.error || 'Unable to reject request.', 'error');
+                                    } else {
+                                      showToast('Deletion request rejected.', 'info');
+                                      await loadStaffSecurityData();
+                                    }
+                                  } finally {
+                                    setStaffSecurityActionId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:text-red-400 disabled:opacity-50"
+                              >
+                                {isUr ? 'مسترد کریں' : 'Reject'}
+                              </button>
+                            </>
+                          )}
+                          {(req.status === 'pending' || req.status === 'approved') && isMainAdmin && (
+                            <button
+                              type="button"
+                              disabled={staffSecurityActionId === req.id}
+                              onClick={() =>
+                                setPendingReauthAction({
+                                  label: `Execute permanent deletion for ${req.email || req.uid}`,
+                                  onConfirm: async () => {
+                                    const activeUser = auth.currentUser || user;
+                                    if (!activeUser) return;
+                                    setStaffSecurityActionId(req.id);
+                                    try {
+                                      const token = await activeUser.getIdToken(true);
+                                      const resp = await fetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/execute`, {
+                                        method: 'POST',
+                                        headers: {
+                                          'Content-Type': 'application/json',
+                                          Authorization: `Bearer ${token}`,
+                                        },
+                                        body: JSON.stringify({}),
+                                      });
+                                      const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+                                      if (!resp.ok || !json.ok) {
+                                        showToast(json.error || 'Unable to execute deletion.', 'error');
+                                        return;
+                                      }
+                                      showToast('Account permanently deleted & historical orders de-identified.', 'success');
+                                      await loadStaffSecurityData();
+                                    } finally {
+                                      setStaffSecurityActionId(null);
+                                    }
+                                  },
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-50"
+                            >
+                              {isUr ? 'مستقل حذف انجام دیں' : 'Execute Permanent Deletion'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className={`${cardCls} p-6 space-y-4`}>
+                <div>
+                  <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'مشتبہ ایڈمن سرگرمی کے انتباہات' : 'Suspicious Admin Activity Alerts'} (
+                    <span className="font-mono-tabular">{securityAlerts.length}</span>)
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    {isUr
+                      ? 'ناکام ایڈمن لاگ ان کوششوں، غیر مجاز پنجم ایڈمن کی کوششوں یا حساس تبدیلیوں کے خودکار الرٹس۔'
+                      : 'Server-recorded alerts for repeated failed admin logins, unauthorized admin elevation attempts, and high-risk operations.'}
+                  </p>
+                </div>
+
+                {securityAlerts.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-2">
+                    {isUr ? 'کوئی مشتبہ سیکیورٹی الرٹ ریکارڈ نہیں ہوا۔' : 'No security alerts recorded yet.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    {securityAlerts.slice(0, 25).map((alert) => (
+                      <div
+                        key={alert.id}
+                        className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                                alert.severity === 'high' || alert.severity === 'critical'
+                                  ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              }`}
+                            >
+                              {alert.severity}
+                            </span>
+                            <span className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                              {alert.type}
+                            </span>
+                            <span className="text-[11px] text-[#64748B]">({alert.status})</span>
+                          </div>
+                          <p className="text-[#475569] dark:text-[#9CA3AF]">{alert.summary}</p>
+                          <p dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">
+                            {alert.attemptedEmail ? `Target: ${alert.attemptedEmail} · ` : ''}
+                            {typeof alert.count === 'number' ? `Attempts: ${alert.count} · ` : ''}
+                            {alert.createdAt ? new Date(alert.createdAt).toLocaleString() : ''}
+                          </p>
+                        </div>
+                        {isMainAdmin && alert.status === 'open' && (
+                          <div className="flex items-center gap-2">
+                            {(['reviewed', 'dismissed'] as const).map((status) => (
+                              <button
+                                key={status}
+                                type="button"
+                                disabled={staffSecurityActionId === alert.id}
+                                onClick={async () => {
+                                  const activeUser = auth.currentUser || user;
+                                  if (!activeUser) return;
+                                  setStaffSecurityActionId(alert.id);
+                                  try {
+                                    const token = await activeUser.getIdToken();
+                                    const resp = await fetch(`/api/admin/security-alerts/${encodeURIComponent(alert.id)}/decision`, {
+                                      method: 'POST',
+                                      headers: {
+                                        'Content-Type': 'application/json',
+                                        Authorization: `Bearer ${token}`,
+                                      },
+                                      body: JSON.stringify({ status }),
+                                    });
+                                    if (resp.ok) {
+                                      await loadStaffSecurityData();
+                                    }
+                                  } finally {
+                                    setStaffSecurityActionId(null);
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] capitalize"
+                              >
+                                {status}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className={`${cardCls} p-6 space-y-3`}>
                 <div>
                   <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
@@ -1923,7 +2389,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <p className="text-xs text-[#64748B] mt-0.5">
                     {isUr
                       ? 'فائر اسٹور رولز اور سرور APIs تمام پرانے staffRoles کو مسترد کرتے ہیں۔ آپ نیچے سے پرانے ریکارڈز حذف کر سکتے ہیں۔'
-                      : 'Firestore Security Rules and backend APIs ignore all staffRoles records. Remove any legacy records below to keep the database clean.'}
+                      : 'Firestore Security Rules and backend APIs ignore all legacy staffRoles records. Remove any legacy records below to keep the database clean.'}
                   </p>
                 </div>
                 {staffRoles.length === 0 ? (
@@ -1973,13 +2439,20 @@ export const AdminDashboardPage: React.FC = () => {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  const cleanCode = newCoupon.code.trim().toUpperCase();
                   await addDoc(collection(db, 'coupons'), {
-                    code: newCoupon.code.trim().toUpperCase(),
+                    code: cleanCode,
                     discountType: newCoupon.discountType,
                     value: Number(newCoupon.value),
                     minOrderAmount: Number(newCoupon.minOrderAmount),
                     active: true,
                     updatedAt: serverTimestamp(),
+                  });
+                  recordAudit('CREATE_COUPON', 'coupons', `Created coupon ${cleanCode}`);
+                  void sendAdminAuditEvent(auth.currentUser || user, {
+                    action: 'coupon_change',
+                    targetPath: 'coupons',
+                    summary: `Created coupon ${cleanCode}`,
                   });
                   setNewCoupon({ code: '', discountType: 'percentage', value: 10, minOrderAmount: 0 });
                   showToast(isUr ? 'ڈسکاؤنٹ کوپن بنا دیا گیا۔' : 'Coupon created.', 'success');
@@ -2030,7 +2503,15 @@ export const AdminDashboardPage: React.FC = () => {
                       </span>
                       <button
                         type="button"
-                        onClick={() => deleteDoc(doc(db, 'coupons', c.id))}
+                        onClick={async () => {
+                          await deleteDoc(doc(db, 'coupons', c.id));
+                          recordAudit('DELETE_COUPON', `coupons/${c.id}`, `Deleted coupon ${c.code}`);
+                          void sendAdminAuditEvent(auth.currentUser || user, {
+                            action: 'coupon_change',
+                            targetPath: `coupons/${c.id}`,
+                            summary: `Deleted coupon ${c.code}`,
+                          });
+                        }}
                         className="text-red-500 hover:underline"
                       >
                         {isUr ? 'ہٹائیں' : 'Remove'}
@@ -2289,6 +2770,100 @@ export const AdminDashboardPage: React.FC = () => {
               <Suspense fallback={<AdminTabLoader />}>
                 <AdminPoliciesManager onAudit={recordAudit} />
               </Suspense>
+
+              <div className={`${cardCls} p-6 flex flex-wrap items-center justify-between gap-4`}>
+                <div>
+                  <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
+                    {isUr ? 'اسٹور کی ترتیبات کا بیک اپ اور بحالی' : 'Settings & Policy Backup Export / Restore'}
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    {isUr
+                      ? 'اسٹور کی ترتیبات کا JSON بیک اپ برآمد کریں یا حالیہ ایڈمن تصدیق کے بعد بحال کریں۔'
+                      : 'Export storefront configuration JSON backup or restore verified settings backup (reauthentication required).'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = {
+                        exportedAt: new Date().toISOString(),
+                        publicSettings,
+                      };
+                      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `nikzorah-settings-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                      recordAudit('BACKUP_EXPORT', 'appSettings/public', 'Exported storefront settings JSON backup');
+                      void sendAdminAuditEvent(auth.currentUser || user, {
+                        action: 'backup_export',
+                        targetPath: 'appSettings/public',
+                        summary: 'Exported storefront settings JSON backup',
+                      });
+                      showToast('Settings backup exported.', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#E5E7EB] dark:border-white/15 text-xs font-medium hover:border-[#6366F1]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{isUr ? 'بیک اپ برآمد کریں' : 'Export Backup (JSON)'}</span>
+                  </button>
+                  {isMainAdmin && (
+                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1E242B] dark:bg-white text-white dark:text-[#1E242B] text-xs font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{isUr ? 'بیک اپ بحال کریں' : 'Restore Backup'}</span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          try {
+                            const text = await file.text();
+                            const parsed = JSON.parse(text) as { publicSettings?: Record<string, unknown> };
+                            const nextSettings = parsed?.publicSettings;
+                            if (!nextSettings || typeof nextSettings !== 'object') {
+                              showToast('Invalid NikZorah settings backup file.', 'error');
+                              return;
+                            }
+                            setPendingReauthAction({
+                              label: `Restore settings backup from ${file.name}`,
+                              onConfirm: async () => {
+                                await setDoc(
+                                  doc(db, 'appSettings', 'public'),
+                                  {
+                                    ...nextSettings,
+                                    contactEmail: sanitizePublicSupportEmail(
+                                      typeof nextSettings.contactEmail === 'string' ? nextSettings.contactEmail : ''
+                                    ),
+                                    updatedAt: serverTimestamp(),
+                                  },
+                                  { merge: true }
+                                );
+                                recordAudit('BACKUP_RESTORE', 'appSettings/public', `Restored settings from ${file.name}`);
+                                void sendAdminAuditEvent(auth.currentUser || user, {
+                                  action: 'backup_restore',
+                                  targetPath: 'appSettings/public',
+                                  summary: `Restored settings from ${file.name}`,
+                                });
+                                showToast('Settings backup restored cleanly.', 'success');
+                              },
+                            });
+                          } catch {
+                            showToast('Could not parse backup JSON file.', 'error');
+                          }
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -2482,6 +3057,55 @@ export const AdminDashboardPage: React.FC = () => {
                   {isUr ? 'خرچ محفوظ کریں' : 'Save Expense'}
                 </button>
               </form>
+
+              <div className={`${cardCls} p-6 space-y-3`}>
+                <h3 className="text-base font-semibold text-[#1E242B] dark:text-white">
+                  {isUr ? 'ریکارڈ شدہ اخراجات' : 'Recorded Expenses'} (
+                  <span className="font-mono-tabular">{expenses.length}</span>)
+                </h3>
+                {expenses.length === 0 ? (
+                  <p className="text-xs text-[#64748B]">
+                    {isUr ? 'ابھی تک کوئی کاروباری خرچ ریکارڈ نہیں ہوا۔' : 'No business expenses recorded yet.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#E5E7EB] dark:divide-white/10 text-xs">
+                    {expenses.map((exp) => (
+                      <div key={exp.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-[#1E242B] dark:text-white">
+                            {exp.category} — {exp.description}
+                          </p>
+                          <p dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">
+                            PKR {exp.amount.toLocaleString()} {exp.date ? `· ${exp.date}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingReauthAction({
+                              label: `Delete expense "${exp.description || exp.category}" (PKR ${exp.amount.toLocaleString()})`,
+                              onConfirm: async () => {
+                                await deleteDoc(doc(db, 'expenses', exp.id));
+                                recordAudit('DELETE_EXPENSE', `expenses/${exp.id}`, `Deleted expense ${exp.category} (PKR ${exp.amount})`);
+                                void sendAdminAuditEvent(auth.currentUser || user, {
+                                  action: 'expense_delete',
+                                  targetPath: `expenses/${exp.id}`,
+                                  summary: `Deleted expense ${exp.category} (PKR ${exp.amount})`,
+                                });
+                                showToast(isUr ? 'خرچ حذف کر دیا گیا۔' : 'Expense deleted.', 'info');
+                              },
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isUr ? 'حذف' : 'Delete'}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2665,6 +3289,18 @@ export const AdminDashboardPage: React.FC = () => {
           )}
         </main>
       </div>
+
+      <AdminReauthModal
+        open={Boolean(pendingReauthAction)}
+        actionLabel={pendingReauthAction?.label || 'Sensitive Admin Action'}
+        onCancel={() => setPendingReauthAction(null)}
+        onVerified={async () => {
+          if (!pendingReauthAction) return;
+          const action = pendingReauthAction;
+          setPendingReauthAction(null);
+          await action.onConfirm();
+        }}
+      />
     </div>
   );
 };

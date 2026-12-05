@@ -1,0 +1,95 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isMainAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
+    }
+
+    function isApprovedSecondaryAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/adminConfig/registry)
+        && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/adminConfig/registry).data.secondaryAdminEmails is list
+        && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/adminConfig/registry).data.secondaryAdminEmails.size() <= 3
+        && request.auth.token.email.lower() in firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/adminConfig/registry).data.secondaryAdminEmails;
+    }
+
+    function isAuthorizedAdmin() {
+      return isMainAdmin() || isApprovedSecondaryAdmin();
+    }
+
+    function isAllowedImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 18 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|avif)');
+    }
+
+    function isAllowedVideo() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 80 * 1024 * 1024
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    function isSafeFileName(fileName) {
+      return fileName.size() >= 3
+        && fileName.size() <= 160
+        && fileName.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    // Storefront product & catalog media (public read, up-to-4 authorized Admins only for writes)
+    match /products/{allProductPaths=**} {
+      allow read: if true;
+      allow write: if isAuthorizedAdmin() && (request.resource == null || isAllowedImage() || isAllowedVideo());
+    }
+
+    match /categories/{fileName} {
+      allow read: if true;
+      allow write: if isAuthorizedAdmin() && isSafeFileName(fileName) && (request.resource == null || isAllowedImage());
+    }
+
+    match /banners/{fileName} {
+      allow read: if true;
+      allow write: if isAuthorizedAdmin() && isSafeFileName(fileName) && (request.resource == null || isAllowedImage());
+    }
+
+    // Customer return/refund evidence photos & videos (verified signed-in users create; Admins read/manage)
+    match /return-evidence/photos/{fileName} {
+      allow read: if isAuthorizedAdmin();
+      allow create, update: if isVerified()
+        && isSafeFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|avif)');
+      allow delete: if isAuthorizedAdmin();
+    }
+
+    match /return-evidence/videos/{fileName} {
+      allow read: if isAuthorizedAdmin();
+      allow create, update: if isVerified()
+        && isSafeFileName(fileName)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 50 * 1024 * 1024
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+      allow delete: if isAuthorizedAdmin();
+    }
+  }
+}

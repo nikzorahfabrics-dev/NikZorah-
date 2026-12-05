@@ -23,10 +23,16 @@ import {
 import type { AiProductJobStatus } from '../src/types/nikzorah';
 import {
   ADMIN_NOTIFICATION_EMAIL,
+  ADMIN_REAUTH_MAX_AGE_SEC,
+  ADMIN_SESSION_MAX_AGE_SEC,
+  MAX_ADMINS,
+  MAX_SECONDARY_ADMINS,
   PRIMARY_ADMIN_EMAIL,
   PUBLIC_SUPPORT_EMAIL,
-  isAuthorizedAdminEmail,
+  isMainAdminEmail,
   normalizeEmail,
+  normalizeSecondaryAdminList,
+  parseAdditionalAdminEmailsFromEnv,
 } from '../shared/businessPolicy.js';
 
 const __filename =
@@ -109,10 +115,14 @@ export interface VerifiedFirebaseUser {
   uid: string;
   email: string;
   emailVerified: boolean;
+  phoneNumber: string | null;
+  authTime: number;
   signInProvider: string | null;
   aud: string;
   iss: string;
   idToken: string;
+  isMainAdmin?: boolean;
+  adminRole?: 'main_admin' | 'secondary_admin';
 }
 
 export function toSafeTokenDiagnostics(user: VerifiedFirebaseUser): SafeTokenClaimDiagnostics {
@@ -151,6 +161,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     auth_time?: number;
     email?: string;
     email_verified?: boolean;
+    phone_number?: string;
     firebase?: { sign_in_provider?: string };
   };
 
@@ -179,10 +190,10 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   const nowSec = Math.floor(Date.now() / 1000);
   const projectId = firebaseConfig.projectId;
   if (!projectId || payload.aud !== projectId) {
-    throw new Error(`Token audience mismatch (expected ${projectId || 'unset'}).`);
+    throw new Error('Invalid Firebase session audience.');
   }
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
-    throw new Error('Token issuer mismatch.');
+    throw new Error('Invalid Firebase session issuer.');
   }
   if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
     throw new Error('Invalid token subject.');
@@ -197,10 +208,17 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     throw new Error('Token auth_time claim invalid.');
   }
 
+  const resolvedAuthTime =
+    typeof payload.auth_time === 'number' && Number.isFinite(payload.auth_time)
+      ? payload.auth_time
+      : payload.iat;
+
   return {
     uid: payload.sub,
     email: normalizeEmail(payload.email),
     emailVerified: payload.email_verified === true,
+    phoneNumber: typeof payload.phone_number === 'string' && payload.phone_number.trim() ? payload.phone_number.trim() : null,
+    authTime: resolvedAuthTime,
     signInProvider:
       typeof payload.firebase?.sign_in_provider === 'string'
         ? payload.firebase.sign_in_provider
@@ -211,26 +229,144 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   };
 }
 
-const BOOTSTRAPPED_ADMIN_EMAIL = PRIMARY_ADMIN_EMAIL;
-
 export function getServerAdminConfigStatus() {
   const configuredAdminEnv = normalizeEmail(process.env.ADMIN_EMAIL);
   const configuredSupportEnv = normalizeEmail(process.env.SUPPORT_EMAIL);
-  const adminEnvMismatch = Boolean(configuredAdminEnv && configuredAdminEnv !== normalizeEmail(PRIMARY_ADMIN_EMAIL));
+  const additionalEnv = parseAdditionalAdminEmailsFromEnv(process.env.ADDITIONAL_ADMIN_EMAILS);
+  const adminEnvMismatch = Boolean(configuredAdminEnv && !isMainAdminEmail(configuredAdminEnv));
   if (adminEnvMismatch) {
     console.warn(
-      `[SECURITY_WARNING] process.env.ADMIN_EMAIL ("${configuredAdminEnv}") does not match exclusive primary admin "${PRIMARY_ADMIN_EMAIL}". Rejecting override and enforcing exclusive primary admin.`
+      '[SECURITY_WARNING] process.env.ADMIN_EMAIL mismatch detected. Ignoring override and enforcing immutable primary admin.'
+    );
+  }
+  if (additionalEnv.truncatedCount > 0) {
+    console.warn(
+      `[SECURITY_WARNING] ADDITIONAL_ADMIN_EMAILS exceeded limit of ${MAX_SECONDARY_ADMINS} secondary admins; extra entries were ignored.`
     );
   }
   return {
     primaryAdminEmail: PRIMARY_ADMIN_EMAIL,
     notificationEmail: ADMIN_NOTIFICATION_EMAIL,
     supportEmail:
-      configuredSupportEnv && !isAuthorizedAdminEmail(configuredSupportEnv)
+      configuredSupportEnv && !isMainAdminEmail(configuredSupportEnv)
         ? configuredSupportEnv
         : PUBLIC_SUPPORT_EMAIL,
     adminEnvMismatch,
+    additionalSecondaryEmails: additionalEnv.emails,
+    maxAdmins: MAX_ADMINS,
+    maxSecondaryAdmins: MAX_SECONDARY_ADMINS,
   };
+}
+
+async function fetchSecondaryAdminsFromRegistryForCaller(
+  idToken: string
+): Promise<{ readable: boolean; emails: string[] }> {
+  if (!firebaseConfig.projectId) {
+    return { readable: false, emails: [] };
+  }
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents/adminConfig/registry`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) {
+      return { readable: false, emails: [] };
+    }
+    const doc = (await resp.json()) as { fields?: Record<string, unknown> };
+    const rawList = doc.fields?.secondaryAdminEmails
+      ? fromFirestoreValue(doc.fields.secondaryAdminEmails)
+      : [];
+    const emails = normalizeSecondaryAdminList(
+      Array.isArray(rawList) ? rawList.filter((v): v is string => typeof v === 'string') : []
+    );
+    return { readable: true, emails };
+  } catch {
+    return { readable: false, emails: [] };
+  }
+}
+
+export async function authenticateFirebaseBearer(
+  req: Request
+): Promise<
+  | { ok: true; caller: VerifiedFirebaseUser }
+  | { ok: false; status: 401; code: string; details: string }
+> {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      details: 'Authentication required. Please sign in.',
+    };
+  }
+  const idToken = match[1].trim();
+  try {
+    const caller = await verifyFirebaseIdToken(idToken);
+    return { ok: true, caller };
+  } catch {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_INVALID_OR_EXPIRED',
+      details: 'Invalid or expired authentication session. Please sign in again.',
+    };
+  }
+}
+
+export async function authenticateVerifiedUser(
+  req: Request
+): Promise<
+  | { ok: true; caller: VerifiedFirebaseUser }
+  | { ok: false; status: 401 | 403; code: string; details: string }
+> {
+  const base = await authenticateFirebaseBearer(req);
+  if ('status' in base) {
+    return base;
+  }
+  const caller = base.caller;
+  const hasVerifiedEmail = caller.emailVerified && Boolean(caller.email);
+  const hasVerifiedPhone = Boolean(caller.phoneNumber);
+  if (!hasVerifiedEmail && !hasVerifiedPhone) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'EMAIL_NOT_VERIFIED',
+      details: 'Verified email or phone authentication is required before continuing.',
+    };
+  }
+  return { ok: true, caller };
+}
+
+export function isAdminSessionWithinMaxAge(
+  authTimeSec: number,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  maxAgeSec: number = ADMIN_SESSION_MAX_AGE_SEC
+): boolean {
+  if (!Number.isFinite(authTimeSec) || authTimeSec <= 0) return false;
+  return nowSec - authTimeSec <= maxAgeSec;
+}
+
+export function verifyRecentAdminReauth(
+  caller: Pick<VerifiedFirebaseUser, 'authTime'>,
+  maxAgeSec: number = ADMIN_REAUTH_MAX_AGE_SEC,
+  nowSec: number = Math.floor(Date.now() / 1000)
+): { ok: true; ageSec: number } | { ok: false; status: 403; code: string; error: string; ageSec: number } {
+  const ageSec = Math.max(0, nowSec - (caller.authTime || 0));
+  if (!caller.authTime || ageSec > maxAgeSec) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'REAUTH_REQUIRED',
+      error: 'Please re-enter your Admin password to authorize this sensitive deletion.',
+      ageSec,
+    };
+  }
+  return { ok: true, ageSec };
 }
 
 export type ProductAdminAuthResult =
@@ -240,7 +376,6 @@ export type ProductAdminAuthResult =
       status: 401 | 403;
       code: string;
       details: string;
-      diagnostics?: SafeTokenClaimDiagnostics;
     };
 
 export async function authenticateProductAdmin(req: Request): Promise<ProductAdminAuthResult> {
@@ -251,7 +386,7 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
       ok: false,
       status: 401,
       code: 'AUTH_REQUIRED',
-      details: 'Authentication required. Please sign in as NikZorah Admin.',
+      details: 'Authentication required. Please sign in.',
     };
   }
 
@@ -261,37 +396,82 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
     caller = await verifyFirebaseIdToken(idToken);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Invalid session token.';
+    console.warn('[ADMIN_AUTH_FAILURE]', msg);
     return {
       ok: false,
       status: 401,
       code: 'AUTH_INVALID_OR_EXPIRED',
-      details: msg,
-    };
-  }
-
-  const diagnostics = toSafeTokenDiagnostics(caller);
-
-  if (!isAuthorizedAdminEmail(caller.email)) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'ADMIN_EMAIL_REQUIRED',
-      details: `Access denied for ${caller.email || caller.uid}. Admin panel is exclusively restricted to ${BOOTSTRAPPED_ADMIN_EMAIL}.`,
-      diagnostics,
+      details: 'Session invalid or expired. Please sign in again.',
     };
   }
 
   if (caller.emailVerified !== true) {
+    console.warn('[ADMIN_AUTH_UNVERIFIED_EMAIL]', { uid: caller.uid });
     return {
       ok: false,
       status: 403,
       code: 'EMAIL_NOT_VERIFIED',
-      details: `Admin email (${caller.email}) is not verified in Firebase Authentication (email_verified=false, provider=${caller.signInProvider || 'unknown'}). Verify your email inbox or sign in with Google (${BOOTSTRAPPED_ADMIN_EMAIL}), then refresh your session.`,
-      diagnostics,
+      details: 'Verified email authentication is required to access Admin controls.',
     };
   }
 
-  return { ok: true, caller, diagnostics };
+  if (!caller.email) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_EMAIL_REQUIRED',
+      details: 'Access denied. Administrator privileges required.',
+    };
+  }
+
+  // Enforce strict 8-hour Admin session expiration server-side
+  if (!isAdminSessionWithinMaxAge(caller.authTime)) {
+    console.warn('[ADMIN_SESSION_EXPIRED]', { uid: caller.uid });
+    return {
+      ok: false,
+      status: 401,
+      code: 'ADMIN_SESSION_EXPIRED',
+      details: 'Admin session exceeded the 8-hour security limit. Please sign in again.',
+    };
+  }
+
+  // Slot 1: Immutable Main Admin
+  if (isMainAdminEmail(caller.email)) {
+    const authorizedCaller: VerifiedFirebaseUser = {
+      ...caller,
+      isMainAdmin: true,
+      adminRole: 'main_admin',
+    };
+    return { ok: true, caller: authorizedCaller, diagnostics: toSafeTokenDiagnostics(authorizedCaller) };
+  }
+
+  // Slots 2-4: Approved Secondary Admins (Firestore adminConfig/registry or ADDITIONAL_ADMIN_EMAILS env)
+  const registryCheck = await fetchSecondaryAdminsFromRegistryForCaller(caller.idToken);
+  const envCheck = parseAdditionalAdminEmailsFromEnv(process.env.ADDITIONAL_ADMIN_EMAILS);
+  const combinedSecondary = normalizeSecondaryAdminList([
+    ...registryCheck.emails,
+    ...envCheck.emails,
+  ]);
+  const isApprovedSecondary =
+    registryCheck.emails.includes(caller.email) ||
+    (combinedSecondary.includes(caller.email) && combinedSecondary.length <= MAX_SECONDARY_ADMINS);
+
+  if (!isApprovedSecondary) {
+    console.warn('[ADMIN_AUTH_DENIED]', { uid: caller.uid });
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_EMAIL_REQUIRED',
+      details: 'Access denied. Administrator privileges required.',
+    };
+  }
+
+  const authorizedCaller: VerifiedFirebaseUser = {
+    ...caller,
+    isMainAdmin: false,
+    adminRole: 'secondary_admin',
+  };
+  return { ok: true, caller: authorizedCaller, diagnostics: toSafeTokenDiagnostics(authorizedCaller) };
 }
 
 export async function verifyProductAdminCaller(
@@ -301,9 +481,9 @@ export async function verifyProductAdminCaller(
   const result = await authenticateProductAdmin(req);
   if ('status' in result) {
     res.status(result.status).json({
+      success: false,
       error: result.details,
       code: result.code,
-      ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
     });
     return null;
   }

@@ -32,7 +32,6 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     const appHandler = getApiHandler();
     return appHandler(req, res);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected server initialization failure.';
     console.error('[Vercel API Handler Error]', err instanceof Error ? err.stack || err.message : err);
     if (!res.headersSent && !res.writableEnded) {
       res.statusCode = 500;
@@ -41,11 +40,11 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
         JSON.stringify({
           success: false,
           ok: false,
-          message,
+          message: 'Server initialization error.',
           errorCode: 'FUNCTION_INIT_ERROR',
           error: {
             code: 'FUNCTION_INIT_ERROR',
-            details: message,
+            details: 'Server initialization error.',
           },
         })
       );

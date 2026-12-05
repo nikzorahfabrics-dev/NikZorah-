@@ -143,6 +143,8 @@ export const WishlistPage: React.FC = () => {
 
 export const CartPage: React.FC = () => {
   const {
+    user,
+    customerVerifiedSession,
     cart,
     savedForLater,
     updateCartQty,
@@ -298,6 +300,13 @@ export const CartPage: React.FC = () => {
             >
               {t('checkout')}
             </Link>
+            {(!user || !customerVerifiedSession.verified) && (
+              <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] text-center leading-relaxed">
+                {isUr
+                  ? 'آرڈر مکمل کرنے کے لیے تصدیق شدہ کسٹمر سائن ان ضروری ہے (گیسٹ چیک آؤٹ دستیاب نہیں) — آپ کا کارٹ محفوظ رہے گا۔'
+                  : 'Verified customer sign-in required at checkout (guest checkout is disabled). Your cart stays saved.'}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -360,6 +369,7 @@ export const CheckoutPage: React.FC = () => {
     cart,
     clearCart,
     user,
+    customerVerifiedSession,
     userAccount,
     privateProfile,
     products,
@@ -448,23 +458,48 @@ export const CheckoutPage: React.FC = () => {
     setPostalCode(found.postalCode || '');
   };
 
-  if (!user) {
+  if (!user || (customerVerifiedSession.checked && !customerVerifiedSession.verified)) {
+    const needsStep2 = Boolean(user && !customerVerifiedSession.verified);
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <h1 className="font-display text-3xl font-semibold">
-          {isUr ? 'چیک آؤٹ کے لیے سائن ان ضروری ہے' : 'Sign In Required for Checkout'}
+          {needsStep2
+            ? isUr
+              ? 'چیک آؤٹ سے پہلے دوسرا تصدیقی مرحلہ مکمل کریں'
+              : 'Second-Step Verification Required for Checkout'
+            : isUr
+            ? 'چیک آؤٹ کے لیے تصدیق شدہ سائن ان ضروری ہے'
+            : 'Verified Sign-In Required for Checkout'}
         </h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          {isUr
-            ? 'محفوظ آرڈر دینے اور اس کی نگرانی کے لیے برائے مہربانی اپنے تصدیق شدہ نک زورا اکاؤنٹ میں سائن ان کریں۔'
-            : 'Please sign in with your verified NikZorah account to place and manage your order securely.'}
+          {needsStep2
+            ? isUr
+              ? 'آپ سائن ان ہیں، لیکن آرڈر دینے کے لیے کسٹمر سیکیورٹی کا دوسرا مرحلہ مکمل کرنا ضروری ہے۔ آپ کے کارٹ کے آئٹمز محفوظ ہیں۔'
+              : 'You are signed in, but must complete second-step customer verification before placing an order. Your cart items remain saved.'
+            : isUr
+            ? 'محفوظ آرڈر دینے کے لیے برائے مہربانی تصدیق شدہ نک زورا کسٹمر اکاؤنٹ میں سائن ان کریں۔ گیسٹ چیک آؤٹ دستیاب نہیں، لیکن آپ کا کارٹ محفوظ رہے گا۔'
+            : 'Please sign in and verify your NikZorah customer account to place your order securely. Guest checkout is disabled, and your cart remains saved.'}
         </p>
-        <Link
-          to="/login?redirect=/checkout"
-          className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
-        >
-          {isUr ? 'سائن ان / رجسٹر کریں' : 'Sign In / Register'}
-        </Link>
+        <div className="flex flex-wrap justify-center gap-3">
+          <Link
+            to="/login?redirect=/checkout"
+            className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
+          >
+            {needsStep2
+              ? isUr
+                ? 'تصدیق مکمل کریں'
+                : 'Complete Verification'
+              : isUr
+              ? 'سائن ان / رجسٹر کریں'
+              : 'Sign In / Register'}
+          </Link>
+          <Link
+            to="/cart"
+            className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
+          >
+            {isUr ? 'کارٹ پر واپس جائیں' : 'Return to Cart'}
+          </Link>
+        </div>
       </div>
     );
   }
@@ -571,13 +606,14 @@ export const CheckoutPage: React.FC = () => {
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
-    if (user.email && !user.emailVerified) {
+    if (!customerVerifiedSession.verified) {
       showToast(
         isUr
-          ? 'برائے مہربانی پہلے اپنے ای میل کی تصدیق کریں تاکہ ہم آپ کا آرڈر کنفرم کر سکیں۔'
-          : 'Please verify your email address first so we can confirm your order.',
+          ? 'آرڈر دینے سے پہلے کسٹمر سیکیورٹی کا دوسرا تصدیقی مرحلہ مکمل کریں۔'
+          : 'Please complete second-step customer verification before placing your order.',
         'error'
       );
+      navigate('/login?redirect=/checkout');
       return;
     }
     if (!acceptedTerms) {
@@ -607,9 +643,14 @@ export const CheckoutPage: React.FC = () => {
         }
       }
 
+      const idToken = await user.getIdToken();
       const valRes = await fetch('/api/orders/validate-checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        credentials: 'same-origin',
         body: JSON.stringify({
           idempotencyKey,
           items: revalidatedItems.map((i) => ({
@@ -617,6 +658,7 @@ export const CheckoutPage: React.FC = () => {
             unitPrice: i.unitPrice,
             quantity: i.quantity,
           })),
+          couponCode: appliedCoupon?.code || '',
           discountAmount: couponDiscount,
           deliveryCharges,
         }),
@@ -630,7 +672,11 @@ export const CheckoutPage: React.FC = () => {
 
       const initRes = await fetch('/api/payments/initiate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        credentials: 'same-origin',
         body: JSON.stringify({
           paymentMethod,
           orderNumber,

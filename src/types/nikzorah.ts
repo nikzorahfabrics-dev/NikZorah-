@@ -61,8 +61,45 @@ export interface UserAccount {
   loyaltyPoints: number;
   referralCode: string;
   referredBy?: string;
+  accountStatus?: 'active' | 'deleted';
+  deletedBy?: string;
+  deletedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface AccountDeletionRequestDoc {
+  id: string;
+  userId: string;
+  userEmail?: string;
+  phone?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'executed';
+  historicalOrdersPolicy?: string;
+  reviewedByUid?: string;
+  reviewedByEmail?: string;
+  reviewNote?: string;
+  reviewedAt?: unknown;
+  executedByUid?: string;
+  executedByEmail?: string;
+  executedAt?: unknown;
+  historicalOrdersRetainedCount?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SecurityAlertDoc {
+  id: string;
+  alertType: string;
+  severity: 'low' | 'medium' | 'high';
+  actorEmail: string;
+  actorUid: string;
+  summary: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  reviewedByEmail?: string;
+  resolutionNote?: string;
+  reviewedAt?: string;
+  createdAtIso: string;
 }
 
 export interface UserPrivateProfile {

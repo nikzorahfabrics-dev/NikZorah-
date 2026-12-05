@@ -1,0 +1,688 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { createApiApp } from '../server/app.js';
+import {
+  CustomerVerificationService,
+  evaluateFirebaseSecondFactorProof,
+} from '../server/customerAuthSecurity.js';
+import {
+  validateCustomerOrderCancellation,
+  validateCustomerOrderModification,
+} from '../server/customerOrders.js';
+import {
+  buildDeidentifiedHistoricalOrderPatch,
+  sanitizeCustomerRecordForExport,
+  validateDeletionExecutionAuthAndState,
+} from '../server/accountGovernance.js';
+import {
+  sanitizeAuditSummary,
+  trackFailedAdminLoginSignal,
+} from '../server/adminAuditService.js';
+import {
+  isAdminSessionWithinMaxAge,
+  verifyRecentAdminReauth,
+  type VerifiedFirebaseUser,
+} from '../server/aiProductAssistant.js';
+import {
+  ADMIN_REAUTH_MAX_AGE_SEC,
+  ADMIN_SESSION_MAX_AGE_SEC,
+  CUSTOMER_LOCKOUT_FIRST_MS,
+  CUSTOMER_LOCKOUT_SECOND_MS,
+  CUSTOMER_VERIFIED_SESSION_TTL_MS,
+  OTP_CHALLENGE_TTL_MS,
+  PRIMARY_ADMIN_EMAIL,
+  PUBLIC_SUPPORT_EMAIL,
+  isOrderEditableByCustomerStatus,
+} from '../shared/businessPolicy.js';
+
+let server: http.Server;
+let baseUrl = '';
+
+async function startTestServer(): Promise<void> {
+  const app = createApiApp();
+  server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address() as AddressInfo;
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+}
+
+async function stopTestServer(): Promise<void> {
+  if (!server) return;
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+}
+
+function makeMockCaller(overrides: Partial<VerifiedFirebaseUser> = {}): VerifiedFirebaseUser {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    uid: 'cust_uid_1',
+    email: 'customer1@example.com',
+    emailVerified: true,
+    phoneNumber: null,
+    authTime: nowSec,
+    signInProvider: 'password',
+    aud: 'test-project',
+    iss: 'https://securetoken.google.com/test-project',
+    idToken: 'mock-id-token',
+    ...overrides,
+  };
+}
+
+test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit', async (t) => {
+  await startTestServer();
+  t.after(async () => {
+    await stopTestServer();
+  });
+
+  await t.test('1. All Part 2 protected endpoints fail closed with HTTP 401 when unauthenticated', async () => {
+    const endpoints: Array<{ method: string; path: string; body?: unknown }> = [
+      { method: 'GET', path: '/api/customer/auth/session' },
+      { method: 'POST', path: '/api/customer/auth/challenge/start', body: { flowId: 'flow_123456', flowType: 'login', channel: 'email' } },
+      { method: 'POST', path: '/api/customer/auth/challenge/verify', body: { challengeId: 'nzchg_abc' } },
+      { method: 'POST', path: '/api/orders/order123/customer-update', body: { customerName: 'Alice' } },
+      { method: 'POST', path: '/api/orders/order123/customer-cancel', body: { reason: 'Changed mind' } },
+      { method: 'GET', path: '/api/account/deletion-request' },
+      { method: 'POST', path: '/api/account/deletion-request', body: { reason: 'Close my account' } },
+      { method: 'POST', path: '/api/admin/reauth-check', body: {} },
+      { method: 'POST', path: '/api/admin/audit/event', body: { action: 'order_view' } },
+      { method: 'GET', path: '/api/admin/security-alerts' },
+      { method: 'POST', path: '/api/admin/security-alerts/alert_123/decision', body: { status: 'reviewed' } },
+      { method: 'GET', path: '/api/admin/deletion-requests' },
+      { method: 'POST', path: '/api/admin/deletion-requests/delreq_123/decision', body: { decision: 'approved' } },
+      { method: 'POST', path: '/api/admin/deletion-requests/delreq_123/execute', body: {} },
+      { method: 'POST', path: '/api/admin/customers/export', body: { format: 'csv' } },
+    ];
+
+    for (const ep of endpoints) {
+      const resp = await fetch(`${baseUrl}${ep.path}`, {
+        method: ep.method,
+        headers: ep.body ? { 'Content-Type': 'application/json' } : undefined,
+        body: ep.body ? JSON.stringify(ep.body) : undefined,
+      });
+      assert.equal(resp.status, 401, `${ep.method} ${ep.path} must return HTTP 401 when unauthenticated`);
+    }
+  });
+
+  await t.test('2. Customer Step-2 verification requires fresh proof on login, Google, signup & existing accounts', () => {
+    let nowMs = 1_700_000_000_000;
+    const svc = new CustomerVerificationService({
+      nowFn: () => nowMs,
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+
+    const staleLoginCaller = makeMockCaller({
+      uid: 'google_cust_1',
+      email: 'guser@example.com',
+      signInProvider: 'google.com',
+      authTime: Math.floor(nowMs / 1000) - 600,
+    });
+
+    const start = svc.startChallenge({
+      caller: staleLoginCaller,
+      flowId: 'google_flow_01',
+      flowType: 'google',
+      channel: 'email',
+    });
+    assert.equal(start.ok, true);
+    if (!start.ok) return;
+
+    const challenge = svc.getChallenge(start.challengeId)!;
+    // Prior Google login authTime is older than challenge issuance -> cannot bypass Step-2
+    assert.equal(
+      evaluateFirebaseSecondFactorProof({
+        caller: staleLoginCaller,
+        challenge,
+        channel: 'email',
+      }),
+      false
+    );
+
+    // Completing Email Link or fresh phone verification grants Step-2 proof
+    nowMs += 5000;
+    const emailLinkCaller = makeMockCaller({
+      uid: 'google_cust_1',
+      email: 'guser@example.com',
+      signInProvider: 'emailLink',
+      authTime: Math.floor(nowMs / 1000),
+    });
+    assert.equal(
+      evaluateFirebaseSecondFactorProof({
+        caller: emailLinkCaller,
+        challenge,
+        channel: 'email',
+      }),
+      true
+    );
+
+    const verified = svc.verifyChallenge({
+      caller: emailLinkCaller,
+      challengeId: start.challengeId,
+      proofValid: true,
+    });
+    assert.equal(verified.ok, true);
+  });
+
+  await t.test('3. Customer verification challenge expires after 30 seconds (HTTP 410 CHALLENGE_EXPIRED)', () => {
+    let nowMs = 1_700_000_100_000;
+    const svc = new CustomerVerificationService({
+      nowFn: () => nowMs,
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+    const caller = makeMockCaller({ uid: 'expiry_uid' });
+    const start = svc.startChallenge({
+      caller,
+      flowId: 'flow_expiry_1',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(start.ok, true);
+    if (!start.ok) return;
+
+    // Advance past 30s TTL
+    nowMs += OTP_CHALLENGE_TTL_MS + 1;
+    const expiredRes = svc.verifyChallenge({
+      caller,
+      challengeId: start.challengeId,
+      proofValid: true,
+    });
+    assert.equal(expiredRes.ok, false);
+    if (!expiredRes.ok) {
+      assert.equal(expiredRes.status, 410);
+      assert.equal(expiredRes.code, 'CHALLENGE_EXPIRED');
+    }
+  });
+
+  await t.test('4. Customer challenge send limit strictly capped at 3 per flow', () => {
+    const nowMs = 1_700_000_200_000;
+    const svc = new CustomerVerificationService({
+      nowFn: () => nowMs,
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+    const caller = makeMockCaller({ uid: 'send_limit_uid' });
+
+    for (let i = 1; i <= 3; i++) {
+      const res = svc.startChallenge({
+        caller,
+        flowId: 'same_flow_abc',
+        flowType: 'login',
+        channel: 'email',
+      });
+      assert.equal(res.ok, true);
+      if (res.ok) assert.equal(res.sendsUsed, i);
+    }
+
+    const fourth = svc.startChallenge({
+      caller,
+      flowId: 'same_flow_abc',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(fourth.ok, false);
+    if (!fourth.ok) {
+      assert.equal(fourth.status, 429);
+      assert.equal(fourth.code, 'OTP_SEND_LIMIT_REACHED');
+    }
+  });
+
+  await t.test('5. Customer 3 wrong attempts lock account for 1 hour, then escalate to 24 hours', () => {
+    let nowMs = 1_700_000_300_000;
+    const svc = new CustomerVerificationService({
+      nowFn: () => nowMs,
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+    const caller = makeMockCaller({ uid: 'lockout_uid' });
+
+    const c1 = svc.startChallenge({
+      caller,
+      flowId: 'lock_flow_1',
+      flowType: 'login',
+      channel: 'phone',
+    });
+    assert.equal(c1.ok, true);
+
+    // First 2 failed attempts allow retry; 3rd triggers 1-hour lock
+    const f1 = svc.recordFailedVerificationAttempt({ caller });
+    assert.equal(f1.status, 400);
+    assert.equal(f1.attemptsRemaining, 2);
+
+    const f2 = svc.recordFailedVerificationAttempt({ caller });
+    assert.equal(f2.status, 400);
+    assert.equal(f2.attemptsRemaining, 1);
+
+    const f3 = svc.recordFailedVerificationAttempt({ caller });
+    assert.equal(f3.status, 423);
+    assert.equal(f3.code, 'CUSTOMER_LOCKED_OUT');
+    assert.equal(f3.lockoutDurationMs, CUSTOMER_LOCKOUT_FIRST_MS);
+
+    // Blocked while inside 1-hour lockout
+    const blockedStart = svc.startChallenge({
+      caller,
+      flowId: 'lock_flow_2',
+      flowType: 'login',
+      channel: 'phone',
+    });
+    assert.equal(blockedStart.ok, false);
+    if (!blockedStart.ok) assert.equal(blockedStart.status, 423);
+
+    // Advance past 1-hour lockout, then trigger 3 more wrong attempts -> 24-hour escalation
+    nowMs += CUSTOMER_LOCKOUT_FIRST_MS + 1000;
+    const c2 = svc.startChallenge({
+      caller,
+      flowId: 'lock_flow_3',
+      flowType: 'login',
+      channel: 'phone',
+    });
+    assert.equal(c2.ok, true);
+
+    svc.recordFailedVerificationAttempt({ caller });
+    svc.recordFailedVerificationAttempt({ caller });
+    const escalated = svc.recordFailedVerificationAttempt({ caller });
+    assert.equal(escalated.status, 423);
+    assert.equal(escalated.code, 'CUSTOMER_LOCKED_OUT');
+    assert.equal(escalated.lockoutDurationMs, CUSTOMER_LOCKOUT_SECOND_MS);
+  });
+
+  await t.test('6. OTP challenge replay and superseded challenge reuse are strictly rejected', () => {
+    const nowMs = 1_700_000_400_000;
+    const svc = new CustomerVerificationService({
+      nowFn: () => nowMs,
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+    const caller = makeMockCaller({ uid: 'replay_uid' });
+
+    const first = svc.startChallenge({
+      caller,
+      flowId: 'replay_flow_1',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(first.ok, true);
+    if (!first.ok) return;
+
+    // Issue second challenge -> supersedes first
+    const second = svc.startChallenge({
+      caller,
+      flowId: 'replay_flow_1',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(second.ok, true);
+    if (!second.ok) return;
+
+    const useSuperseded = svc.verifyChallenge({
+      caller,
+      challengeId: first.challengeId,
+      proofValid: true,
+    });
+    assert.equal(useSuperseded.ok, false);
+    if (!useSuperseded.ok) assert.equal(useSuperseded.code, 'CHALLENGE_REPLAY_REJECTED');
+
+    const okVerify = svc.verifyChallenge({
+      caller,
+      challengeId: second.challengeId,
+      proofValid: true,
+    });
+    assert.equal(okVerify.ok, true);
+
+    // Replaying consumed second challenge is rejected
+    const replaySecond = svc.verifyChallenge({
+      caller,
+      challengeId: second.challengeId,
+      proofValid: true,
+    });
+    assert.equal(replaySecond.ok, false);
+    if (!replaySecond.ok) assert.equal(replaySecond.code, 'CHALLENGE_REPLAY_REJECTED');
+  });
+
+  await t.test('7. 7-day customer verified session enforces expiry, UID binding & HMAC integrity', () => {
+    let nowMs = 1_700_000_500_000;
+    const svc = new CustomerVerificationService({
+      nowFn: () => nowMs,
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+    const caller = makeMockCaller({ uid: 'sess_uid_1' });
+    const start = svc.startChallenge({
+      caller,
+      flowId: 'sess_flow_1',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(start.ok, true);
+    if (!start.ok) return;
+
+    const verified = svc.verifyChallenge({
+      caller,
+      challengeId: start.challengeId,
+      proofValid: true,
+    });
+    assert.equal(verified.ok, true);
+    if (!verified.ok) return;
+
+    assert.equal(svc.verifyCustomerSessionToken(verified.sessionToken, 'sess_uid_1').ok, true);
+
+    // Cross-UID misuse rejected
+    const wrongUid = svc.verifyCustomerSessionToken(verified.sessionToken, 'other_uid');
+    assert.equal(wrongUid.ok, false);
+    if (!wrongUid.ok) assert.equal(wrongUid.code, 'CUSTOMER_VERIFICATION_MISMATCH');
+
+    // Signature tampering rejected
+    const tampered = verified.sessionToken.slice(0, -4) + 'AAAA';
+    const badSig = svc.verifyCustomerSessionToken(tampered, 'sess_uid_1');
+    assert.equal(badSig.ok, false);
+    if (!badSig.ok) assert.equal(badSig.code, 'CUSTOMER_VERIFICATION_INVALID');
+
+    // Advance past 7-day TTL -> expired
+    nowMs += CUSTOMER_VERIFIED_SESSION_TTL_MS + 1;
+    const expired = svc.verifyCustomerSessionToken(verified.sessionToken, 'sess_uid_1');
+    assert.equal(expired.ok, false);
+    if (!expired.ok) assert.equal(expired.code, 'CUSTOMER_SESSION_EXPIRED');
+  });
+
+  await t.test('8. Admin accounts remain exempt from customer OTP & customer lockout paths', () => {
+    const svc = new CustomerVerificationService({
+      signingSecret: 'test_customer_session_secret_32_bytes_long',
+    });
+    const adminCaller = makeMockCaller({
+      uid: 'main_admin_uid',
+      email: PRIMARY_ADMIN_EMAIL,
+      emailVerified: true,
+    });
+
+    const startRes = svc.startChallenge({
+      caller: adminCaller,
+      flowId: 'admin_sep_flow',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(startRes.ok, false);
+    if (!startRes.ok) {
+      assert.equal(startRes.status, 403);
+      assert.equal(startRes.code, 'ADMIN_SEPARATE_LOGIN');
+    }
+
+    // Attempting customer failed verification calls never locks an Admin
+    for (let i = 0; i < 5; i++) {
+      svc.recordFailedVerificationAttempt({ caller: adminCaller });
+    }
+    assert.equal(svc.getLockoutStatus('main_admin_uid').locked, false);
+  });
+
+  await t.test('9. Customer order edit/cancel blocked across customers and after Processing starts', async () => {
+    const productLookup = async (pid: string) =>
+      pid === 'suit_1'
+        ? {
+            id: 'suit_1',
+            published: true,
+            retailPrice: 5000,
+            salePrice: 4200,
+            stockQuantity: 10,
+            isPreOrder: false,
+            effectiveUnitPrice: 4200,
+          }
+        : null;
+    const couponLookup = async () => ({ valid: false, discountAmount: 0 });
+
+    const baseOrder = {
+      id: 'ord_1',
+      userId: 'cust_owner_1',
+      customerName: 'Ayesha Khan',
+      phone: '03001234567',
+      city: 'Lahore',
+      address: '123 Gulberg III',
+      orderStatus: 'Confirmed',
+      items: [{ productId: 'suit_1', quantity: 1 }],
+    };
+
+    // Cross-customer order modification & cancellation blocked
+    const otherEdit = await validateCustomerOrderModification({
+      existingOrder: baseOrder,
+      callerUid: 'attacker_uid',
+      patch: { address: 'Hijacked Address 999' },
+      idToken: 'mock',
+      productLookup,
+      couponLookup,
+    });
+    assert.equal(otherEdit.ok, false);
+    if (!otherEdit.ok) {
+      assert.equal(otherEdit.status, 403);
+      assert.equal(otherEdit.code, 'ORDER_FORBIDDEN');
+    }
+
+    const otherCancel = validateCustomerOrderCancellation({
+      existingOrder: baseOrder,
+      callerUid: 'attacker_uid',
+      reason: 'Malicious cancel',
+    });
+    assert.equal(otherCancel.ok, false);
+    if (!otherCancel.ok) assert.equal(otherCancel.status, 403);
+
+    // Pre-Processing statuses allowed, post-Processing blocked
+    assert.equal(isOrderEditableByCustomerStatus('Pending'), true);
+    assert.equal(isOrderEditableByCustomerStatus('Confirmed'), true);
+    for (const lockedStatus of ['Processing', 'Packed', 'Dispatched', 'Shipped', 'Out for Delivery', 'Delivered', 'Cancelled']) {
+      assert.equal(isOrderEditableByCustomerStatus(lockedStatus), false);
+      const lockedEdit = await validateCustomerOrderModification({
+        existingOrder: { ...baseOrder, orderStatus: lockedStatus },
+        callerUid: 'cust_owner_1',
+        patch: { city: 'Karachi' },
+        idToken: 'mock',
+        productLookup,
+        couponLookup,
+      });
+      assert.equal(lockedEdit.ok, false);
+      if (!lockedEdit.ok) {
+        assert.equal(lockedEdit.status, 409);
+        assert.equal(lockedEdit.code, 'ORDER_ALREADY_PROCESSING');
+      }
+      const lockedCancel = validateCustomerOrderCancellation({
+        existingOrder: { ...baseOrder, orderStatus: lockedStatus },
+        callerUid: 'cust_owner_1',
+        reason: 'Too late',
+      });
+      assert.equal(lockedCancel.ok, false);
+      if (!lockedCancel.ok) assert.equal(lockedCancel.status, 409);
+    }
+
+    // Valid pre-Processing edit recomputes totals authoritatively
+    const okEdit = await validateCustomerOrderModification({
+      existingOrder: baseOrder,
+      callerUid: 'cust_owner_1',
+      patch: { items: [{ productId: 'suit_1', quantity: 5 }], city: 'Islamabad' },
+      idToken: 'mock',
+      productLookup,
+      couponLookup,
+    });
+    assert.equal(okEdit.ok, true);
+    if (okEdit.ok) {
+      assert.equal(okEdit.breakdown.deliveryCharges, 0);
+      assert.equal(okEdit.breakdown.grandTotal, 21000);
+    }
+  });
+
+  await t.test('10. Customer tampering with paymentStatus, orderStatus, total, or unitPrice is rejected', async () => {
+    const productLookup = async (pid: string) =>
+      pid === 'watch_1'
+        ? {
+            id: 'watch_1',
+            published: true,
+            retailPrice: 8000,
+            salePrice: 6500,
+            stockQuantity: 10,
+            isPreOrder: false,
+            effectiveUnitPrice: 6500,
+          }
+        : null;
+    const couponLookup = async () => ({ valid: false, discountAmount: 0 });
+
+    const baseOrder = {
+      id: 'ord_tamp',
+      userId: 'cust_1',
+      customerName: 'Bilal',
+      phone: '03009998888',
+      city: 'Karachi',
+      address: 'Clifton Block 4',
+      orderStatus: 'Pending',
+      items: [{ productId: 'watch_1', quantity: 1 }],
+    };
+
+    for (const forbidden of [
+      { paymentStatus: 'Paid' },
+      { orderStatus: 'Delivered' },
+      { total: 1 },
+      { subtotal: 1 },
+      { userId: 'other_user' },
+    ]) {
+      const res = await validateCustomerOrderModification({
+        existingOrder: baseOrder,
+        callerUid: 'cust_1',
+        patch: forbidden,
+        idToken: 'mock',
+        productLookup,
+        couponLookup,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.equal(res.status, 403);
+        assert.equal(res.code, 'ORDER_TAMPERING_REJECTED');
+      }
+    }
+
+    // Tampered unitPrice in modified items fails authoritative checkout check
+    const priceTamper = await validateCustomerOrderModification({
+      existingOrder: baseOrder,
+      callerUid: 'cust_1',
+      patch: { items: [{ productId: 'watch_1', quantity: 1, unitPrice: 10 }] },
+      idToken: 'mock',
+      productLookup,
+      couponLookup,
+    });
+    assert.equal(priceTamper.ok, false);
+    if (!priceTamper.ok) assert.equal(priceTamper.code, 'PRICE_TAMPERING_DETECTED');
+  });
+
+  await t.test('11. Admin 8-hour session expiry & 120s reauth gate sensitive operations & deletion execution', () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    assert.equal(isAdminSessionWithinMaxAge(nowSec - 3600, nowSec), true);
+    assert.equal(isAdminSessionWithinMaxAge(nowSec - (ADMIN_SESSION_MAX_AGE_SEC + 10), nowSec), false);
+
+    // Reauthentication must be <= 120s
+    assert.equal(verifyRecentAdminReauth({ authTime: nowSec - 30 }, ADMIN_REAUTH_MAX_AGE_SEC, nowSec).ok, true);
+    const staleReauth = verifyRecentAdminReauth({ authTime: nowSec - 180 }, ADMIN_REAUTH_MAX_AGE_SEC, nowSec);
+    assert.equal(staleReauth.ok, false);
+    if (!staleReauth.ok) {
+      assert.equal(staleReauth.status, 403);
+      assert.equal(staleReauth.code, 'REAUTH_REQUIRED');
+    }
+
+    const secondaryCaller = makeMockCaller({
+      uid: 'sec_admin_1',
+      email: 'manager1@example.com',
+      isMainAdmin: false,
+      adminRole: 'secondary_admin',
+      authTime: nowSec - 10,
+    });
+    const mainCallerFresh = makeMockCaller({
+      uid: 'main_admin_1',
+      email: PRIMARY_ADMIN_EMAIL,
+      isMainAdmin: true,
+      adminRole: 'main_admin',
+      authTime: nowSec - 10,
+    });
+    const mainCallerStale = makeMockCaller({
+      uid: 'main_admin_1',
+      email: PRIMARY_ADMIN_EMAIL,
+      isMainAdmin: true,
+      adminRole: 'main_admin',
+      authTime: nowSec - 300,
+    });
+
+    // Secondary Admin blocked from executing deletion
+    const secExec = validateDeletionExecutionAuthAndState({
+      caller: secondaryCaller,
+      requestDoc: { id: 'del_1', status: 'approved', userId: 'cust_del_1' },
+      nowSec,
+    });
+    assert.equal(secExec.ok, false);
+    if (!secExec.ok) assert.equal(secExec.code, 'MAIN_ADMIN_ONLY');
+
+    // Main Admin blocked when reauth expired (>120s)
+    const staleMainExec = validateDeletionExecutionAuthAndState({
+      caller: mainCallerStale,
+      requestDoc: { id: 'del_1', status: 'approved', userId: 'cust_del_1' },
+      nowSec,
+    });
+    assert.equal(staleMainExec.ok, false);
+    if (!staleMainExec.ok) assert.equal(staleMainExec.code, 'REAUTH_REQUIRED');
+
+    // Main Admin blocked if request is not approved yet
+    const unapprovedExec = validateDeletionExecutionAuthAndState({
+      caller: mainCallerFresh,
+      requestDoc: { id: 'del_1', status: 'pending', userId: 'cust_del_1' },
+      nowSec,
+    });
+    assert.equal(unapprovedExec.ok, false);
+    if (!unapprovedExec.ok) assert.equal(unapprovedExec.code, 'DELETION_NOT_APPROVED');
+
+    // Approved + Main Admin + fresh reauth succeeds
+    const validExec = validateDeletionExecutionAuthAndState({
+      caller: mainCallerFresh,
+      requestDoc: { id: 'del_1', status: 'approved', userId: 'cust_del_1' },
+      nowSec,
+    });
+    assert.equal(validExec.ok, true);
+  });
+
+  await t.test('12. Deleted account orders retain accounting integrity, strip PII & sanitize exports/audit summaries', () => {
+    const orderPatch = buildDeidentifiedHistoricalOrderPatch({
+      id: 'ord_hist_1',
+      userId: 'old_cust_uid',
+      customerName: 'Fatima Tariq',
+      phone: '03001112233',
+      email: 'fatima@example.com',
+      address: 'House 10, DHA Phase 6',
+      city: 'Lahore',
+      total: 9500,
+    });
+    assert.equal(orderPatch.customerName, 'Deleted Customer');
+    assert.equal(orderPatch.phone, 'Redacted');
+    assert.equal(orderPatch.email, '');
+    assert.equal(orderPatch.city, 'Lahore');
+    assert.equal('userId' in orderPatch, false); // Never re-assigns or leaks ownership
+
+    const exportRec = sanitizeCustomerRecordForExport({
+      id: 'old_cust_uid',
+      displayName: 'Fatima Tariq',
+      accountStatus: 'deleted',
+      vipTier: 'Gold',
+      loyaltyPoints: 250,
+    });
+    assert.equal(exportRec.displayName, 'Deleted Customer');
+    assert.equal(exportRec.accountStatus, 'deleted');
+    assert.equal('email' in exportRec, false);
+    assert.equal('phone' in exportRec, false);
+
+    // Audit summary strips sensitive secrets/tokens/passwords
+    const cleanAudit = sanitizeAuditSummary(
+      'Attempted Bearer eyJhbGciOi.secretToken password=MySecret123! card 4111-1111-1111-1111'
+    );
+    assert.equal(cleanAudit.includes('eyJhbGciOi'), false);
+    assert.equal(cleanAudit.includes('MySecret123!'), false);
+    assert.equal(cleanAudit.includes('4111-1111-1111-1111'), false);
+
+    // Failed admin login burst triggers escalated alert on 3rd attempt
+    const ip = '203.0.113.77';
+    assert.equal(trackFailedAdminLoginSignal('bad@example.com', ip).escalated, false);
+    assert.equal(trackFailedAdminLoginSignal('bad@example.com', ip).escalated, false);
+    assert.equal(trackFailedAdminLoginSignal('bad@example.com', ip).escalated, true);
+
+    // Official email policy integrity check
+    assert.equal(PRIMARY_ADMIN_EMAIL, 'nikzorahgroupofcompanies@gmail.com');
+    assert.equal(PUBLIC_SUPPORT_EMAIL, 'nikzorahgroupofcompanies@gmail.com');
+  });
+});

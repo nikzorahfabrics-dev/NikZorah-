@@ -23,54 +23,77 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
+    function isEmailVerified() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 7)
+      );
+    }
+
+    function isAccountNotDeleted() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || !('accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus != 'deleted';
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerified()
+    // --- Four-Admin Governance Helpers (1 Immutable Main Admin + up to 3 Secondary Admins) ---
+    function isMainAdmin() {
+      return isEmailVerified()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
 
-    function hasStaffRole(allowedRoles) {
-      return false;
+    function isApprovedSecondaryAdmin() {
+      return isEmailVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/adminConfig/registry)
+        && get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails is list
+        && get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails.size() <= 3
+        && request.auth.token.email.lower() in get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails;
+    }
+
+    function isAuthorizedAdmin() {
+      return isMainAdmin() || isApprovedSecondaryAdmin();
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isProductStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isOrderStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isInventoryStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isSupportStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isMarketingStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isAccountantStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isAnyStaff() {
-      return isBootstrappedAdmin();
+      return isAuthorizedAdmin();
     }
 
     function isApprovedWholesale() {
@@ -100,9 +123,61 @@ service cloud.firestore {
     }
 
     // --- Validation Helpers ---
+    function isValidAdminRegistry(data) {
+      return data.keys().hasAll(['mainAdminEmail', 'secondaryAdminEmails', 'maxAdmins', 'updatedAt'])
+        && data.keys().hasOnly(['mainAdminEmail', 'secondaryAdminEmails', 'maxAdmins', 'updatedBy', 'updatedAt'])
+        && data.mainAdminEmail == 'nikzorahgroupofcompanies@gmail.com'
+        && data.maxAdmins == 4
+        && data.secondaryAdminEmails is list
+        && data.secondaryAdminEmails.size() <= 3
+        && !('nikzorahgroupofcompanies@gmail.com' in data.secondaryAdminEmails)
+        && optStr(data, 'updatedBy', 200)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAccessRequest(data) {
+      return data.keys().hasAll(['candidateEmail', 'requestedByEmail', 'requestedByUid', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'candidateEmail', 'requestedByEmail', 'requestedByUid', 'note',
+          'status', 'createdAt', 'decidedByEmail', 'decidedByUid', 'decidedAt', 'decisionNote'
+        ])
+        && data.candidateEmail is string && data.candidateEmail.size() >= 5 && data.candidateEmail.size() <= 200
+        && data.candidateEmail != 'nikzorahgroupofcompanies@gmail.com'
+        && data.requestedByEmail is string && data.requestedByEmail.size() >= 5 && data.requestedByEmail.size() <= 200
+        && isValidId(data.requestedByUid)
+        && optStr(data, 'note', 300)
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && optStr(data, 'decidedByEmail', 200)
+        && optStr(data, 'decidedByUid', 128)
+        && (!( 'decidedAt' in data ) || data.decidedAt is timestamp)
+        && optStr(data, 'decisionNote', 300);
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['action', 'actorEmail', 'actorUid', 'summary', 'createdAt'])
+        && data.keys().hasOnly([
+          'action', 'actorEmail', 'actorUid', 'targetEmail',
+          'targetPath', 'result', 'correlationId', 'summary', 'createdAt'
+        ])
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.actorEmail is string && data.actorEmail.size() >= 5 && data.actorEmail.size() <= 200
+        && isValidId(data.actorUid)
+        && optStr(data, 'targetEmail', 200)
+        && optStr(data, 'targetPath', 200)
+        && (!('result' in data) || data.result in ['success', 'denied', 'error'])
+        && optStr(data, 'correlationId', 64)
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
     function isValidUserAccount(data) {
       return data.keys().hasAll(['uid', 'displayName', 'accountType', 'approvalStatus', 'vipTier', 'loyaltyPoints', 'referralCode', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'accountType', 'approvalStatus', 'vipTier', 'loyaltyPoints', 'referralCode', 'referredBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'accountType', 'approvalStatus', 'vipTier',
+          'loyaltyPoints', 'referralCode', 'referredBy',
+          'accountStatus', 'deletedBy', 'deletedAt', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && optStr(data, 'photoURL', 512)
@@ -112,6 +187,9 @@ service cloud.firestore {
         && data.loyaltyPoints is number && data.loyaltyPoints >= 0
         && data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 32
         && optStr(data, 'referredBy', 32)
+        && (!('accountStatus' in data) || data.accountStatus in ['active', 'deleted'])
+        && optStr(data, 'deletedBy', 128)
+        && (!('deletedAt' in data) || data.deletedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -282,6 +360,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrderMath(data) {
+      return data.total == (
+          data.subtotal
+          - (data.keys().hasAny(['discount']) ? data.discount : 0)
+          - (data.keys().hasAny(['loyaltyRedeemed']) ? data.loyaltyRedeemed : 0)
+          + data.deliveryCharges
+        )
+        && data.total >= 0
+        && (
+          data.orderType != 'retail'
+          || !data.keys().hasAny(['totalUnits'])
+          || (
+            (data.totalUnits >= 5 && data.deliveryCharges == 0)
+            || (data.totalUnits > 0 && data.totalUnits < 5 && data.deliveryCharges == 300)
+          )
+        );
+    }
+
     function isValidOrder(data) {
       return data.keys().hasAll(['orderNumber', 'userId', 'orderType', 'customerName', 'phone', 'city', 'address', 'items', 'subtotal', 'deliveryCharges', 'total', 'paymentMethod', 'paymentStatus', 'orderStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -313,6 +409,7 @@ service cloud.firestore {
         && optNum(data, 'advanceDeliveryPayment')
         && optNum(data, 'remainingCodAmount')
         && data.total is number && data.total >= 0
+        && isValidOrderMath(data)
         && data.paymentMethod in ['COD', 'JazzCash', 'Easypaisa', 'BankTransfer', 'Card', 'Raast']
         && data.paymentStatus in ['Unpaid', 'PendingVerification', 'Paid', 'Failed', 'Refunded']
         && optStr(data, 'paymentReference', 120)
@@ -355,6 +452,48 @@ service cloud.firestore {
         && data.status in ['open', 'in_progress', 'resolved', 'closed']
         && optStr(data, 'assignedTo', 128)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKnowledgeBaseArticle(data) {
+      return data.keys().hasAll(['title', 'contentEn', 'published', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'topic', 'contentEn', 'contentUr', 'published', 'updatedAt'])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && optStr(data, 'topic', 80)
+        && data.contentEn is string && data.contentEn.size() >= 5 && data.contentEn.size() <= 3000
+        && optStr(data, 'contentUr', 3000)
+        && data.published is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBanner(data) {
+      return data.keys().hasAll(['titleEn', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['titleEn', 'titleUr', 'subtitleEn', 'subtitleUr', 'imageUrl', 'linkUrl', 'active', 'updatedAt'])
+        && data.titleEn is string && data.titleEn.size() >= 2 && data.titleEn.size() <= 160
+        && optStr(data, 'titleUr', 160)
+        && optStr(data, 'subtitleEn', 300)
+        && optStr(data, 'subtitleUr', 300)
+        && optStr(data, 'imageUrl', 512)
+        && optStr(data, 'linkUrl', 240)
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicSettings(data) {
+      return data.keys().hasAll(['whatsappNumber', 'shippingFeePkr', 'updatedAt'])
+        && data.keys().hasOnly([
+          'announcementEn', 'announcementUr', 'heroHeadlineEn', 'heroHeadlineUr',
+          'heroDescriptionEn', 'heroDescriptionUr', 'logoUrl', 'whatsappNumber', 'contactEmail',
+          'aboutUsEn', 'aboutUsUr', 'shippingFeePkr', 'freeShippingThresholdPkr', 'loyaltyEarnRate',
+          'manualCourierOptions', 'featureFlags', 'pinnedCategorySlugs',
+          'featuredCollectionsTitleEn', 'featuredCollectionsTitleUr', 'updatedAt'
+        ])
+        && data.whatsappNumber is string && data.whatsappNumber.size() <= 32
+        && data.shippingFeePkr is number && data.shippingFeePkr >= 0
+        && optNum(data, 'freeShippingThresholdPkr')
+        && optNum(data, 'loyaltyEarnRate')
+        && optStr(data, 'contactEmail', 200)
+        && optStr(data, 'logoUrl', 512)
         && data.updatedAt is timestamp;
     }
 
@@ -503,7 +642,201 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAccountDeletionRequest(data) {
+      return data.keys().hasAll(['userId', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'userEmail', 'phone', 'reason', 'status', 'historicalOrdersPolicy',
+          'reviewedByUid', 'reviewedByEmail', 'reviewNote', 'reviewedAt',
+          'executedByUid', 'executedByEmail', 'executedAt', 'historicalOrdersRetainedCount',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && optStr(data, 'userEmail', 200)
+        && optStr(data, 'phone', 32)
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected', 'executed']
+        && optStr(data, 'historicalOrdersPolicy', 300)
+        && optStr(data, 'reviewedByUid', 128)
+        && optStr(data, 'reviewedByEmail', 200)
+        && optStr(data, 'reviewNote', 300)
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && optStr(data, 'executedByUid', 128)
+        && optStr(data, 'executedByEmail', 200)
+        && (!('executedAt' in data) || data.executedAt is timestamp)
+        && optNum(data, 'historicalOrdersRetainedCount')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerExportLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'format', 'recordCount', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorEmail', 'format', 'scope', 'recordCount', 'result', 'createdAt'])
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 5 && data.actorEmail.size() <= 200
+        && data.format in ['json', 'csv']
+        && optStr(data, 'scope', 80)
+        && data.recordCount is number && data.recordCount >= 0
+        && (!('result' in data) || data.result in ['success', 'denied'])
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSecurityAlert(data) {
+      return data.keys().hasAll(['alertType', 'severity', 'summary', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'alertType', 'severity', 'actorEmail', 'actorUid', 'summary', 'status',
+          'reviewedByEmail', 'resolutionNote', 'reviewedAt', 'createdAt'
+        ])
+        && data.alertType is string && data.alertType.size() >= 2 && data.alertType.size() <= 80
+        && data.severity in ['low', 'medium', 'high']
+        && optStr(data, 'actorEmail', 200)
+        && optStr(data, 'actorUid', 128)
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 450
+        && data.status in ['open', 'reviewed', 'dismissed']
+        && optStr(data, 'reviewedByEmail', 200)
+        && optStr(data, 'resolutionNote', 300)
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSecurityLog(data) {
+      return data.keys().hasAll([
+          'logId', 'eventType', 'severity', 'actorUid', 'summary',
+          'outcome', 'retentionDays', 'retainUntil', 'prevHash', 'entryHash', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId', 'eventType', 'severity', 'actorUid', 'actorEmail', 'targetPath',
+          'ipHint', 'summary', 'outcome', 'retentionDays', 'retainUntil',
+          'prevHash', 'entryHash', 'createdAt'
+        ])
+        && data.logId is string && data.logId.size() >= 4 && data.logId.size() <= 128
+        && data.eventType is string && data.eventType.size() >= 2 && data.eventType.size() <= 80
+        && data.severity in ['low', 'medium', 'high', 'critical']
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && optStr(data, 'actorEmail', 200)
+        && optStr(data, 'targetPath', 200)
+        && optStr(data, 'ipHint', 64)
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 450
+        && data.outcome in ['allowed', 'blocked', 'alert', 'error']
+        && data.retentionDays is number && data.retentionDays >= 90
+        && data.retainUntil is timestamp
+        && data.prevHash is string && data.prevHash.size() >= 4 && data.prevHash.size() <= 64
+        && data.entryHash is string && data.entryHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSecurityControl(data) {
+      return data.keys().hasAll(['feature', 'enabled', 'updatedAt'])
+        && data.keys().hasOnly([
+          'feature', 'enabled', 'trippedAutomatically', 'reason', 'updatedByEmail', 'updatedAt'
+        ])
+        && data.feature in ['aiAssistant', 'mediaUpload', 'customerDataExport', 'checkoutWrites', 'orderCustomerMutations']
+        && data.enabled is bool
+        && optBool(data, 'trippedAutomatically')
+        && optStr(data, 'reason', 300)
+        && optStr(data, 'updatedByEmail', 200)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDatabaseBackup(data) {
+      return data.keys().hasAll([
+          'backupId', 'retentionDays', 'retainUntil', 'checksumSha256',
+          'collectionsIncluded', 'totalRecords', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'backupId', 'retentionDays', 'retainUntil', 'checksumSha256',
+          'collectionsIncluded', 'totalRecords', 'status', 'encryptedExport',
+          'triggeredByEmail', 'errorSummary', 'createdAt'
+        ])
+        && data.backupId is string && data.backupId.size() >= 4 && data.backupId.size() <= 128
+        && data.retentionDays is number && data.retentionDays >= 30
+        && data.retainUntil is timestamp
+        && data.checksumSha256 is string && data.checksumSha256.size() == 64
+        && data.collectionsIncluded is list && data.collectionsIncluded.size() <= 20
+        && data.totalRecords is number && data.totalRecords >= 0
+        && data.status in ['completed', 'failed']
+        && optBool(data, 'encryptedExport')
+        && optStr(data, 'triggeredByEmail', 200)
+        && optStr(data, 'errorSummary', 280)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBackupRestoreRequest(data) {
+      return data.keys().hasAll([
+          'restoreId', 'targetCollections', 'requestedByEmail',
+          'preRestoreBackupId', 'restoredCount', 'verifiedCount', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'restoreId', 'selectedBackupId', 'selectedBackupDate', 'targetCollections',
+          'requestedByEmail', 'preRestoreBackupId', 'preRestoreChecksumSha256',
+          'restoredCount', 'verifiedCount', 'status', 'createdAt'
+        ])
+        && data.restoreId is string && data.restoreId.size() >= 4 && data.restoreId.size() <= 128
+        && optStr(data, 'selectedBackupId', 128)
+        && optStr(data, 'selectedBackupDate', 64)
+        && data.targetCollections is list && data.targetCollections.size() >= 1 && data.targetCollections.size() <= 10
+        && data.requestedByEmail is string && data.requestedByEmail.size() >= 5 && data.requestedByEmail.size() <= 200
+        && data.preRestoreBackupId is string && data.preRestoreBackupId.size() >= 4 && data.preRestoreBackupId.size() <= 128
+        && optStr(data, 'preRestoreChecksumSha256', 64)
+        && data.restoredCount is number && data.restoredCount >= 0
+        && data.verifiedCount is number && data.verifiedCount >= 0
+        && data.status in ['completed', 'failed', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
+
+    // Four-Admin Governance Registry (Main Admin only writes; hard cap of 4 Admins total)
+    match /adminConfig/{configId} {
+      allow get: if configId == 'registry' && isAuthorizedAdmin();
+      allow list: if isMainAdmin();
+      allow create, update: if configId == 'registry'
+        && isMainAdmin()
+        && isValidAdminRegistry(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Secondary Admin Access Requests (Any Authorized Admin can request; ONLY Main Admin can approve/reject)
+    match /adminAccessRequests/{requestId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(requestId)
+        && isAuthorizedAdmin()
+        && isValidAdminAccessRequest(incoming())
+        && incoming().status == 'pending'
+        && incoming().requestedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          !exists(/databases/$(database)/documents/adminConfig/registry) ||
+          get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails.size() < 3
+        );
+      allow update: if isValidId(requestId)
+        && isMainAdmin()
+        && isValidAdminAccessRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().candidateEmail == existing().candidateEmail
+        && incoming().requestedByUid == existing().requestedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().decidedByUid == request.auth.uid
+        && incoming().decidedAt == request.time
+        && (
+          incoming().status == 'rejected' ||
+          !exists(/databases/$(database)/documents/adminConfig/registry) ||
+          get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails.size() < 3
+        );
+      allow delete: if false;
+    }
+
+    // Immutable Admin Governance Audit Logs
+    match /adminAuditLogs/{logId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(logId)
+        && isAuthorizedAdmin()
+        && isValidAdminAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
 
     // Connection test document (read-only)
     match /test/connection {
@@ -549,11 +882,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
     }
 
-    // Staff RBAC roles
+    // Legacy Staff RBAC roles (ignored for authorization; only Main Admin may inspect/delete cleanup)
     match /staffRoles/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-      allow list: if isSuperAdmin();
-      allow create, update, delete: if isValidId(uid) && isSuperAdmin();
+      allow get: if isValidId(uid) && (isOwner(uid) || isMainAdmin());
+      allow list: if isMainAdmin();
+      allow create, update: if false;
+      allow delete: if isValidId(uid) && isMainAdmin();
     }
 
     // Wholesale & Reseller Applications
@@ -639,7 +973,7 @@ service cloud.firestore {
       }
     }
 
-    // Inventory Transactions
+    // Inventory Transactions (strictly immutable)
     match /inventoryTransactions/{txId} {
       allow get, list: if isInventoryStaff() || isProductStaff() || isAccountantStaff();
       allow create: if isValidId(txId) && (isInventoryStaff() || isProductStaff())
@@ -650,6 +984,7 @@ service cloud.firestore {
         && incoming().reason is string && incoming().reason.size() >= 2 && incoming().reason.size() <= 240
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // Shopping Carts
@@ -682,7 +1017,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (resource.data.userId == request.auth.uid || isOrderStaff() || isAccountantStaff() || isSupportStaff());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isOrderStaff() || isAccountantStaff() || isSupportStaff());
-      allow create: if isValidId(orderId) && isVerified() && isValidOrder(incoming())
+      allow create: if isValidId(orderId) && isVerified() && isAccountNotDeleted() && isValidOrder(incoming())
         && incoming().userId == request.auth.uid
         && incoming().orderStatus == 'Pending'
         && incoming().paymentStatus in ['Unpaid', 'PendingVerification']
@@ -703,10 +1038,22 @@ service cloud.firestore {
           (isAccountantStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentReference', 'updatedAt'])) ||
           (
             isOwner(existing().userId)
+            && isAccountNotDeleted()
+            && incoming().paymentStatus == existing().paymentStatus
+            && incoming().orderStatus == existing().orderStatus
+            && incoming().paymentMethod == existing().paymentMethod
+            && incoming().orderType == existing().orderType
             && (
               (
-                existing().orderStatus in ['Pending', 'Confirmed', 'Processing', 'Packed']
-                && incoming().diff(existing()).affectedKeys().hasOnly(['cancellationRequested', 'cancellationReason', 'bankProofUrl', 'paymentReference', 'updatedAt'])
+                existing().orderStatus in ['Pending', 'Confirmed']
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'customerName', 'phone', 'email', 'city', 'address', 'postalCode', 'deliveryInstructions',
+                  'items', 'totalUnits', 'subtotal', 'discount', 'loyaltyRedeemed', 'deliveryCharges',
+                  'advanceDeliveryPayment', 'remainingCodAmount', 'total', 'trackingHistory',
+                  'cancellationRequested', 'cancellationReason', 'bankProofUrl', 'paymentReference', 'updatedAt'
+                ])
+                && ((!('discount' in existing()) && (!('discount' in incoming()) || incoming().discount == 0)) || (('discount' in existing()) && incoming().discount == existing().discount))
+                && ((!('loyaltyRedeemed' in existing()) && (!('loyaltyRedeemed' in incoming()) || incoming().loyaltyRedeemed == 0)) || (('loyaltyRedeemed' in existing()) && incoming().loyaltyRedeemed == existing().loyaltyRedeemed))
               ) || (
                 existing().orderStatus == 'Delivered'
                 && incoming().diff(existing()).affectedKeys().hasOnly(['returnRequested', 'returnReason', 'updatedAt'])
@@ -750,12 +1097,16 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isSuperAdmin() ||
-          (isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['reported']))
+          (
+            isVerified()
+            && incoming().reported == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reported'])
+          )
         );
       allow delete: if isValidId(reviewId) && isSuperAdmin();
     }
 
-    // Loyalty Transactions
+    // Loyalty Transactions (strictly immutable)
     match /loyaltyTransactions/{txId} {
       allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || isSuperAdmin() || isAccountantStaff());
       allow create: if isValidId(txId) && (isSuperAdmin() || isOrderStaff())
@@ -767,6 +1118,7 @@ service cloud.firestore {
         && incoming().description is string && incoming().description.size() >= 2 && incoming().description.size() <= 240
         && optStr(incoming(), 'orderId', 128)
         && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // Support Tickets & Messages
@@ -784,7 +1136,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSupportStaff() ||
-          (isOwner(existing().userId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          (
+            isOwner(existing().userId)
+            && existing().status in ['open', 'in_progress']
+            && incoming().status == 'closed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
         );
 
       match /messages/{messageId} {
@@ -811,14 +1168,22 @@ service cloud.firestore {
     match /aiKnowledgeBase/{docId} {
       allow get: if isValidId(docId) && (resource.data.published == true || isSuperAdmin());
       allow list: if resource.data.published == true || isSuperAdmin();
-      allow create, update, delete: if isValidId(docId) && isSuperAdmin();
+      allow create, update: if isValidId(docId)
+        && isSuperAdmin()
+        && isValidKnowledgeBaseArticle(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isSuperAdmin();
     }
 
     // Marketing Banners
     match /banners/{bannerId} {
       allow get: if isValidId(bannerId) && (resource.data.active == true || isMarketingStaff());
       allow list: if resource.data.active == true || isMarketingStaff();
-      allow create, update, delete: if isValidId(bannerId) && isMarketingStaff();
+      allow create, update: if isValidId(bannerId)
+        && isMarketingStaff()
+        && isValidBanner(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bannerId) && isMarketingStaff();
     }
 
     // Newsletter Subscribers (consent required)
@@ -849,7 +1214,7 @@ service cloud.firestore {
       allow delete: if isValidId(alertId) && isSignedIn() && resource.data.userId == request.auth.uid;
     }
 
-    // Financial Expenses (Accountant & Super Admin only)
+    // Financial Expenses
     match /expenses/{expenseId} {
       allow get, list: if isAccountantStaff();
       allow create: if isValidId(expenseId) && isAccountantStaff()
@@ -868,10 +1233,13 @@ service cloud.firestore {
     match /appSettings/{settingId} {
       allow get: if isValidId(settingId) && (settingId == 'public' || isSuperAdmin());
       allow list: if isSuperAdmin();
-      allow create, update: if isValidId(settingId) && isSuperAdmin();
+      allow create, update: if isValidId(settingId)
+        && isSuperAdmin()
+        && incoming().updatedAt == request.time
+        && (settingId != 'public' || isValidPublicSettings(incoming()));
     }
 
-    // Immutable Audit Logs
+    // Strictly Immutable Audit Logs
     match /auditLogs/{logId} {
       allow get, list: if isSuperAdmin();
       allow create: if isValidId(logId) && isAnyStaff()
@@ -882,6 +1250,7 @@ service cloud.firestore {
         && optStr(incoming(), 'targetPath', 240)
         && optStr(incoming(), 'summary', 500)
         && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // Editable Website Policies & Publication Metadata
@@ -985,7 +1354,109 @@ service cloud.firestore {
       allow create: if isValidId(metricId) && isProductStaff()
         && isValidPerformanceMetric(incoming())
         && incoming().createdAt == request.time;
+      allow update: if false;
       allow delete: if isValidId(metricId) && isSuperAdmin();
+    }
+
+    // Customer Account Deletion Requests (Admin reviews; ONLY Main Admin executes)
+    match /accountDeletionRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (resource.data.userId == request.auth.uid || isAuthorizedAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAuthorizedAdmin());
+      allow create: if isValidId(requestId) && isVerified() && isAccountNotDeleted()
+        && isValidAccountDeletionRequest(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isAuthorizedAdmin()
+        && isValidAccountDeletionRequest(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().status == 'pending'
+            && incoming().status in ['approved', 'rejected']
+            && incoming().reviewedByUid == request.auth.uid
+            && incoming().reviewedAt == request.time
+          ) || (
+            isMainAdmin()
+            && existing().status == 'approved'
+            && incoming().status == 'executed'
+            && incoming().executedByUid == request.auth.uid
+            && incoming().executedAt == request.time
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Immutable Customer Data Export Audit Logs
+    match /customerExportLogs/{logId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(logId) && isAuthorizedAdmin()
+        && isValidCustomerExportLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Risk-Based Suspicious Admin Activity Alerts (Main Admin reviews/resolves)
+    match /securityAlerts/{alertId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(alertId) && isAuthorizedAdmin()
+        && isValidSecurityAlert(incoming())
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(alertId) && isMainAdmin()
+        && isValidSecurityAlert(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['reviewed', 'dismissed']
+        && incoming().reviewedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 90-Day Append-Only Tamper-Evident Security Logs (No history edits by anyone; Main Admin may purge only >90d expired logs)
+    match /securityLogs/{logId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(logId) && isAuthorizedAdmin()
+        && isValidSecurityLog(incoming())
+        && incoming().logId == logId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isMainAdmin()
+        && existing().retainUntil < request.time;
+    }
+
+    // Sensitive Feature Circuit Breaker Controls (Main Admin only writes)
+    match /securityControls/{featureKey} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create, update: if isValidId(featureKey) && isMainAdmin()
+        && isValidSecurityControl(incoming())
+        && incoming().feature == featureKey
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Checksummed Database Backups (30-day retention tracking; Main Admin only writes/expired purge)
+    match /databaseBackups/{backupId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(backupId) && isMainAdmin()
+        && isValidDatabaseBackup(incoming())
+        && incoming().backupId == backupId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isMainAdmin()
+        && existing().retainUntil < request.time;
+    }
+
+    // Protected Database Restore Audit Trail (Main Admin only creates; strictly immutable)
+    match /backupRestoreRequests/{restoreId} {
+      allow get, list: if isAuthorizedAdmin();
+      allow create: if isValidId(restoreId) && isMainAdmin()
+        && isValidBackupRestoreRequest(incoming())
+        && incoming().restoreId == restoreId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

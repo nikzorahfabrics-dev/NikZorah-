@@ -4,22 +4,169 @@ export const PUBLIC_SUPPORT_EMAIL = 'nikzorahgroupofcompanies@gmail.com';
 export const OFFICIAL_WHATSAPP_LOCAL = '03065257564';
 export const OFFICIAL_WHATSAPP_INTL = '+92 306 5257564';
 
-export function normalizeEmail(email: string | null | undefined): string {
-  if (!email || typeof email !== 'string') return '';
-  return email.trim().toLowerCase();
+export const MAX_ADMINS = 4;
+export const MAX_SECONDARY_ADMINS = 3;
+
+export const CUSTOMER_VERIFIED_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const ADMIN_SESSION_MAX_AGE_SEC = 8 * 60 * 60;
+export const ADMIN_REAUTH_MAX_AGE_SEC = 120;
+export const OTP_MAX_SEND_ATTEMPTS = 3;
+export const OTP_CHALLENGE_TTL_MS = 30 * 1000;
+export const OTP_MAX_WRONG_ATTEMPTS = 3;
+export const CUSTOMER_LOCKOUT_FIRST_MS = 60 * 60 * 1000;
+export const CUSTOMER_LOCKOUT_SECOND_MS = 24 * 60 * 60 * 1000;
+
+export const PRE_PROCESSING_ORDER_STATUSES = ['Pending', 'Confirmed'] as const;
+
+export const SECURITY_LOG_RETENTION_DAYS = 90;
+export const SECURITY_LOG_RETENTION_MS = SECURITY_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export const BACKUP_RETENTION_DAYS = 30;
+export const BACKUP_RETENTION_MS = BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export const SECURITY_ALERT_TRIGGER_TYPES = [
+  'suspicious_login',
+  'auth_failure_burst',
+  'account_compromise_suspected',
+  'unauthorized_admin_access',
+  'admin_request_created',
+  'admin_removed',
+  'unusual_price_or_stock_change',
+  'unauthorized_customer_access',
+  'customer_data_export',
+  'security_rule_violation',
+  'backup_failure',
+  'restore_operation',
+  'api_abuse_burst',
+  'critical_system_error',
+] as const;
+
+export type SecurityAlertTriggerType = (typeof SECURITY_ALERT_TRIGGER_TYPES)[number];
+
+export const SENSITIVE_FEATURE_KEYS = [
+  'aiAssistant',
+  'mediaUpload',
+  'customerDataExport',
+  'checkoutWrites',
+  'orderCustomerMutations',
+] as const;
+
+export type SensitiveFeatureKey = (typeof SENSITIVE_FEATURE_KEYS)[number];
+
+export const RESTORE_SAFE_COLLECTIONS = [
+  'categories',
+  'subcategories',
+  'collections',
+  'products',
+  'policies',
+  'appSettings',
+  'coupons',
+  'banners',
+] as const;
+
+export type RestoreSafeCollection = (typeof RESTORE_SAFE_COLLECTIONS)[number];
+
+export function isOrderEditableByCustomerStatus(status: unknown): boolean {
+  return (
+    typeof status === 'string' &&
+    (PRE_PROCESSING_ORDER_STATUSES as readonly string[]).includes(status)
+  );
 }
 
-export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
+const STRICT_ASCII_EMAIL_RE =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+export function isValidAsciiEmail(email: string | null | undefined): boolean {
+  if (!email || typeof email !== 'string') return false;
+  if (/[\r\n\t\0]/.test(email)) return false;
+  const trimmed = email.trim();
+  if (trimmed.length < 5 || trimmed.length > 254) return false;
+  // Reject non-ASCII characters (prevents Unicode homoglyph spoofing) and control chars/whitespace
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e) return false;
+  }
+  return STRICT_ASCII_EMAIL_RE.test(trimmed);
+}
+
+export function normalizeEmail(email: string | null | undefined): string {
+  if (!isValidAsciiEmail(email)) return '';
+  return email!.trim().toLowerCase();
+}
+
+export function isMainAdminEmail(email: string | null | undefined): boolean {
   const norm = normalizeEmail(email);
-  return norm.length > 0 && norm === normalizeEmail(PRIMARY_ADMIN_EMAIL);
+  return norm.length > 0 && norm === PRIMARY_ADMIN_EMAIL;
+}
+
+export function normalizeSecondaryAdminList(
+  emails: readonly (string | null | undefined)[] | null | undefined
+): string[] {
+  if (!Array.isArray(emails)) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>([PRIMARY_ADMIN_EMAIL]);
+  for (const candidate of emails) {
+    const norm = normalizeEmail(candidate);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    unique.push(norm);
+    if (unique.length >= MAX_SECONDARY_ADMINS) break;
+  }
+  return unique;
+}
+
+export function parseAdditionalAdminEmailsFromEnv(rawEnv?: string): {
+  emails: string[];
+  truncatedCount: number;
+  ignoredInvalidCount: number;
+} {
+  if (!rawEnv || typeof rawEnv !== 'string' || !rawEnv.trim()) {
+    return { emails: [], truncatedCount: 0, ignoredInvalidCount: 0 };
+  }
+  const parts = rawEnv
+    .split(/[,;\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const emails: string[] = [];
+  const seen = new Set<string>([PRIMARY_ADMIN_EMAIL]);
+  let truncatedCount = 0;
+  let ignoredInvalidCount = 0;
+
+  for (const part of parts) {
+    const norm = normalizeEmail(part);
+    if (!norm) {
+      ignoredInvalidCount += 1;
+      continue;
+    }
+    if (seen.has(norm)) continue;
+    if (emails.length >= MAX_SECONDARY_ADMINS) {
+      truncatedCount += 1;
+      continue;
+    }
+    seen.add(norm);
+    emails.push(norm);
+  }
+
+  return { emails, truncatedCount, ignoredInvalidCount };
+}
+
+export function isAuthorizedAdminEmail(
+  email: string | null | undefined,
+  secondaryEmails?: readonly string[]
+): boolean {
+  const norm = normalizeEmail(email);
+  if (!norm) return false;
+  if (norm === PRIMARY_ADMIN_EMAIL) return true;
+  if (!Array.isArray(secondaryEmails) || secondaryEmails.length === 0) return false;
+  const approved = normalizeSecondaryAdminList(secondaryEmails);
+  return approved.includes(norm);
 }
 
 export function sanitizePublicSupportEmail(email: string | null | undefined): string {
   const norm = normalizeEmail(email);
-  if (!norm || !norm.includes('@') || isAuthorizedAdminEmail(norm) || norm.includes('nikzorahfabrics')) {
+  if (!norm || isMainAdminEmail(norm) || norm.includes('nikzorahfabrics')) {
     return PUBLIC_SUPPORT_EMAIL;
   }
-  return email!.trim();
+  return norm;
 }
 
 export const STANDARD_DELIVERY_CHARGE_PKR = 300;

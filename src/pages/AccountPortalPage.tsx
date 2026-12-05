@@ -60,6 +60,8 @@ export const AccountPortalPage: React.FC<{
 }> = ({ initialSection = 'profile' }) => {
   const {
     user,
+    customerVerifiedSession,
+    isSuperAdmin,
     userAccount,
     privateProfile,
     products,
@@ -104,6 +106,28 @@ export const AccountPortalPage: React.FC<{
   } | null>(null);
   const [actionReason, setActionReason] = useState('');
   const [submittingAction, setSubmittingAction] = useState(false);
+
+  const [editingOrder, setEditingOrder] = useState<OrderDoc | null>(null);
+  const [editOrderForm, setEditOrderForm] = useState<{
+    customerName: string;
+    phone: string;
+    city: string;
+    address: string;
+    postalCode: string;
+    deliveryInstructions: string;
+    quantities: number[];
+  } | null>(null);
+  const [savingOrderEdit, setSavingOrderEdit] = useState(false);
+
+  const [deletionRequestInfo, setDeletionRequestInfo] = useState<{
+    id: string;
+    status: string;
+    reason?: string;
+    createdAt?: string;
+    decisionNote?: string;
+  } | null>(null);
+  const [deletionReason, setDeletionReason] = useState('');
+  const [submittingDeletion, setSubmittingDeletion] = useState(false);
 
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketOrderNum, setTicketOrderNum] = useState('');
@@ -175,6 +199,38 @@ export const AccountPortalPage: React.FC<{
     return () => unsub();
   }, [selectedTicketId]);
 
+  useEffect(() => {
+    if (!user || section !== 'settings') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        const resp = await fetch('/api/account/deletion-request', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'same-origin',
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          request?: {
+            id: string;
+            status: string;
+            reason?: string;
+            createdAt?: string;
+            decisionNote?: string;
+          } | null;
+        };
+        if (!cancelled && resp.ok && data.request) {
+          setDeletionRequestInfo(data.request);
+        }
+      } catch {
+        // non-blocking
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, section]);
+
   if (!user) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
@@ -191,6 +247,27 @@ export const AccountPortalPage: React.FC<{
           className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
         >
           {isUr ? 'سائن ان / رجسٹر کریں' : 'Sign In / Register'}
+        </Link>
+      </div>
+    );
+  }
+
+  if (customerVerifiedSession.checked && !customerVerifiedSession.verified && !isSuperAdmin) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
+        <h1 className="font-display text-3xl font-semibold">
+          {isUr ? 'دوسرا تصدیقی مرحلہ درکار ہے' : 'Complete Two-Step Verification'}
+        </h1>
+        <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
+          {isUr
+            ? 'اپنے آرڈرز، محفوظ پتوں اور اکاؤنٹ کی ترتیبات تک رسائی کے لیے اپنا دوسرا تصدیقی مرحلہ مکمل کریں۔'
+            : 'Please complete the second verification step before viewing orders, saved addresses, or account settings.'}
+        </p>
+        <Link
+          to="/login?redirect=/account"
+          className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
+        >
+          {isUr ? 'تصدیق مکمل کریں' : 'Complete Verification'}
         </Link>
       </div>
     );
@@ -260,28 +337,136 @@ export const AccountPortalPage: React.FC<{
     setSubmittingAction(true);
     try {
       const reasonText = actionReason.trim().slice(0, 400);
-      await updateDoc(doc(db, 'orders', activeActionOrder.id), {
-        ...(activeActionOrder.type === 'cancel'
-          ? { cancellationRequested: true, cancellationReason: reasonText }
-          : { returnRequested: true, returnReason: reasonText }),
-        updatedAt: serverTimestamp(),
-      });
-      showToast(
-        activeActionOrder.type === 'cancel'
-          ? isUr
-            ? 'آرڈر منسوخی کی درخواست نک زورا سپورٹ کو بھیج دی گئی۔'
-            : 'Cancellation request sent to NikZorah support.'
-          : isUr
-          ? 'واپسی کی درخواست نک زورا سپورٹ کو بھیج دی گئی۔'
-          : 'Return request sent to NikZorah support.',
-        'success'
-      );
+      if (activeActionOrder.type === 'cancel') {
+        const token = await user.getIdToken();
+        const resp = await fetch(`/api/orders/${encodeURIComponent(activeActionOrder.id)}/customer-cancel`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({ reason: reasonText }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (!resp.ok || !data.ok) {
+          showToast(data.error || 'Unable to cancel order.', 'error');
+          return;
+        }
+        showToast(
+          isUr ? 'آرڈر کامیابی سے منسوخ کر دیا گیا۔' : 'Order cancelled successfully.',
+          'success'
+        );
+      } else {
+        await updateDoc(doc(db, 'orders', activeActionOrder.id), {
+          returnRequested: true,
+          returnReason: reasonText,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(
+          isUr ? 'واپسی کی درخواست نک زورا سپورٹ کو بھیج دی گئی۔' : 'Return request sent to NikZorah support.',
+          'success'
+        );
+      }
       setActiveActionOrder(null);
       setActionReason('');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${activeActionOrder.id}`);
     } finally {
       setSubmittingAction(false);
+    }
+  };
+
+  const openOrderEditor = (order: OrderDoc) => {
+    setEditingOrder(order);
+    setEditOrderForm({
+      customerName: order.customerName || '',
+      phone: order.phone || '',
+      city: order.city || '',
+      address: order.address || '',
+      postalCode: order.postalCode || '',
+      deliveryInstructions: order.deliveryInstructions || '',
+      quantities: (order.items || []).map((i) => Math.max(1, Number(i.quantity) || 1)),
+    });
+  };
+
+  const handleSaveOrderEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder || !editOrderForm || savingOrderEdit) return;
+    setSavingOrderEdit(true);
+    try {
+      const token = await user.getIdToken();
+      const resp = await fetch(`/api/orders/${encodeURIComponent(editingOrder.id)}/customer-update`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          customerName: editOrderForm.customerName.trim(),
+          phone: editOrderForm.phone.trim(),
+          city: editOrderForm.city.trim(),
+          address: editOrderForm.address.trim(),
+          postalCode: editOrderForm.postalCode.trim(),
+          deliveryInstructions: editOrderForm.deliveryInstructions.trim(),
+          items: (editingOrder.items || []).map((item, idx) => ({
+            productId: item.productId,
+            variant: item.variant || (item as any).selectedVariant || '',
+            color: item.color || '',
+            quantity: Math.max(1, Math.floor(editOrderForm.quantities[idx] || 1)),
+          })),
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || 'Unable to update order.', 'error');
+        return;
+      }
+      showToast(isUr ? 'آرڈر کی تفصیلات اپ ڈیٹ ہو گئیں۔' : 'Order updated successfully.', 'success');
+      setEditingOrder(null);
+      setEditOrderForm(null);
+    } catch {
+      showToast('Network error while updating order.', 'error');
+    } finally {
+      setSavingOrderEdit(false);
+    }
+  };
+
+  const handleSubmitDeletionRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletionReason.trim() || submittingDeletion) return;
+    setSubmittingDeletion(true);
+    try {
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/account/deletion-request', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({ reason: deletionReason.trim() }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        request?: { id: string; status: string; reason?: string; createdAt?: string };
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || 'Unable to submit account deletion request.', 'error');
+        return;
+      }
+      if (data.request) setDeletionRequestInfo(data.request);
+      setDeletionReason('');
+      showToast(
+        isUr ? 'اکاؤنٹ حذف کرنے کی درخواست محفوظ کر لی گئی۔' : 'Account deletion request submitted for Admin review.',
+        'success'
+      );
+    } catch {
+      showToast('Failed to submit account deletion request.', 'error');
+    } finally {
+      setSubmittingDeletion(false);
     }
   };
 
@@ -636,45 +821,156 @@ export const AccountPortalPage: React.FC<{
                       </p>
                     )}
 
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <Link
-                        to={`/order-confirmation/${o.id}`}
-                        className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
-                      >
-                        {isUr ? 'رسید / تفصیلات دیکھیں' : 'View Invoice / Details'}
-                      </Link>
-                      {['Pending', 'Confirmed', 'Processing', 'Packed'].includes(o.orderStatus) &&
-                        !o.cancellationRequested && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveActionOrder({ id: o.id, type: 'cancel' });
-                              setActionReason('');
-                            }}
-                            className="px-3 py-1.5 text-xs rounded-lg border border-red-200 text-red-600 dark:border-red-900 dark:text-red-400"
-                          >
-                            {isUr ? 'منسوخی کی درخواست (ڈسپیچ سے پہلے)' : 'Request Cancellation (Pre-Dispatch)'}
-                          </button>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Link
+                          to={`/order-confirmation/${o.id}`}
+                          className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#1E242B]"
+                        >
+                          {isUr ? 'رسید / تفصیلات دیکھیں' : 'View Invoice / Details'}
+                        </Link>
+                        {['Pending', 'Confirmed'].includes(o.orderStatus) &&
+                          !o.cancellationRequested && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openOrderEditor(o)}
+                                className="px-3 py-1.5 text-xs rounded-lg border border-[#3B5BDB]/40 text-[#3B5BDB] hover:bg-[#EEF2FF] dark:hover:bg-[#1E293B]"
+                              >
+                                {isUr ? 'آرڈر میں ترمیم کریں' : 'Edit Order'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveActionOrder({ id: o.id, type: 'cancel' });
+                                  setActionReason('');
+                                }}
+                                className="px-3 py-1.5 text-xs rounded-lg border border-red-200 text-red-600 dark:border-red-900 dark:text-red-400"
+                              >
+                                {isUr ? 'آرڈر منسوخ کریں (پروسیسنگ سے پہلے)' : 'Cancel Order (Pre-Processing)'}
+                              </button>
+                            </>
+                          )}
+                        {['Processing', 'Packed'].includes(o.orderStatus) && (
+                          <span className="px-3 py-1.5 text-xs rounded-lg bg-[#F4F2EE] dark:bg-[#1A222B] text-[#64748B] dark:text-[#94A3B8]">
+                            {isUr
+                              ? 'پروسیسنگ شروع ہو چکی — اب ترمیم یا منسوخی ممکن نہیں'
+                              : 'Locked — Processing started (cannot edit or cancel)'}
+                          </span>
                         )}
-                      {['Dispatched', 'Shipped', 'Out for Delivery'].includes(o.orderStatus) && (
-                        <Link
-                          to="/cancellation-policy"
-                          className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] text-[#64748B]"
-                        >
-                          {isUr ? 'ڈسپیچ ہو چکا — منسوخی کی پالیسی دیکھیں' : 'Dispatched — View Cancellation Policy'}
-                        </Link>
-                      )}
-                      {o.orderStatus === 'Delivered' && !o.returnRequested && (
-                        <Link
-                          to="/return-policy#return-request-form"
-                          className="px-3 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 dark:text-amber-400"
-                        >
-                          {isUr ? 'واپسی / تصویر ثبوت جمع کریں (24 گھنٹے)' : 'Submit Return / Photo Evidence (24h)'}
-                        </Link>
-                      )}
-                    </div>
+                        {['Dispatched', 'Shipped', 'Out for Delivery'].includes(o.orderStatus) && (
+                          <Link
+                            to="/cancellation-policy"
+                            className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] text-[#64748B]"
+                          >
+                            {isUr ? 'ڈسپیچ ہو چکا — منسوخی کی پالیسی دیکھیں' : 'Dispatched — View Cancellation Policy'}
+                          </Link>
+                        )}
+                        {o.orderStatus === 'Delivered' && !o.returnRequested && (
+                          <Link
+                            to="/return-policy#return-request-form"
+                            className="px-3 py-1.5 text-xs rounded-lg border border-amber-300 text-amber-700 dark:text-amber-400"
+                          >
+                            {isUr ? 'واپسی / تصویر ثبوت جمع کریں (24 گھنٹے)' : 'Submit Return / Photo Evidence (24h)'}
+                          </Link>
+                        )}
+                      </div>
 
-                    {renderOrderActionForm(o.id)}
+                      {editingOrder?.id === o.id && editOrderForm && (
+                        <form
+                          onSubmit={handleSaveOrderEdit}
+                          className="mt-3 p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] space-y-3 text-xs"
+                        >
+                          <p className="font-semibold text-[#1E242B] dark:text-white">
+                            {isUr ? 'آرڈر کی تفصیلات اور مقدار میں ترمیم کریں' : 'Edit Delivery Details & Quantities'}
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <input
+                              required
+                              value={editOrderForm.customerName}
+                              onChange={(e) => setEditOrderForm({ ...editOrderForm, customerName: e.target.value })}
+                              placeholder={isUr ? 'نام' : 'Recipient Name'}
+                              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                            />
+                            <input
+                              required
+                              dir="ltr"
+                              value={editOrderForm.phone}
+                              onChange={(e) => setEditOrderForm({ ...editOrderForm, phone: e.target.value })}
+                              placeholder={isUr ? 'فون نمبر' : 'Phone'}
+                              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] font-mono-tabular"
+                            />
+                            <input
+                              required
+                              value={editOrderForm.city}
+                              onChange={(e) => setEditOrderForm({ ...editOrderForm, city: e.target.value })}
+                              placeholder={isUr ? 'شہر' : 'City'}
+                              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                            />
+                            <input
+                              dir="ltr"
+                              value={editOrderForm.postalCode}
+                              onChange={(e) => setEditOrderForm({ ...editOrderForm, postalCode: e.target.value })}
+                              placeholder={isUr ? 'پوسٹل کوڈ' : 'Postal Code'}
+                              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] font-mono-tabular"
+                            />
+                          </div>
+                          <input
+                            required
+                            value={editOrderForm.address}
+                            onChange={(e) => setEditOrderForm({ ...editOrderForm, address: e.target.value })}
+                            placeholder={isUr ? 'مکمل پتہ' : 'Street Address'}
+                            className="w-full px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                          />
+                          <input
+                            value={editOrderForm.deliveryInstructions}
+                            onChange={(e) => setEditOrderForm({ ...editOrderForm, deliveryInstructions: e.target.value })}
+                            placeholder={isUr ? 'ڈلیوری ہدایات' : 'Delivery Instructions'}
+                            className="w-full px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419]"
+                          />
+                          <div className="space-y-1.5">
+                            {(o.items || []).map((it, idx) => (
+                              <div key={idx} className="flex items-center justify-between gap-2">
+                                <span className="truncate">{isUr && it.nameUr ? it.nameUr : it.nameEn}</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={25}
+                                  dir="ltr"
+                                  value={editOrderForm.quantities[idx] ?? 1}
+                                  onChange={(e) => {
+                                    const val = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                                    const nextQ = [...editOrderForm.quantities];
+                                    nextQ[idx] = val;
+                                    setEditOrderForm({ ...editOrderForm, quantities: nextQ });
+                                  }}
+                                  className="w-20 px-2 py-1 rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-white dark:bg-[#0F1419] font-mono-tabular"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="submit"
+                              disabled={savingOrderEdit}
+                              className="px-4 py-1.5 rounded-lg bg-[#3B5BDB] text-white font-semibold disabled:opacity-50"
+                            >
+                              {savingOrderEdit ? (isUr ? 'محفوظ ہو رہا ہے...' : 'Saving...') : isUr ? 'تبدیلیاں محفوظ کریں' : 'Save Order Changes'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingOrder(null);
+                                setEditOrderForm(null);
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
+                            >
+                              {t('cancel')}
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {renderOrderActionForm(o.id)}
                   </div>
                 ))
               )}
@@ -1163,40 +1459,99 @@ export const AccountPortalPage: React.FC<{
           )}
 
           {section === 'settings' && (
-            <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-5">
-              <h1 className="font-display text-2xl font-semibold">
-                {isUr ? 'زبان، تھیم اور اطلاعات' : 'Language, Theme & Notifications'}
-              </h1>
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
-                  className="px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
-                >
-                  {isUr ? 'زبان:' : 'Language:'} {language === 'en' ? 'English (LTR)' : 'اردو (RTL)'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                  className="px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
-                >
-                  {isUr ? 'تھیم:' : 'Theme:'}{' '}
-                  {theme === 'dark'
-                    ? isUr
-                      ? 'ڈارک موڈ'
-                      : 'Dark Mode'
-                    : isUr
-                    ? 'لائٹ موڈ'
-                    : 'Light Mode'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleNotificationToggle}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
-                >
-                  <Bell className="w-4 h-4" />
-                  <span>{isUr ? 'براؤزر پش اطلاعات فعال کریں' : 'Enable Browser Push Notifications'}</span>
-                </button>
+            <div className="space-y-6">
+              <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-5">
+                <h1 className="font-display text-2xl font-semibold">
+                  {isUr ? 'زبان، تھیم اور اطلاعات' : 'Language, Theme & Notifications'}
+                </h1>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
+                    className="px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
+                  >
+                    {isUr ? 'زبان:' : 'Language:'} {language === 'en' ? 'English (LTR)' : 'اردو (RTL)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                    className="px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
+                  >
+                    {isUr ? 'تھیم:' : 'Theme:'}{' '}
+                    {theme === 'dark'
+                      ? isUr
+                        ? 'ڈارک موڈ'
+                        : 'Dark Mode'
+                      : isUr
+                      ? 'لائٹ موڈ'
+                      : 'Light Mode'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNotificationToggle}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E]"
+                  >
+                    <Bell className="w-4 h-4" />
+                    <span>{isUr ? 'براؤزر پش اطلاعات فعال کریں' : 'Enable Browser Push Notifications'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-red-200 dark:border-red-900/50 space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-red-700 dark:text-red-400">
+                    {isUr ? 'مستقل اکاؤنٹ حذف کرنے کی درخواست' : 'Permanent Account Deletion Request'}
+                  </h2>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
+                    {isUr
+                      ? 'آپ اپنے اکاؤنٹ کو مستقل حذف کرنے کی درخواست جمع کروا سکتے ہیں۔ حتمی منظوری کے بعد آپ کی ذاتی شناخت اور رابطہ کی تفصیلات ہٹا دی جاتی ہیں جبکہ مالیاتی حساب کتاب کے لیے پرانے آرڈرز کا گمنام ریکارڈ محفوظ رہتا ہے۔'
+                      : 'Request permanent account deletion. Personal profile data is removed while historical order records are retained in de-identified form for financial accounting and never transferred to another account.'}
+                  </p>
+                </div>
+
+                {deletionRequestInfo ? (
+                  <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] text-xs space-y-1">
+                    <p className="font-semibold">
+                      {isUr ? 'موجودہ درخواست کا اسٹیٹس:' : 'Current Request Status:'}{' '}
+                      <span className="uppercase text-[#F06A28]">{deletionRequestInfo.status}</span>
+                    </p>
+                    {deletionRequestInfo.reason && (
+                      <p className="text-[#64748B]">Reason: {deletionRequestInfo.reason}</p>
+                    )}
+                    {deletionRequestInfo.decisionNote && (
+                      <p className="text-[#64748B]">Admin Note: {deletionRequestInfo.decisionNote}</p>
+                    )}
+                  </div>
+                ) : (
+                  <form onSubmit={handleSubmitDeletionRequest} className="space-y-3">
+                    <textarea
+                      required
+                      rows={3}
+                      maxLength={600}
+                      value={deletionReason}
+                      onChange={(e) => setDeletionReason(e.target.value)}
+                      placeholder={
+                        isUr
+                          ? 'براہ کرم اکاؤنٹ حذف کرنے کی وجہ بیان کریں...'
+                          : 'Please explain your reason for requesting permanent account deletion...'
+                      }
+                      className="w-full px-3.5 py-2.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-transparent"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingDeletion}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+                    >
+                      {submittingDeletion
+                        ? isUr
+                          ? 'درخواست جمع ہو رہی ہے...'
+                          : 'Submitting Request...'
+                        : isUr
+                        ? 'اکاؤنٹ حذف کرنے کی درخواست بھیجیں'
+                        : 'Submit Account Deletion Request'}
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           )}

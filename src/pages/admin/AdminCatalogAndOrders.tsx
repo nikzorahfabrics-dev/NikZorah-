@@ -15,8 +15,11 @@ import {
   Wand2,
   Sparkles,
   Search,
+  Eye,
 } from 'lucide-react';
 import { AiProductEditorPanel, type AiProductEditUpdates } from '../../components/admin/AiProductEditorPanel';
+import { AdminReauthModal } from '../../components/admin/AdminReauthModal';
+import { sendAdminAuditEvent } from '../../lib/adminSecurityClient';
 import {
   collection,
   deleteField,
@@ -27,6 +30,7 @@ import {
 } from 'firebase/firestore';
 import { productMatchesCategory, useApp } from '../../contexts/AppContext';
 import {
+  auth,
   db,
   formatFirestoreErrorMessage,
   handleFirestoreError,
@@ -67,10 +71,11 @@ export const AdminCategoriesTab: React.FC<{
   allCategories: CategoryDoc[];
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ allCategories, onAudit }) => {
-  const { showToast, initializeCatalogSchema, publicSettings, isSuperAdmin, language } = useApp();
+  const { user, showToast, initializeCatalogSchema, publicSettings, isSuperAdmin, language } = useApp();
   const isUr = language === 'ur';
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null);
+  const [pendingDeleteCategory, setPendingDeleteCategory] = useState<CategoryDoc | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [savingPins, setSavingPins] = useState(false);
 
@@ -858,12 +863,7 @@ export const AdminCategoriesTab: React.FC<{
                     {confirmDeleteSlug === c.slug ? (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await removeCatalogCategory(c.id || c.slug);
-                          setConfirmDeleteSlug(null);
-                          onAudit('DELETE_CATEGORY', `categories/${c.slug}`, `Deleted category ${c.nameEn}`);
-                          showToast(isUr ? 'کیٹیگری حذف کر دی گئی۔' : 'Category deleted.', 'info');
-                        }}
+                        onClick={() => setPendingDeleteCategory(c)}
                         className="text-red-600 font-semibold inline-flex items-center gap-1"
                       >
                         <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
@@ -931,6 +931,37 @@ export const AdminCategoriesTab: React.FC<{
           })}
         </div>
       </div>
+
+      <AdminReauthModal
+        open={Boolean(pendingDeleteCategory)}
+        actionLabel={
+          pendingDeleteCategory
+            ? isUr
+              ? `کیٹیگری "${pendingDeleteCategory.nameUr || pendingDeleteCategory.nameEn}" حذف کریں`
+              : `Delete category "${pendingDeleteCategory.nameEn}"`
+            : isUr
+            ? 'کیٹیگری حذف کریں'
+            : 'Delete category'
+        }
+        onCancel={() => {
+          setPendingDeleteCategory(null);
+          setConfirmDeleteSlug(null);
+        }}
+        onVerified={async () => {
+          if (!pendingDeleteCategory) return;
+          const target = pendingDeleteCategory;
+          setPendingDeleteCategory(null);
+          await removeCatalogCategory(target.id || target.slug);
+          setConfirmDeleteSlug(null);
+          onAudit('DELETE_CATEGORY', `categories/${target.slug}`, `Deleted category ${target.nameEn}`);
+          void sendAdminAuditEvent(auth.currentUser || user, {
+            action: 'category_delete',
+            targetPath: `categories/${target.slug}`,
+            summary: `Deleted category ${target.nameEn}`,
+          });
+          showToast(isUr ? 'کیٹیگری حذف کر دی گئی۔' : 'Category deleted.', 'info');
+        }}
+      />
     </div>
   );
 };
@@ -954,6 +985,7 @@ export const AdminProductsTab: React.FC<{
   const isUr = language === 'ur';
   const [aiEditingProduct, setAiEditingProduct] = useState<ProductDoc | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pendingDeleteProduct, setPendingDeleteProduct] = useState<{ id: string; code: string } | null>(null);
   const [localSearch, setLocalSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft' | 'low'>('all');
@@ -1308,7 +1340,7 @@ export const AdminProductsTab: React.FC<{
                       {confirmDeleteId === p.id ? (
                         <button
                           type="button"
-                          onClick={() => handleDelete(p.id, p.code || p.nameEn)}
+                          onClick={() => setPendingDeleteProduct({ id: p.id, code: p.code || p.nameEn })}
                           className="text-red-600 font-semibold inline-flex items-center gap-1"
                         >
                           <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
@@ -1417,6 +1449,29 @@ export const AdminProductsTab: React.FC<{
           </div>
         </div>
       )}
+
+      <AdminReauthModal
+        open={Boolean(pendingDeleteProduct)}
+        actionLabel={
+          pendingDeleteProduct
+            ? isUr
+              ? `پروڈکٹ "${pendingDeleteProduct.code}" حذف کریں`
+              : `Delete product "${pendingDeleteProduct.code}"`
+            : isUr
+            ? 'پروڈکٹ حذف کریں'
+            : 'Delete product'
+        }
+        onCancel={() => {
+          setPendingDeleteProduct(null);
+          setConfirmDeleteId(null);
+        }}
+        onVerified={async () => {
+          if (!pendingDeleteProduct) return;
+          const target = pendingDeleteProduct;
+          setPendingDeleteProduct(null);
+          await handleDelete(target.id, target.code);
+        }}
+      />
     </div>
   );
 };
@@ -1426,13 +1481,14 @@ export const AdminOrdersTab: React.FC<{
   searchQuery?: string;
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ orders, searchQuery = '', onAudit }) => {
-  const { showToast, publicSettings, language } = useApp();
+  const { user, showToast, publicSettings, language } = useApp();
   const isUr = language === 'ur';
   const [trackingInputs, setTrackingInputs] = useState<Record<string, string>>({});
   const [courierInputs, setCourierInputs] = useState<Record<string, string>>({});
   const [shippingInputs, setShippingInputs] = useState<Record<string, string>>({});
   const [paymentRefInputs, setPaymentRefInputs] = useState<Record<string, string>>({});
   const [checkpointNotes, setCheckpointNotes] = useState<Record<string, string>>({});
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
 
   const orderStatuses: OrderStatus[] = [
     'Pending',
@@ -1473,6 +1529,11 @@ export const AdminOrdersTab: React.FC<{
         updatedAt: serverTimestamp(),
       });
       onAudit('UPDATE_ORDER', `orders/${order.id}`, `${order.orderNumber}: ${auditSummary}`);
+      void sendAdminAuditEvent(auth.currentUser || user, {
+        action: 'order_status_update',
+        targetPath: `orders/${order.id}`,
+        summary: `${order.orderNumber}: ${auditSummary}`,
+      });
       showToast(isUr ? `آرڈر ${order.orderNumber} اپ ڈیٹ ہو گیا۔` : `Order ${order.orderNumber} updated.`, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
@@ -1595,11 +1656,62 @@ export const AdminOrdersTab: React.FC<{
                       <span>{isUr ? 'ادا شدہ نشان زد کریں' : 'Mark Paid'}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextExpanded = !expandedOrderIds[o.id];
+                      setExpandedOrderIds((prev) => ({ ...prev, [o.id]: nextExpanded }));
+                      if (nextExpanded) {
+                        void sendAdminAuditEvent(auth.currentUser || user, {
+                          action: 'order_view',
+                          targetPath: `orders/${o.id}`,
+                          summary: `Viewed details for order ${o.orderNumber}`,
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 text-xs font-medium text-[#1E242B] dark:text-white hover:border-[#6366F1]"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{expandedOrderIds[o.id] ? (isUr ? 'تفصیلات چھپائیں' : 'Hide Details') : (isUr ? 'تفصیلات دیکھیں' : 'View Details')}</span>
+                  </button>
                   <span dir="ltr" className="font-mono-tabular font-semibold text-sm px-3 py-1 rounded-full bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
                     PKR {o.total.toLocaleString()}
                   </span>
                 </div>
               </div>
+
+              {expandedOrderIds[o.id] && (
+                <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10 text-xs space-y-2.5">
+                  <div className="flex flex-wrap justify-between gap-2 text-[#475569] dark:text-[#9CA3AF]">
+                    <span>
+                      <strong>{isUr ? 'پتہ:' : 'Address:'}</strong> {o.address}, {o.city}
+                    </span>
+                    <span dir="ltr" className="font-mono-tabular">
+                      <strong>{isUr ? 'سب ٹوٹل:' : 'Subtotal:'}</strong> PKR {(o.subtotal || 0).toLocaleString()}
+                      {o.discount ? ` · Discount -PKR ${o.discount.toLocaleString()}` : ''}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <p className="font-semibold text-[#1E242B] dark:text-white">
+                      {isUr ? 'آرڈر آئٹمز' : 'Order Items'} ({(o.items || []).length})
+                    </p>
+                    <div className="divide-y divide-[#E5E7EB] dark:divide-white/10">
+                      {(o.items || []).map((item, idx) => (
+                        <div key={`${item.productId}-${idx}`} className="py-1.5 flex items-center justify-between gap-2">
+                          <span className="text-[#1E242B] dark:text-white">
+                            {item.nameEn} {item.code ? `(${item.code})` : ''} × {item.quantity}
+                            {item.color ? ` · ${item.color}` : ''}
+                            {item.variant ? ` · ${item.variant}` : ''}
+                          </span>
+                          <span dir="ltr" className="font-mono-tabular text-[#64748B]">
+                            PKR {((item.unitPrice || 0) * (item.quantity || 1)).toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>

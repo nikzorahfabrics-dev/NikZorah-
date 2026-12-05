@@ -7,6 +7,7 @@ import {
 } from './services/productVisionService.js';
 import {
   authenticateProductAdmin,
+  authenticateVerifiedUser,
   getServerAdminConfigStatus,
   handleAiCacheStats,
   handleAnalyzeImagesOnly,
@@ -18,8 +19,39 @@ import {
   handleRegenerateDescriptions,
   handleRetryAiProductJob,
   handleTranslateMissingFields,
+  verifyFirebaseIdToken,
   verifyProductAdminCaller,
 } from './aiProductAssistant.js';
+import {
+  handleCreateAdminRequest,
+  handleDecideAdminRequest,
+  handleGetAdminTeam,
+  handleRemoveSecondaryAdmin,
+} from './adminTeam.js';
+import { validateAuthoritativeCheckout } from './checkoutSecurity.js';
+import {
+  createAppCheckMiddleware,
+  createRateLimiter,
+  extractClientIp,
+  securityHeadersMiddleware,
+  verifyRecaptchaToken,
+  verifyWhatsAppWebhookSignature,
+} from './securityMiddleware.js';
+import {
+  defaultSecurityMonitoring,
+  handleGetFeatureControls,
+  handleGetSecurityLogs,
+  handleManualSecurityReviewSnapshot,
+  handlePruneExpiredSecurityLogs,
+  handleUpdateFeatureControl,
+  requireFeatureEnabled,
+} from './securityMonitoring.js';
+import {
+  handleDailyBackupCronHook,
+  handleExportBackupSnapshot,
+  handleListBackups,
+  handleMainAdminRestoreBackup,
+} from './backupRecovery.js';
 import {
   createMediaServingRouter,
   detectMagicImageBuffer,
@@ -44,9 +76,37 @@ import {
   handleUpdateAdminProduct,
 } from './adminProducts.js';
 import {
+  authenticateVerifiedCustomerSession,
+  handleCustomerVerificationLogout,
+  handleGetCustomerVerificationSession,
+  handleStartCustomerVerificationChallenge,
+  handleVerifyCustomerChallenge,
+} from './customerAuthSecurity.js';
+import {
+  handleAdminReauthCheck,
+  handleDecideSecurityAlert,
+  handleGetSecurityAlerts,
+  handleRecordAdminAuditEvent,
+  handleRecordFailedAdminLoginAttempt,
+  recordSuspiciousAdminSignal,
+} from './adminAuditService.js';
+import {
+  handleCustomerOrderCancel,
+  handleCustomerOrderUpdate,
+} from './customerOrders.js';
+import {
+  handleAdminDecideDeletionRequest,
+  handleAdminExportCustomers,
+  handleAdminListDeletionRequests,
+  handleCustomerGetDeletionStatus,
+  handleCustomerSubmitDeletionRequest,
+  handleMainAdminExecuteDeletionRequest,
+} from './accountGovernance.js';
+import {
   ADMIN_NOTIFICATION_EMAIL,
-  calculateCheckoutBreakdown,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
+  MAX_ADMINS,
+  MAX_SECONDARY_ADMINS,
   OFFICIAL_WHATSAPP_INTL,
   OFFICIAL_WHATSAPP_LOCAL,
   PRIMARY_ADMIN_EMAIL,
@@ -246,16 +306,189 @@ async function generateWithFreeFallback(
   return generateContentWithVisionFallback(aiClient, params);
 }
 
+const MAX_ORDER_NONCES = 5000;
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/webm;codecs=opus',
+  'audio/ogg',
+  'audio/ogg;codecs=opus',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/aac',
+]);
+
 export function createApiApp(): Express {
   const app = express();
-  app.use(express.json({ limit: '45mb' }));
+  app.use(securityHeadersMiddleware);
+  const rawVerify = (req: Request, _res: Response, buf: Buffer) => {
+    (req as Request & { rawBody?: Buffer }).rawBody = buf;
+  };
+  const jsonDefault1mb = express.json({ limit: '1mb', verify: rawVerify });
+  const jsonAi12mb = express.json({ limit: '12mb', verify: rawVerify });
+  const jsonRestore25mb = express.json({ limit: '25mb', verify: rawVerify });
 
-  app.use(['/api/admin', '/api/ai/admin', '/api/media', '/api/integrations'], (_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqPath = req.path || req.originalUrl || '';
+    if (reqPath === '/api/admin/backups/restore') {
+      return jsonRestore25mb(req, res, next);
+    }
+    if (
+      reqPath === '/api/ai/assistant' ||
+      reqPath === '/api/ai/transcribe' ||
+      reqPath.startsWith('/api/ai/admin/')
+    ) {
+      return jsonAi12mb(req, res, next);
+    }
+    return jsonDefault1mb(req, res, next);
+  });
+
+  const aiPublicLimiter = createRateLimiter({
+    name: 'ai_public',
+    windowMs: 60_000,
+    maxRequests: 35,
+    onLimitExceeded: (info) => {
+      defaultSecurityMonitoring.recordSevereAnomalyBurst({
+        feature: 'aiAssistant',
+        ip: info.ip,
+        reason: `Repeated AI quota abuse bursts (${info.hitsInWindow} req/min) on ${info.route}`,
+      });
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'medium',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `AI public rate limit exceeded (${info.hitsInWindow}/${info.maxRequests}) on ${info.route}.`,
+      });
+    },
+  });
+
+  const checkoutLimiter = createRateLimiter({
+    name: 'checkout',
+    windowMs: 60_000,
+    maxRequests: 20,
+    scopeByAccount: true,
+    onLimitExceeded: (info) => {
+      defaultSecurityMonitoring.recordSevereAnomalyBurst({
+        feature: 'checkoutWrites',
+        ip: info.ip,
+        reason: `Severe checkout burst (${info.hitsInWindow} req/min)`,
+        threshold: 5,
+      });
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'high',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Checkout rate limit exceeded (${info.hitsInWindow}/${info.maxRequests}) on ${info.route}.`,
+      });
+    },
+  });
+
+  const adminMutationLimiter = createRateLimiter({
+    name: 'admin_mutation',
+    windowMs: 60_000,
+    maxRequests: 60,
+    scopeByAccount: true,
+    onLimitExceeded: (info) => {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'high',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Admin endpoint rate limit exceeded on ${info.route}.`,
+      });
+    },
+  });
+
+  const productMutationLimiter = createRateLimiter({
+    name: 'product_mutation',
+    windowMs: 60_000,
+    maxRequests: 40,
+    scopeByAccount: true,
+  });
+
+  const mediaUploadLimiter = createRateLimiter({
+    name: 'media_upload',
+    windowMs: 5 * 60_000,
+    maxRequests: 35,
+    scopeByAccount: true,
+    onLimitExceeded: (info) => {
+      defaultSecurityMonitoring.recordSevereAnomalyBurst({
+        feature: 'mediaUpload',
+        ip: info.ip,
+        reason: `Repeated media upload flood (${info.hitsInWindow} attempts)`,
+      });
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'high',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Media upload rate limit exceeded on ${info.route}.`,
+      });
+    },
+  });
+
+  const authLimiter = createRateLimiter({
+    name: 'auth_sensitive',
+    windowMs: 15 * 60_000,
+    maxRequests: 25,
+    scopeByAccount: true,
+    onLimitExceeded: (info) => {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'auth_failure_burst',
+        severity: 'high',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Authentication burst detected (${info.hitsInWindow} requests in window) on ${info.route}.`,
+      });
+    },
+  });
+
+  const otpLimiter = createRateLimiter({
+    name: 'customer_otp',
+    windowMs: 5 * 60_000,
+    maxRequests: 15,
+    scopeByAccount: true,
+    onLimitExceeded: (info) => {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'high',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Customer verification / OTP rate limit exceeded on ${info.route}.`,
+      });
+    },
+  });
+
+  const recoveryLimiter = createRateLimiter({
+    name: 'account_recovery',
+    windowMs: 15 * 60_000,
+    maxRequests: 10,
+    scopeByAccount: true,
+  });
+
+  const appCheckMiddleware = createAppCheckMiddleware({
+    onRejected: (info) => {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'medium',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Firebase App Check rejected request on ${info.route} (${info.reason}).`,
+      });
+    },
+  });
+
+  app.use(['/api/admin', '/api/ai/admin', '/api/media', '/api/integrations', '/api/customer', '/api/account'], (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     next();
   });
+
+  app.use(['/api/admin', '/api/ai/admin', '/api/media'], adminMutationLimiter);
+  app.use(['/api/orders', '/api/customer', '/api/account', '/api/ai/assistant', '/api/payments', '/api/admin'], appCheckMiddleware);
 
   // Health Check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -268,17 +501,19 @@ export function createApiApp(): Express {
     });
   });
 
-  // Integration Credentials Status (no private server secrets exposed)
-  app.get('/api/integrations/status', (_req: Request, res: Response) => {
+  // Admin-Only Integration Credentials Status (no private server secrets exposed)
+  app.get('/api/integrations/status', async (req: Request, res: Response) => {
+    const caller = await verifyProductAdminCaller(req, res);
+    if (!caller) return;
     res.json(getIntegrationStatus());
   });
 
   // Customer AI Assistant Inquiry Image Upload (validated JPG/PNG/WEBP, max 10MB)
   app.options('/api/ai/assistant/upload-image', mediaCorsMiddleware);
-  app.post('/api/ai/assistant/upload-image', mediaCorsMiddleware, handleCustomerAssistantImageUpload);
+  app.post('/api/ai/assistant/upload-image', requireFeatureEnabled('aiAssistant'), aiPublicLimiter, mediaCorsMiddleware, handleCustomerAssistantImageUpload);
 
   // Server-Side Grounded AI Shopping Assistant (English, Urdu, Roman Urdu + Multimodal Image Analysis)
-  app.post('/api/ai/assistant', async (req: Request, res: Response) => {
+  app.post('/api/ai/assistant', requireFeatureEnabled('aiAssistant'), aiPublicLimiter, async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         message?: string;
@@ -364,10 +599,22 @@ export function createApiApp(): Express {
         return;
       }
 
+      const authHeader = req.headers.authorization || '';
+      const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+      let verifiedCustomerAuth = false;
+      if (bearerMatch) {
+        try {
+          const verifiedUser = await verifyFirebaseIdToken(bearerMatch[1].trim());
+          verifiedCustomerAuth = verifiedUser.emailVerified === true;
+        } catch {
+          verifiedCustomerAuth = false;
+        }
+      }
+
       const catalogList = Array.isArray(body.catalogContext) ? body.catalogContext.slice(0, 60) : [];
       const kbList = Array.isArray(body.knowledgeBase) ? body.knowledgeBase.slice(0, 30) : [];
       const ordersList =
-        body.isAuthenticated && Array.isArray(body.recentOrdersSummary)
+        verifiedCustomerAuth && Array.isArray(body.recentOrdersSummary)
           ? body.recentOrdersSummary.slice(0, 10)
           : [];
       const currentProd =
@@ -420,7 +667,7 @@ STRICT TRUTH & ANTI-HALLUCINATION RULES:
 6. For private order status queries: if "Customer Authenticated" is false, politely ask the customer to sign in first to check their orders.
 7. Keep replies clear, scannable, warm, and helpful.
 
-Customer Authenticated: ${Boolean(body.isAuthenticated)}
+Customer Authenticated: ${verifiedCustomerAuth}
 Official WhatsApp Contact: ${OFFICIAL_WHATSAPP_INTL} (${OFFICIAL_WHATSAPP_LOCAL})
 Official Support Email: ${PUBLIC_SUPPORT_EMAIL}
 Active Shipping & Payment Info: ${JSON.stringify(shippingCfg)}
@@ -485,7 +732,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   });
 
   // Free-tier Neural Text-to-Speech (gemini-3.8-flash-lite-tts -> audio/wav)
-  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+  app.post('/api/ai/tts', requireFeatureEnabled('aiAssistant'), aiPublicLimiter, async (req: Request, res: Response) => {
     try {
       const body = req.body as { text?: string; voiceName?: string };
       const text = typeof body.text === 'string' ? body.text.trim().slice(0, 800) : '';
@@ -494,7 +741,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
         return;
       }
       if (!speechAiClient) {
-        res.status(503).json({ error: 'GEMINI_API_KEY not configured.' });
+        res.status(503).json({ error: 'Speech service unavailable.' });
         return;
       }
 
@@ -541,12 +788,12 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       console.error('AI TTS error:', detail);
-      res.status(500).json({ error: 'Unable to synthesize speech right now.', detail });
+      res.status(500).json({ error: 'Unable to synthesize speech right now.' });
     }
   });
 
   // Free-tier Voice Transcription
-  app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
+  app.post('/api/ai/transcribe', requireFeatureEnabled('aiAssistant'), aiPublicLimiter, async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         audioBase64?: string;
@@ -554,13 +801,22 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
         language?: 'en' | 'ur' | 'roman-ur';
       };
       const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-      const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/webm';
+      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : 'audio/webm';
+      const mimeType = ALLOWED_AUDIO_MIME_TYPES.has(rawMime) ? rawMime : '';
       if (!audioBase64) {
         res.status(400).json({ error: 'Recorded audio is required.' });
         return;
       }
+      if (!mimeType) {
+        res.status(415).json({ error: 'Unsupported audio format.' });
+        return;
+      }
+      if (audioBase64.length > 6_000_000) {
+        res.status(413).json({ error: 'Recorded audio exceeds size limit.' });
+        return;
+      }
       if (!speechAiClient) {
-        res.status(503).json({ error: 'GEMINI_API_KEY not configured.' });
+        res.status(503).json({ error: 'Transcription service unavailable.' });
         return;
       }
 
@@ -594,7 +850,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   });
 
   // Free-tier Fast Semantic Smart Search
-  app.post('/api/ai/smart-search', async (req: Request, res: Response) => {
+  app.post('/api/ai/smart-search', requireFeatureEnabled('aiAssistant'), aiPublicLimiter, async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         query?: string;
@@ -745,27 +1001,39 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
-  // Exclusive Super Admin Session Verification
+  // Four-Admin Session Verification (1 Main Admin + up to 3 Secondary Admins, 8-hour max session)
   app.get('/api/admin/auth/verify', async (req: Request, res: Response) => {
     const authResult = await authenticateProductAdmin(req);
     if ('status' in authResult) {
+      if (authResult.code === 'ADMIN_SESSION_EXPIRED' || authResult.code === 'ADMIN_EMAIL_REQUIRED') {
+        recordSuspiciousAdminSignal({
+          alertType: authResult.code.toLowerCase(),
+          severity: 'medium',
+          summary: `Blocked Admin verification attempt (${authResult.code}).`,
+        });
+      }
       res.status(authResult.status).json({
         authorized: false,
         error: authResult.details,
         code: authResult.code,
-        ...(authResult.diagnostics ? { diagnostics: authResult.diagnostics } : {}),
       });
       return;
     }
     const configStatus = getServerAdminConfigStatus();
+    const isMainAdmin = authResult.caller.isMainAdmin === true;
+    const sessionAgeSec = Math.max(0, Math.floor(Date.now() / 1000) - (authResult.caller.authTime || 0));
     res.json({
       authorized: true,
-      role: 'super_admin',
+      role: authResult.caller.adminRole || (isMainAdmin ? 'main_admin' : 'secondary_admin'),
+      isMainAdmin,
+      maxAdmins: MAX_ADMINS,
+      maxSecondaryAdmins: MAX_SECONDARY_ADMINS,
       uid: authResult.caller.uid,
       email: authResult.caller.email,
       emailVerified: authResult.caller.emailVerified,
       signInProvider: authResult.caller.signInProvider,
-      diagnostics: authResult.diagnostics,
+      authTime: authResult.caller.authTime,
+      sessionAgeSec,
       adminEmail: PRIMARY_ADMIN_EMAIL,
       notificationEmail: ADMIN_NOTIFICATION_EMAIL,
       supportEmail: configStatus.supportEmail,
@@ -773,13 +1041,80 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     });
   });
 
+  // Optional CAPTCHA verification for registration/recovery (only enforced when ENFORCE_SIGNUP_CAPTCHA=true)
+  app.post('/api/auth/verify-captcha', recoveryLimiter, async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { token?: string };
+    const result = await verifyRecaptchaToken({
+      token: body.token,
+      remoteIp: extractClientIp(req),
+    });
+    if (!result.ok) {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'medium',
+        targetPath: '/api/auth/verify-captcha',
+        clientIp: extractClientIp(req),
+        summary: `Signup CAPTCHA challenge rejected (${result.code || 'CAPTCHA_FAILED'}).`,
+      });
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  // Admin Password Reauthentication Check, Immutable Audit Logging & Suspicious Activity Alerts
+  app.post('/api/admin/reauth-check', authLimiter, handleAdminReauthCheck);
+  app.post('/api/admin/audit/event', handleRecordAdminAuditEvent);
+  app.post('/api/admin/audit/failed-login', authLimiter, handleRecordFailedAdminLoginAttempt);
+  app.get('/api/admin/security-alerts', handleGetSecurityAlerts);
+  app.post('/api/admin/security-alerts/:alertId/decision', handleDecideSecurityAlert);
+
+  // Part 3: 90-Day Tamper-Evident Security Logs, Feature Circuit Breakers & Manual Review
+  app.get('/api/admin/security/logs', handleGetSecurityLogs);
+  app.post('/api/admin/security/logs/prune-expired', handlePruneExpiredSecurityLogs);
+  app.get('/api/admin/security/feature-controls', handleGetFeatureControls);
+  app.post('/api/admin/security/feature-controls', handleUpdateFeatureControl);
+  app.post('/api/admin/security/run-review-snapshot', handleManualSecurityReviewSnapshot);
+
+  // Part 3: Daily Backup Metadata (30-Day Retention), Snapshot Export & 10-Step Main-Admin Protected Restore
+  app.get('/api/admin/backups', handleListBackups);
+  app.post('/api/admin/backups/export', handleExportBackupSnapshot);
+  app.post('/api/admin/backups/restore', handleMainAdminRestoreBackup);
+  app.post('/api/cron/daily-backup', recoveryLimiter, handleDailyBackupCronHook);
+
+  // Admin Account Deletion Governance & Customer Data Export Logging
+  app.get('/api/admin/deletion-requests', handleAdminListDeletionRequests);
+  app.post('/api/admin/deletion-requests/:requestId/decision', handleAdminDecideDeletionRequest);
+  app.post('/api/admin/deletion-requests/:requestId/execute', handleMainAdminExecuteDeletionRequest);
+  app.post('/api/admin/customers/export', handleAdminExportCustomers);
+
+  // Customer Second-Step Verification & 7-Day Verified Session Routes (Never applied to Admin Login)
+  app.post('/api/customer/auth/challenge/start', otpLimiter, handleStartCustomerVerificationChallenge);
+  app.post('/api/customer/auth/challenge/verify', otpLimiter, handleVerifyCustomerChallenge);
+  app.get('/api/customer/auth/session', authLimiter, handleGetCustomerVerificationSession);
+  app.post('/api/customer/auth/logout', handleCustomerVerificationLogout);
+
+  // Customer Account Deletion Request Routes
+  app.post('/api/account/deletion-request', recoveryLimiter, handleCustomerSubmitDeletionRequest);
+  app.get('/api/account/deletion-request', authLimiter, handleCustomerGetDeletionStatus);
+
+  // Customer Pre-Processing Order Modification & Cancellation Routes
+  app.post('/api/orders/:orderId/customer-update', requireFeatureEnabled('orderCustomerMutations'), checkoutLimiter, handleCustomerOrderUpdate);
+  app.post('/api/orders/:orderId/customer-cancel', requireFeatureEnabled('orderCustomerMutations'), checkoutLimiter, handleCustomerOrderCancel);
+
+  // Four-Admin Team Governance Routes
+  app.get('/api/admin/team', handleGetAdminTeam);
+  app.post('/api/admin/team/requests', handleCreateAdminRequest);
+  app.post('/api/admin/team/requests/:requestId/decision', handleDecideAdminRequest);
+  app.post('/api/admin/team/members/remove', handleRemoveSecondaryAdmin);
+
   // Server-Side Authenticated Admin Product Management Routes
   app.get('/api/admin/products/diagnostics', handleGetAdminProductDiagnostics);
-  app.post('/api/admin/products', handleCreateAdminProduct);
-  app.put('/api/admin/products/:id', handleUpdateAdminProduct);
-  app.delete('/api/admin/products/:id', handleDeleteAdminProduct);
-  app.post('/api/admin/products/:id/approve', handleApproveAdminProduct);
-  app.post('/api/admin/products/:id/publish', handlePublishAdminProduct);
+  app.post('/api/admin/products', productMutationLimiter, handleCreateAdminProduct);
+  app.put('/api/admin/products/:id', productMutationLimiter, handleUpdateAdminProduct);
+  app.delete('/api/admin/products/:id', productMutationLimiter, handleDeleteAdminProduct);
+  app.post('/api/admin/products/:id/approve', productMutationLimiter, handleApproveAdminProduct);
+  app.post('/api/admin/products/:id/publish', productMutationLimiter, handlePublishAdminProduct);
   app.get('/api/admin/products/:id', handleGetAdminProduct);
 
   // Server-Side Authenticated Admin AI Product Assistant Routes
@@ -796,8 +1131,8 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
 
   // Server-Side Authenticated Streaming Media Upload, Cleanup & Serving Routes
   app.options('/api/media/*', mediaCorsMiddleware);
-  app.post('/api/media/upload', mediaCorsMiddleware, handleMediaUpload);
-  app.post('/api/media/upload-chunk', mediaCorsMiddleware, handleMediaChunkUpload);
+  app.post('/api/media/upload', requireFeatureEnabled('mediaUpload'), mediaUploadLimiter, mediaCorsMiddleware, handleMediaUpload);
+  app.post('/api/media/upload-chunk', requireFeatureEnabled('mediaUpload'), mediaUploadLimiter, mediaCorsMiddleware, handleMediaChunkUpload);
   app.delete('/api/media/upload-chunk/:uploadId', mediaCorsMiddleware, handleCancelChunkUpload);
   app.post('/api/media/check-duplicate', mediaCorsMiddleware, handleCheckDuplicateMedia);
   app.post('/api/media/cleanup', mediaCorsMiddleware, handleMediaCleanup);
@@ -805,11 +1140,22 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.get('/api/media/list', mediaCorsMiddleware, handleListMedia);
   app.use('/media', createMediaServingRouter());
 
-  // Server-side Checkout Validation & Idempotency Guard
-  app.post('/api/orders/validate-checkout', (req: Request, res: Response) => {
-    const body = req.body as {
+  // Server-side Authoritative Checkout Validation & Idempotency Guard (Verified Customer Sessions Only - Guest Checkout Disabled)
+  app.post('/api/orders/validate-checkout', requireFeatureEnabled('checkoutWrites'), checkoutLimiter, async (req: Request, res: Response) => {
+    const auth = await authenticateVerifiedCustomerSession(req);
+    if ('status' in auth) {
+      res.status(auth.status).json({
+        verified: false,
+        code: auth.code,
+        error: auth.details,
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
       idempotencyKey?: string;
-      items?: Array<{ productId: string; unitPrice: number; quantity: number }>;
+      items?: Array<{ productId: string; unitPrice?: number; quantity: number }>;
+      couponCode?: string;
       discountAmount?: number;
       loyaltyRedeemed?: number;
       deliveryCharges?: number;
@@ -820,36 +1166,52 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       if (now - ts > 60_000) recentOrderNonces.delete(k);
     }
 
-    if (body.idempotencyKey) {
-      if (recentOrderNonces.has(body.idempotencyKey)) {
+    if (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) {
+      const scopedNonce = `${auth.caller.uid}:${body.idempotencyKey.trim().slice(0, 128)}`;
+      if (recentOrderNonces.has(scopedNonce)) {
         res
           .status(409)
           .json({ error: 'Duplicate order submission blocked. Your previous request is already being processed.' });
         return;
       }
-      recentOrderNonces.set(body.idempotencyKey, now);
+      if (recentOrderNonces.size >= MAX_ORDER_NONCES) {
+        const oldestKey = recentOrderNonces.keys().next().value;
+        if (oldestKey) recentOrderNonces.delete(oldestKey);
+      }
+      recentOrderNonces.set(scopedNonce, now);
     }
 
-    if (!Array.isArray(body.items) || body.items.length === 0) {
-      res.status(400).json({ error: 'Cart is empty.' });
+    if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 100) {
+      res.status(400).json({ error: 'Cart is empty or exceeds maximum item count.' });
       return;
     }
 
     for (const item of body.items) {
-      const qty = Number(item.quantity);
-      const price = Number(item.unitPrice);
-      if (!Number.isFinite(qty) || qty < 1 || qty > 500 || !Number.isFinite(price) || price < 0) {
-        res.status(400).json({ error: 'Invalid item quantity or pricing.' });
+      const qty = Number(item?.quantity);
+      if (!item?.productId || !Number.isFinite(qty) || qty < 1 || qty > 500) {
+        res.status(400).json({ error: 'Invalid item quantity or product reference.' });
         return;
       }
     }
 
-    const breakdown = calculateCheckoutBreakdown(
-      body.items,
-      Number(body.discountAmount || 0),
-      Number(body.loyaltyRedeemed || 0)
-    );
+    const authoritative = await validateAuthoritativeCheckout({
+      items: body.items,
+      couponCode: typeof body.couponCode === 'string' ? body.couponCode : '',
+      clientDiscountAmount: Number(body.discountAmount || 0),
+      clientLoyaltyRedeemed: Number(body.loyaltyRedeemed || 0),
+      idToken: auth.caller.idToken,
+    });
 
+    if (!authoritative.ok) {
+      res.status(authoritative.status).json({
+        verified: false,
+        code: authoritative.code,
+        error: authoritative.error,
+      });
+      return;
+    }
+
+    const breakdown = authoritative.breakdown;
     res.json({
       verified: true,
       totalUnits: breakdown.totalUnits,
@@ -889,10 +1251,21 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     });
   });
 
-  // Modular Payment Gateway Initiation Module
-  app.post('/api/payments/initiate', (req: Request, res: Response) => {
-    const body = req.body as { paymentMethod?: string; orderNumber?: string; amount?: number };
-    const method = body.paymentMethod || 'COD';
+  // Modular Payment Gateway Initiation Module (Verified Customer Sessions Only)
+  app.post('/api/payments/initiate', requireFeatureEnabled('checkoutWrites'), checkoutLimiter, async (req: Request, res: Response) => {
+    const auth = await authenticateVerifiedCustomerSession(req);
+    if ('status' in auth) {
+      res.status(auth.status).json({
+        enabled: false,
+        code: auth.code,
+        error: auth.details,
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { paymentMethod?: string; orderNumber?: string; amount?: number };
+    const method = typeof body.paymentMethod === 'string' && body.paymentMethod.trim() ? body.paymentMethod.trim() : 'COD';
+    const orderNumber = typeof body.orderNumber === 'string' ? body.orderNumber.trim().slice(0, 64) : undefined;
     const status = getIntegrationStatus();
 
     if (method === 'COD') {
@@ -958,7 +1331,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       configured: true,
       mode: 'live',
       paymentStatus: 'PendingVerification',
-      orderNumber: body.orderNumber,
+      orderNumber,
       message: `${gw.name} session initialized. Awaiting verified gateway callback before marking Paid.`,
     });
   });
@@ -987,7 +1360,9 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     receivedAt: string;
   }> = [];
 
-  app.get('/api/whatsapp/collection-updates', (_req: Request, res: Response) => {
+  app.get('/api/whatsapp/collection-updates', async (req: Request, res: Response) => {
+    const caller = await verifyProductAdminCaller(req, res);
+    if (!caller) return;
     const configured = Boolean(
       process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
     );
@@ -1001,6 +1376,26 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/whatsapp/webhook', (req: Request, res: Response) => {
     if (!process.env.WHATSAPP_ACCESS_TOKEN || !process.env.WHATSAPP_PHONE_NUMBER_ID) {
       res.status(503).json({ configured: false, error: 'WhatsApp Cloud API credentials not configured.' });
+      return;
+    }
+
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+    const sigHeader =
+      typeof req.headers['x-hub-signature-256'] === 'string'
+        ? req.headers['x-hub-signature-256']
+        : undefined;
+    const sigCheck = verifyWhatsAppWebhookSignature(
+      rawBody,
+      sigHeader,
+      process.env.WHATSAPP_APP_SECRET
+    );
+    if (!sigCheck.valid) {
+      const status = process.env.WHATSAPP_APP_SECRET ? 401 : 503;
+      res.status(status).json({
+        success: false,
+        code: status === 503 ? 'WEBHOOK_SECRET_NOT_CONFIGURED' : 'INVALID_WEBHOOK_SIGNATURE',
+        error: 'Webhook signature verification failed.',
+      });
       return;
     }
 
@@ -1121,34 +1516,65 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       );
   });
 
-  // Strict JSON 404 & Error Boundary for all /api/* routes (prevents SPA HTML leakage)
-  app.use('/api', (req: Request, res: Response) => {
+  // Strict JSON 404 & Sanitized Error Boundary for all /api/* routes (prevents SPA HTML & stack/path leakage)
+  app.use('/api', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.status(404).json({
       success: false,
       ok: false,
-      message: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      message: 'Requested API endpoint not found.',
       errorCode: 'API_ROUTE_NOT_FOUND',
       error: {
         code: 'API_ROUTE_NOT_FOUND',
-        details: `No API handler registered for ${req.method} ${req.originalUrl}`,
+        details: 'Requested API endpoint not found.',
       },
     });
   });
 
-  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const errObj = (err && typeof err === 'object' ? err : {}) as {
+      type?: string;
+      status?: number;
+      statusCode?: number;
+      message?: string;
+    };
+    const isPayloadTooLarge =
+      errObj.type === 'entity.too.large' || errObj.status === 413 || errObj.statusCode === 413;
+    if (isPayloadTooLarge) {
+      if (res.headersSent) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.status(413).json({
+        success: false,
+        ok: false,
+        message: 'Request payload exceeds the allowed size limit for this endpoint.',
+        errorCode: 'PAYLOAD_TOO_LARGE',
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          details: 'Request payload exceeds the allowed size limit for this endpoint.',
+        },
+      });
+      return;
+    }
+
     const details = err instanceof Error ? err.message : 'Unexpected API error.';
     console.error('[API Error]', details);
+    void defaultSecurityMonitoring.raiseAlert({
+      triggerType: 'critical_system_error',
+      severity: 'high',
+      targetPath: req.path || '/api',
+      clientIp: extractClientIp(req),
+      summary: `API internal error boundary triggered on ${req.path || '/api'}: ${details}`,
+    });
     if (res.headersSent) return;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.status(500).json({
       success: false,
       ok: false,
-      message: details,
+      message: 'An unexpected server error occurred. Please try again.',
       errorCode: 'INTERNAL_SERVER_ERROR',
       error: {
         code: 'INTERNAL_SERVER_ERROR',
-        details,
+        details: 'An unexpected server error occurred. Please try again.',
       },
     });
   });
