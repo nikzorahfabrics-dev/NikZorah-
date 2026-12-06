@@ -206,7 +206,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     user,
     authReady,
     isSuperAdmin,
-    adminSessionExpired,
     customerVerifiedSession,
     refreshCustomerVerificationSession,
     refreshAuthUser,
@@ -441,7 +440,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   useEffect(() => {
     if (!authReady || !user) return;
     if (isAdminRedirect) {
-      if (isSuperAdmin && user.emailVerified && !adminSessionExpired) {
+      if (isSuperAdmin && user.emailVerified) {
         navigate(redirectPath, { replace: true });
       }
       return;
@@ -454,7 +453,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     user,
     isAdminRedirect,
     isSuperAdmin,
-    adminSessionExpired,
     customerVerifiedSession.checked,
     customerVerifiedSession.verified,
     navigate,
@@ -1452,13 +1450,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               <p className="font-semibold text-[#1E242B] dark:text-white">
                 {isUr ? 'محفوظ ایڈمن سائن ان' : 'Protected Admin Sign-In (Separate Flow)'}
               </p>
-              {adminSessionExpired && (
-                <p className="text-amber-700 dark:text-amber-300 font-semibold">
-                  {isUr
-                    ? 'آپ کا 8 گھنٹے کا ایڈمن سیشن ختم ہو چکا ہے۔ جاری رکھنے کے لیے دوبارہ سائن ان کریں۔'
-                    : 'Your 8-hour Admin session expired. Please sign in again to continue.'}
-                </p>
-              )}
               <p className="text-[#475569] dark:text-[#CBD5E1] leading-relaxed">
                 {user && !isSuperAdmin ? (
                   isUr ? (

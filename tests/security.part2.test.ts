@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -23,13 +24,12 @@ import {
   trackFailedAdminLoginSignal,
 } from '../server/adminAuditService.js';
 import {
-  isAdminSessionWithinMaxAge,
+  firebaseConfig,
   verifyRecentAdminReauth,
   type VerifiedFirebaseUser,
 } from '../server/aiProductAssistant.js';
 import {
   ADMIN_REAUTH_MAX_AGE_SEC,
-  ADMIN_SESSION_MAX_AGE_SEC,
   CUSTOMER_LOCKOUT_FIRST_MS,
   CUSTOMER_LOCKOUT_SECOND_MS,
   CUSTOMER_VERIFIED_SESSION_TTL_MS,
@@ -578,12 +578,105 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     if (!priceTamper.ok) assert.equal(priceTamper.code, 'PRICE_TAMPERING_DETECTED');
   });
 
-  await t.test('11. Admin 8-hour session expiry & 120s reauth gate sensitive operations & deletion execution', () => {
+  await t.test('11. Authenticated Admins stay signed in past 8h (24h / 7d) without timeout while RBAC & 120s destructive reauth remain enforced', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
-    assert.equal(isAdminSessionWithinMaxAge(nowSec - 3600, nowSec), true);
-    assert.equal(isAdminSessionWithinMaxAge(nowSec - (ADMIN_SESSION_MAX_AGE_SEC + 10), nowSec), false);
 
-    // Reauthentication must be <= 120s
+    // Live /api/admin/auth/verify check with signed RS256 Firebase ID tokens whose auth_time is > 8 hours old
+    const testKid = 'part2-admin-session-kid';
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const origProjectId = firebaseConfig.projectId;
+    const projectId = origProjectId || 'test-project';
+    firebaseConfig.projectId = projectId;
+    const origFetch = globalThis.fetch;
+
+    const signToken = (claims: {
+      uid: string;
+      email: string;
+      emailVerified?: boolean;
+      authTime: number;
+      expOffsetSec?: number;
+    }): string => {
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: testKid, typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          aud: projectId,
+          iss: `https://securetoken.google.com/${projectId}`,
+          sub: claims.uid,
+          email: claims.email,
+          email_verified: claims.emailVerified ?? true,
+          iat: nowSec - 10,
+          auth_time: claims.authTime,
+          exp: nowSec + (claims.expOffsetSec ?? 3600),
+          firebase: { sign_in_provider: 'password' },
+        })
+      ).toString('base64url');
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${header}.${payload}`);
+      signer.end();
+      return `${header}.${payload}.${signer.sign(privateKey).toString('base64url')}`;
+    };
+
+    try {
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (rawUrl.startsWith('https://www.googleapis.com/robot/v1/metadata/x509/')) {
+          return new Response(JSON.stringify({ [testKid]: publicKey }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=3600' },
+          });
+        }
+        return origFetch(input, init);
+      }) as typeof globalThis.fetch;
+
+      // Main Admin signed in 10 hours ago, 24 hours ago, and 7 days ago -> still authorized with no 8-hour limit
+      for (const ageHours of [10, 24, 24 * 7]) {
+        const longSessionToken = signToken({
+          uid: 'main_admin_uid',
+          email: PRIMARY_ADMIN_EMAIL,
+          authTime: nowSec - ageHours * 3600,
+        });
+        const resp = await origFetch(`${baseUrl}/api/admin/auth/verify`, {
+          headers: { Authorization: `Bearer ${longSessionToken}` },
+        });
+        assert.equal(resp.status, 200, `Expected Admin session aged ${ageHours}h to remain valid`);
+        const body = (await resp.json()) as { authorized?: boolean; isMainAdmin?: boolean; code?: string };
+        assert.equal(body.authorized, true);
+        assert.equal(body.isMainAdmin, true);
+        assert.notEqual(body.code, 'ADMIN_SESSION_EXPIRED');
+      }
+
+      // Security remains strict: non-admin email with any session age is rejected (403)
+      const nonAdminToken = signToken({
+        uid: 'customer_uid',
+        email: 'customer@example.com',
+        authTime: nowSec - 60,
+      });
+      const nonAdminResp = await origFetch(`${baseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${nonAdminToken}` },
+      });
+      assert.equal(nonAdminResp.status, 403);
+
+      // Security remains strict: revoked/expired token is rejected (401)
+      const expiredJwtToken = signToken({
+        uid: 'main_admin_uid',
+        email: PRIMARY_ADMIN_EMAIL,
+        authTime: nowSec - 60,
+        expOffsetSec: -120,
+      });
+      const expiredJwtResp = await origFetch(`${baseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${expiredJwtToken}` },
+      });
+      assert.equal(expiredJwtResp.status, 401);
+    } finally {
+      globalThis.fetch = origFetch;
+      firebaseConfig.projectId = origProjectId;
+    }
+
+    // Destructive operation reauthentication must still be <= 120s
     assert.equal(verifyRecentAdminReauth({ authTime: nowSec - 30 }, ADMIN_REAUTH_MAX_AGE_SEC, nowSec).ok, true);
     const staleReauth = verifyRecentAdminReauth({ authTime: nowSec - 180 }, ADMIN_REAUTH_MAX_AGE_SEC, nowSec);
     assert.equal(staleReauth.ok, false);

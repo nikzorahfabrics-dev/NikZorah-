@@ -8,7 +8,6 @@ export const MAX_ADMINS = 4;
 export const MAX_SECONDARY_ADMINS = 3;
 
 export const CUSTOMER_VERIFIED_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-export const ADMIN_SESSION_MAX_AGE_SEC = 8 * 60 * 60;
 export const ADMIN_REAUTH_MAX_AGE_SEC = 120;
 export const OTP_MAX_SEND_ATTEMPTS = 3;
 export const OTP_CHALLENGE_TTL_MS = 30 * 1000;

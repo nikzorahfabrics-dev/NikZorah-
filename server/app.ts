@@ -1018,11 +1018,11 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
-  // Four-Admin Session Verification (1 Main Admin + up to 3 Secondary Admins, 8-hour max session)
+  // Four-Admin Session Verification (1 Main Admin + up to 3 Secondary Admins)
   app.get('/api/admin/auth/verify', async (req: Request, res: Response) => {
     const authResult = await authenticateProductAdmin(req);
     if ('status' in authResult) {
-      if (authResult.code === 'ADMIN_SESSION_EXPIRED' || authResult.code === 'ADMIN_EMAIL_REQUIRED') {
+      if (authResult.code === 'ADMIN_EMAIL_REQUIRED') {
         recordSuspiciousAdminSignal({
           alertType: authResult.code.toLowerCase(),
           severity: 'medium',
@@ -1038,7 +1038,6 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
     const configStatus = getServerAdminConfigStatus();
     const isMainAdmin = authResult.caller.isMainAdmin === true;
-    const sessionAgeSec = Math.max(0, Math.floor(Date.now() / 1000) - (authResult.caller.authTime || 0));
     res.json({
       authorized: true,
       role: authResult.caller.adminRole || (isMainAdmin ? 'main_admin' : 'secondary_admin'),
@@ -1050,7 +1049,6 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       emailVerified: authResult.caller.emailVerified,
       signInProvider: authResult.caller.signInProvider,
       authTime: authResult.caller.authTime,
-      sessionAgeSec,
       adminEmail: PRIMARY_ADMIN_EMAIL,
       notificationEmail: ADMIN_NOTIFICATION_EMAIL,
       supportEmail: configStatus.supportEmail,

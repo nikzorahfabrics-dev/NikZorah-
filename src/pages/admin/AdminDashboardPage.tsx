@@ -187,7 +187,6 @@ export const AdminDashboardPage: React.FC = () => {
 
   const [serverVerifyState, setServerVerifyState] = useState<'idle' | 'verifying' | 'verified' | 'denied'>('idle');
   const [serverVerifyError, setServerVerifyError] = useState<string | null>(null);
-  const [serverVerifyCode, setServerVerifyCode] = useState<string | null>(null);
   const [serverVerifyInfo, setServerVerifyInfo] = useState<{
     uid: string;
     email: string;
@@ -296,7 +295,6 @@ export const AdminDashboardPage: React.FC = () => {
     if (!user || !isAnyStaff) {
       setServerVerifyState('idle');
       setServerVerifyError(null);
-      setServerVerifyCode(null);
       setServerVerifyInfo(null);
       return;
     }
@@ -336,7 +334,6 @@ export const AdminDashboardPage: React.FC = () => {
           data.authorized === true &&
           data.emailVerified === true
         ) {
-          setServerVerifyCode(null);
           setServerVerifyInfo({
             uid: String(data.uid || user.uid),
             email: String(data.email || user.email || PRIMARY_ADMIN_EMAIL),
@@ -348,7 +345,6 @@ export const AdminDashboardPage: React.FC = () => {
           });
           setServerVerifyState('verified');
         } else {
-          setServerVerifyCode(data.code || null);
           setServerVerifyError(
             data.error ||
               `Server authorization denied for ${user.email || user.uid}. Only authorized NikZorah Admin accounts are permitted.`
@@ -357,7 +353,6 @@ export const AdminDashboardPage: React.FC = () => {
         }
       } catch (err) {
         if (cancelled) return;
-        setServerVerifyCode(null);
         setServerVerifyError(
           err instanceof Error ? err.message : 'Unable to verify Admin session with backend API.'
         );
@@ -805,15 +800,11 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="space-y-2">
             {user && (
               <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300 font-mono-tabular">
-                {serverVerifyCode === 'ADMIN_SESSION_EXPIRED' ? '401 Session Expired' : '403 Forbidden'}
+                403 Forbidden
               </span>
             )}
             <h1 className="text-2xl font-semibold text-[#1E242B] dark:text-white">
-              {serverVerifyCode === 'ADMIN_SESSION_EXPIRED'
-                ? isUr
-                  ? 'ایڈمن سیشن کی میعاد ختم ہو گئی (8 گھنٹے)'
-                  : 'Admin Session Expired (8h Limit)'
-                : user
+              {user
                 ? isUr
                   ? 'ایڈمن پینل تک رسائی ممنوع ہے'
                   : 'Admin Access Denied'
@@ -824,11 +815,7 @@ export const AdminDashboardPage: React.FC = () => {
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF] leading-relaxed">
               {isServerDenied ? (
                 <span>
-                  {serverVerifyCode === 'ADMIN_SESSION_EXPIRED'
-                    ? isUr
-                      ? 'آپ کا ایڈمن لاگ ان سیشن 8 گھنٹے کی سیکیورٹی حد سے تجاوز کر گیا ہے۔ جاری رکھنے کے لیے سائن آؤٹ کر کے دوبارہ سائن ان کریں۔'
-                      : 'Your Admin session exceeded the 8-hour security window. Please sign out and sign in again via Admin Login to continue.'
-                    : serverVerifyError || 'Server authorization rejected this Admin session.'}
+                  {serverVerifyError || 'Server authorization rejected this Admin session.'}
                 </span>
               ) : isUnverifiedUser ? (
                 isUr ? (

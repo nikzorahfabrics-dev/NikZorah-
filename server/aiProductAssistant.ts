@@ -24,7 +24,6 @@ import type { AiProductJobStatus } from '../src/types/nikzorah';
 import {
   ADMIN_NOTIFICATION_EMAIL,
   ADMIN_REAUTH_MAX_AGE_SEC,
-  ADMIN_SESSION_MAX_AGE_SEC,
   MAX_ADMINS,
   MAX_SECONDARY_ADMINS,
   PRIMARY_ADMIN_EMAIL,
@@ -342,15 +341,6 @@ export async function authenticateVerifiedUser(
   return { ok: true, caller };
 }
 
-export function isAdminSessionWithinMaxAge(
-  authTimeSec: number,
-  nowSec: number = Math.floor(Date.now() / 1000),
-  maxAgeSec: number = ADMIN_SESSION_MAX_AGE_SEC
-): boolean {
-  if (!Number.isFinite(authTimeSec) || authTimeSec <= 0) return false;
-  return nowSec - authTimeSec <= maxAgeSec;
-}
-
 export function verifyRecentAdminReauth(
   caller: Pick<VerifiedFirebaseUser, 'authTime'>,
   maxAgeSec: number = ADMIN_REAUTH_MAX_AGE_SEC,
@@ -421,17 +411,6 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
       status: 403,
       code: 'ADMIN_EMAIL_REQUIRED',
       details: 'Access denied. Administrator privileges required.',
-    };
-  }
-
-  // Enforce strict 8-hour Admin session expiration server-side
-  if (!isAdminSessionWithinMaxAge(caller.authTime)) {
-    console.warn('[ADMIN_SESSION_EXPIRED]', { uid: caller.uid });
-    return {
-      ok: false,
-      status: 401,
-      code: 'ADMIN_SESSION_EXPIRED',
-      details: 'Admin session exceeded the 8-hour security limit. Please sign in again.',
     };
   }
 

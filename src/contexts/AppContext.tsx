@@ -151,7 +151,6 @@ interface AppContextValue {
   isMainAdmin: boolean;
   isSuperAdmin: boolean;
   serverAdminVerified: boolean;
-  adminSessionExpired: boolean;
   isAnyStaff: boolean;
   hasStaffPermission: (roles: StaffRoleType[]) => boolean;
   isApprovedWholesale: boolean;
@@ -232,7 +231,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     authorized: boolean;
     isMainAdmin: boolean;
   } | null>(null);
-  const [adminSessionExpired, setAdminSessionExpired] = useState(false);
   const [customerVerifiedSession, setCustomerVerifiedSession] =
     useState<CustomerVerifiedSessionState>({
       checked: false,
@@ -483,7 +481,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPrivateProfile(null);
         setStaffRole(null);
         setServerAdminStatus(null);
-        setAdminSessionExpired(false);
         setCustomerVerifiedSession({ checked: true, verified: false });
         return;
       }
@@ -511,7 +508,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPrivateProfile(null);
           setStaffRole(null);
           setServerAdminStatus(null);
-          setAdminSessionExpired(false);
           setCustomerVerifiedSession({ checked: true, verified: false });
           return;
         }
@@ -639,7 +635,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) {
       setServerAdminStatus(null);
-      setAdminSessionExpired(false);
       return;
     }
 
@@ -666,7 +661,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         if (!resp.ok) {
           if (!cancelled) {
-            setAdminSessionExpired(resp.status === 401 && data.code === 'ADMIN_SESSION_EXPIRED');
             setServerAdminStatus({
               uid: user.uid,
               authorized: false,
@@ -676,7 +670,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         if (!cancelled) {
-          setAdminSessionExpired(false);
           setServerAdminStatus({
             uid: user.uid,
             authorized: data.authorized === true,
@@ -685,7 +678,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } catch {
         if (!cancelled) {
-          setAdminSessionExpired(false);
           setServerAdminStatus((prev) =>
             prev && prev.uid === user.uid
               ? prev
@@ -1090,7 +1082,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }).catch(() => {});
     await signOut(auth);
     setCustomerVerifiedSession({ checked: true, verified: false });
-    setAdminSessionExpired(false);
     showToast(language === 'ur' ? 'آپ سائن آؤٹ ہو چکے ہیں' : 'Signed out successfully', 'info');
   };
 
@@ -1202,7 +1193,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isMainAdmin,
       isSuperAdmin,
       serverAdminVerified,
-      adminSessionExpired,
       isAnyStaff,
       hasStaffPermission,
       isApprovedWholesale,
@@ -1267,7 +1257,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isMainAdmin,
       isSuperAdmin,
       serverAdminVerified,
-      adminSessionExpired,
       isAnyStaff,
       isApprovedWholesale,
       isApprovedReseller,
