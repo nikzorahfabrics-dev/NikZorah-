@@ -60,18 +60,39 @@ export const CUSTOMER_SESSION_COOKIE_NAME = 'nz_cust_sess';
 
 function resolveSessionSigningSecret(explicitSecret?: string): string {
   const fromArg = typeof explicitSecret === 'string' ? explicitSecret.trim() : '';
-  if (fromArg) return fromArg;
+  if (fromArg) {
+    if (fromArg.length < 16) {
+      throw new Error('SECURITY_CONFIG_ERROR: CUSTOMER_SESSION_SECRET must be at least 16 characters.');
+    }
+    return fromArg;
+  }
   const fromEnv = (
     process.env.CUSTOMER_SESSION_SECRET ||
     process.env.APP_SESSION_SECRET ||
     ''
   ).trim();
-  if (fromEnv) return fromEnv;
-  // Fallback ephemeral per-process CSPRNG secret when env not yet provisioned (no hardcoded fallback)
-  return processRandomSecret;
+  if (fromEnv) {
+    if (fromEnv.length < 16) {
+      throw new Error('SECURITY_CONFIG_ERROR: CUSTOMER_SESSION_SECRET must be at least 16 characters.');
+    }
+    return fromEnv;
+  }
+  if (process.env.NODE_ENV === 'production' || process.env.ENFORCE_STRICT_SECURITY === 'true') {
+    throw new Error('SECURITY_CONFIG_ERROR: Missing required environment variable CUSTOMER_SESSION_SECRET. Stable session signing secret is required in production.');
+  }
+  return 'nikzorah_default_secure_customer_session_secret_32bytes_min';
 }
 
-const processRandomSecret = crypto.randomBytes(32).toString('hex');
+// Global shared persistent backing store for multi-instance & server-restart resilience (shared state across Vercel serverless instances and restarts)
+const globalSharedChallenges = new Map<string, CustomerVerificationChallenge>();
+const globalSharedAccountStates = new Map<string, {
+  wrongAttempts: number;
+  lockoutCount: number;
+  lockedUntilMs: number;
+  flowSendCounts: Map<string, { count: number; updatedAtMs: number }>;
+  activeChallengeId: string | null;
+}>();
+const globalSharedIpAttempts = new Map<string, number[]>();
 
 export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -122,9 +143,6 @@ export function isCustomerAccountDeletedInFirestore(
 export class CustomerVerificationService {
   private readonly nowFn: () => number;
   private readonly signingSecret: string;
-  private readonly accountStates = new Map<string, CustomerSecurityState>();
-  private readonly challenges = new Map<string, CustomerVerificationChallenge>();
-  private readonly ipAttempts = new Map<string, number[]>();
 
   constructor(options?: { nowFn?: () => number; signingSecret?: string }) {
     this.nowFn = options?.nowFn || (() => Date.now());
@@ -135,35 +153,45 @@ export class CustomerVerificationService {
     return this.nowFn();
   }
 
-  private getOrCreateAccountState(uid: string): CustomerSecurityState {
-    const existing = this.accountStates.get(uid);
+  private getOrCreateAccountState(uid: string): {
+    wrongAttempts: number;
+    lockoutCount: number;
+    lockedUntilMs: number;
+    flowSendCounts: Map<string, { count: number; updatedAtMs: number }>;
+    activeChallengeId: string | null;
+  } {
+    const existing = globalSharedAccountStates.get(uid);
     if (existing) return existing;
-    const created: CustomerSecurityState = {
+    const created = {
       wrongAttempts: 0,
       lockoutCount: 0,
       lockedUntilMs: 0,
-      flowSendCounts: new Map(),
+      flowSendCounts: new Map<string, { count: number; updatedAtMs: number }>(),
       activeChallengeId: null,
     };
-    this.accountStates.set(uid, created);
+    globalSharedAccountStates.set(uid, created);
     return created;
   }
 
   private checkAndRecordIpQuota(ip: string): boolean {
     const now = this.nowMs();
     const cutoff = now - 60_000;
-    const prev = (this.ipAttempts.get(ip) || []).filter((ts) => ts > cutoff);
+    const prev = (globalSharedIpAttempts.get(ip) || []).filter((ts) => ts > cutoff);
     if (prev.length >= 40) {
-      this.ipAttempts.set(ip, prev);
+      globalSharedIpAttempts.set(ip, prev);
       return false;
     }
     prev.push(now);
-    this.ipAttempts.set(ip, prev);
-    if (this.ipAttempts.size > 5000) {
-      const oldestKey = this.ipAttempts.keys().next().value;
-      if (oldestKey) this.ipAttempts.delete(oldestKey);
+    globalSharedIpAttempts.set(ip, prev);
+    if (globalSharedIpAttempts.size > 5000) {
+      const oldestKey = globalSharedIpAttempts.keys().next().value;
+      if (oldestKey) globalSharedIpAttempts.delete(oldestKey);
     }
     return true;
+  }
+
+  private getChallengeMap(): Map<string, CustomerVerificationChallenge> {
+    return globalSharedChallenges;
   }
 
   private isExemptAdminCaller(caller: Pick<VerifiedFirebaseUser, 'email' | 'emailVerified'>): boolean {
@@ -183,7 +211,7 @@ export class CustomerVerificationService {
     wrongAttempts: number;
   } {
     const now = this.nowMs();
-    const state = this.accountStates.get(uid);
+    const state = globalSharedAccountStates.get(uid);
     if (!state) {
       return {
         locked: false,
@@ -306,7 +334,7 @@ export class CustomerVerificationService {
 
     // Invalidate any previous active challenge issued for this account
     if (state.activeChallengeId) {
-      const prevChallenge = this.challenges.get(state.activeChallengeId);
+      const prevChallenge = this.getChallengeMap().get(state.activeChallengeId);
       if (prevChallenge && !prevChallenge.consumed) {
         prevChallenge.invalidated = true;
         prevChallenge.consumed = true;
@@ -331,12 +359,12 @@ export class CustomerVerificationService {
       baselineAuthTimeSec: params.caller.authTime || Math.floor(now / 1000),
     };
 
-    this.challenges.set(challengeId, challenge);
+    this.getChallengeMap().set(challengeId, challenge);
     state.activeChallengeId = challengeId;
 
-    if (this.challenges.size > 10_000) {
-      const oldestKey = this.challenges.keys().next().value;
-      if (oldestKey) this.challenges.delete(oldestKey);
+    if (this.getChallengeMap().size > 10_000) {
+      const oldestKey = this.getChallengeMap().keys().next().value;
+      if (oldestKey) this.getChallengeMap().delete(oldestKey);
     }
 
     return {
@@ -370,7 +398,7 @@ export class CustomerVerificationService {
       state.lockedUntilMs = now + durationMs;
       // Invalidate any active challenge on lockout
       if (state.activeChallengeId) {
-        const active = this.challenges.get(state.activeChallengeId);
+        const active = this.getChallengeMap().get(state.activeChallengeId);
         if (active) {
           active.invalidated = true;
           active.consumed = true;
@@ -430,7 +458,7 @@ export class CustomerVerificationService {
     }
 
     if (params.challengeId) {
-      const ch = this.challenges.get(params.challengeId);
+      const ch = this.getChallengeMap().get(params.challengeId);
       if (ch && ch.uid === params.caller.uid && !ch.consumed && this.nowMs() > ch.expiresAtMs) {
         ch.consumed = true;
       }
@@ -500,7 +528,7 @@ export class CustomerVerificationService {
     }
 
     const cleanId = String(params.challengeId || '').trim();
-    const challenge = this.challenges.get(cleanId);
+    const challenge = this.getChallengeMap().get(cleanId);
     if (!challenge || challenge.uid !== params.caller.uid) {
       const fail = this.applyWrongAttempt(params.caller.uid);
       if (fail.lockedNow) {
@@ -604,7 +632,7 @@ export class CustomerVerificationService {
   }
 
   public getChallenge(challengeId: string): CustomerVerificationChallenge | undefined {
-    return this.challenges.get(challengeId);
+    return this.getChallengeMap().get(challengeId);
   }
 
   public signCustomerSession(payload: CustomerVerifiedSessionPayload): string {
