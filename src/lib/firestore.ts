@@ -1,13 +1,18 @@
 import {
+  addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
+  updateDoc,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -16,6 +21,7 @@ import {
   db,
   extractFirebaseErrorCode,
   formatFirestoreErrorMessage,
+  getOptionalAppCheckHeader,
   handleFirestoreError,
   OperationType,
 } from './firebase';
@@ -23,6 +29,7 @@ import { DEFAULT_CATEGORIES } from '../i18n/translations';
 import type { CategoryDoc, ProductDoc, SubcategoryDoc } from '../types/nikzorah';
 import { RETAIL_ONLY_MODE } from '../../shared/businessPolicy';
 import {
+  PRODUCT_ALLOWED_FIELDS,
   sanitizeProductPayload,
   validateProductPayload,
   type ProductValidationOutcome,
@@ -262,9 +269,210 @@ export interface SaveInventoryDiagnostics {
 
 export function validateProductPayloadForRules(
   data: Record<string, unknown>,
-  options?: { requireAllRequiredFields?: boolean }
+  options?: { requireAllRequiredFields?: boolean; requireProductCategory?: boolean }
 ): ProductRuleValidationResult {
   return validateProductPayload(data, options);
+}
+
+interface BackendProductErrorResponse {
+  success?: boolean;
+  id?: string;
+  error?: string;
+  code?: string;
+  failedField?: string;
+  errorDetails?: {
+    stage?: string;
+    httpStatus?: number;
+    firestoreStatus?: string;
+    firestoreMessage?: string;
+    projectId?: string;
+    databaseId?: string;
+    docPath?: string;
+    actorEmail?: string;
+    actorUid?: string;
+    emailVerified?: boolean;
+    adminRole?: string;
+    serviceAccountConfigured?: boolean;
+    fallbackEligible?: boolean;
+    hint?: string;
+  };
+}
+
+function isEligibleForDirectSdkFallback(params: {
+  emailVerified: boolean;
+  httpStatus: number;
+  code?: string;
+  fallbackEligible?: boolean;
+  networkOrParseError?: boolean;
+}): boolean {
+  if (!params.emailVerified) return false;
+  if (params.networkOrParseError) return true;
+
+  const normalizedCode = (params.code || '').toUpperCase();
+  if (
+    params.httpStatus === 400 ||
+    params.httpStatus === 401 ||
+    (params.httpStatus === 404 && normalizedCode === 'PRODUCT_NOT_FOUND')
+  ) {
+    return false;
+  }
+
+  if (
+    normalizedCode === 'AUTH_REQUIRED' ||
+    normalizedCode === 'AUTH_INVALID_OR_EXPIRED' ||
+    normalizedCode === 'EMAIL_NOT_VERIFIED' ||
+    normalizedCode === 'ADMIN_EMAIL_REQUIRED' ||
+    normalizedCode === 'REAUTH_REQUIRED' ||
+    normalizedCode === 'INVALID_PRODUCT_PAYLOAD' ||
+    normalizedCode === 'INVALID_PRODUCT_ID' ||
+    normalizedCode === 'MISSING_REQUIRED_FIELD' ||
+    normalizedCode === 'PRODUCT_NOT_FOUND'
+  ) {
+    return false;
+  }
+
+  // API endpoint unavailable or upstream gateway error
+  if (params.httpStatus === 404 || params.httpStatus === 405 || params.httpStatus >= 502) {
+    return true;
+  }
+
+  // Only attempt Direct SDK fallback when the verified backend confirmed caller passed Admin auth + validation
+  return Boolean(params.fallbackEligible);
+}
+
+function isFirestoreTimestampValue(value: unknown): boolean {
+  if (value instanceof Timestamp) return true;
+  if (value && typeof value === 'object') {
+    const rec = value as { toMillis?: unknown; seconds?: unknown };
+    return typeof rec.toMillis === 'function' || typeof rec.seconds === 'number';
+  }
+  return false;
+}
+
+async function createProductViaDirectSdk(
+  currentUser: { uid: string },
+  cleanPayload: Record<string, unknown>
+): Promise<string> {
+  const sdkCandidate: Record<string, unknown> = { ...cleanPayload };
+  delete sdkCandidate.createdAt;
+  delete sdkCandidate.updatedAt;
+  sdkCandidate.createdBy = currentUser.uid;
+  if (sdkCandidate.salesCount === undefined) sdkCandidate.salesCount = 0;
+  if (sdkCandidate.viewsCount === undefined) sdkCandidate.viewsCount = 0;
+  if (sdkCandidate.published === true || sdkCandidate.approvalStatus === 'approved') {
+    sdkCandidate.approvalStatus = 'approved';
+    sdkCandidate.approvedBy = currentUser.uid;
+    if (!sdkCandidate.approvedAt) {
+      sdkCandidate.approvedAt = new Date().toISOString();
+    }
+  }
+
+  const validation = validateProductPayloadForRules(sdkCandidate, {
+    requireAllRequiredFields: true,
+    requireProductCategory: true,
+  });
+  if (!validation.valid) {
+    throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
+  }
+
+  const docRef = await addDoc(collection(db, PRODUCTS_COLLECTION), {
+    ...sdkCandidate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  const verifySnap = await getDoc(docRef);
+  if (!verifySnap.exists()) {
+    throw new Error('[READ_AFTER_WRITE_FAILED] Product write via Firestore SDK did not verify on read-back.');
+  }
+  return docRef.id;
+}
+
+async function updateProductViaDirectSdk(
+  currentUser: { uid: string },
+  productId: string,
+  cleanPatch: Record<string, unknown>
+): Promise<string> {
+  const docRef = doc(db, PRODUCTS_COLLECTION, productId);
+  const existingSnap = await getDoc(docRef);
+  if (!existingSnap.exists()) {
+    throw new Error('[PRODUCT_NOT_FOUND] Product not found.');
+  }
+
+  const existingData = (existingSnap.data() || {}) as Record<string, unknown>;
+  const patchCopy: Record<string, unknown> = { ...cleanPatch };
+  delete patchCopy.createdBy;
+  delete patchCopy.createdAt;
+  delete patchCopy.updatedAt;
+
+  const mergedCandidate: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(existingData)) {
+    if (k !== 'id' && k !== 'createdAt' && k !== 'updatedAt' && PRODUCT_ALLOWED_FIELDS.has(k) && v !== null) {
+      mergedCandidate[k] = v;
+    }
+  }
+  Object.assign(mergedCandidate, patchCopy);
+
+  if (mergedCandidate.published === undefined) {
+    mergedCandidate.published = false;
+  }
+  if (!mergedCandidate.createdBy) {
+    mergedCandidate.createdBy = currentUser.uid;
+  }
+
+  const existingHasCategory =
+    'productCategory' in existingData &&
+    existingData.productCategory !== undefined &&
+    existingData.productCategory !== null &&
+    existingData.productCategory !== '';
+
+  const validation = validateProductPayloadForRules(mergedCandidate, {
+    requireAllRequiredFields: true,
+    requireProductCategory: existingHasCategory,
+  });
+  if (!validation.valid) {
+    throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
+  }
+
+  const sdkUpdate: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(mergedCandidate)) {
+    if (k === 'createdAt' || k === 'updatedAt') continue;
+    sdkUpdate[k] = v;
+  }
+  for (const existingKey of Object.keys(existingData)) {
+    if (
+      existingKey !== 'id' &&
+      existingKey !== 'createdAt' &&
+      existingKey !== 'updatedAt' &&
+      (!PRODUCT_ALLOWED_FIELDS.has(existingKey) || existingData[existingKey] === null)
+    ) {
+      sdkUpdate[existingKey] = deleteField();
+    }
+  }
+  if (!isFirestoreTimestampValue(existingData.createdAt)) {
+    sdkUpdate.createdAt = serverTimestamp();
+  }
+  sdkUpdate.updatedAt = serverTimestamp();
+
+  await updateDoc(docRef, sdkUpdate);
+  const verifySnap = await getDoc(docRef);
+  if (!verifySnap.exists()) {
+    throw new Error('[READ_AFTER_WRITE_FAILED] Product update via Firestore SDK did not verify on read-back.');
+  }
+  return productId;
+}
+
+function buildCombinedProductError(
+  backendCode: string,
+  backendMessage: string,
+  sdkErr: unknown
+): Error {
+  const sdkCode = extractFirebaseErrorCode(sdkErr) || 'unknown';
+  const sdkMsg = sdkErr instanceof Error ? sdkErr.message : String(sdkErr);
+  const combined = new Error(
+    `[${backendCode}] ${backendMessage} | Direct Firestore SDK fallback (${sdkCode}): ${sdkMsg}`
+  );
+  (combined as Error & { code?: string }).code = backendCode;
+  return combined;
 }
 
 export async function approveAdminProduct(productId: string): Promise<void> {
@@ -273,27 +481,66 @@ export async function approveAdminProduct(productId: string): Promise<void> {
     throw new Error('[unauthenticated] Please sign in as Admin before approving products.');
   }
   const token = await user.getIdToken(true);
-  const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/approve`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({}),
-  });
-  const data = (await resp.json().catch(() => ({}))) as {
-    success?: boolean;
-    error?: string;
-    code?: string;
-    failedField?: string;
-  };
+  const appCheckHeader = await getOptionalAppCheckHeader();
+
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/approve`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...appCheckHeader,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+  } catch (networkErr) {
+    if (user.emailVerified) {
+      try {
+        await updateProductViaDirectSdk(user, productId, {
+          approvalStatus: 'approved',
+          approvedBy: user.uid,
+          approvedAt: new Date().toISOString(),
+        });
+        return;
+      } catch (sdkErr) {
+        throw buildCombinedProductError(
+          'API_NETWORK_ERROR',
+          networkErr instanceof Error ? networkErr.message : String(networkErr),
+          sdkErr
+        );
+      }
+    }
+    throw networkErr;
+  }
+
+  const data = (await resp.json().catch(() => ({}))) as BackendProductErrorResponse;
   if (!resp.ok || !data.success) {
-    throw new Error(
-      `[${data.code || `HTTP_${resp.status}`}] ${data.error || 'Failed to approve product.'}${
-        data.failedField ? ` (${data.failedField})` : ''
-      }`
-    );
+    const code = data.code || `HTTP_${resp.status}`;
+    const msg = `${data.error || 'Failed to approve product.'}${
+      data.failedField ? ` (${data.failedField})` : ''
+    }`;
+    if (
+      isEligibleForDirectSdkFallback({
+        emailVerified: user.emailVerified,
+        httpStatus: resp.status,
+        code: data.code,
+        fallbackEligible: data.errorDetails?.fallbackEligible,
+      })
+    ) {
+      try {
+        await updateProductViaDirectSdk(user, productId, {
+          approvalStatus: 'approved',
+          approvedBy: user.uid,
+          approvedAt: new Date().toISOString(),
+        });
+        return;
+      } catch (sdkErr) {
+        throw buildCombinedProductError(code, msg, sdkErr);
+      }
+    }
+    throw new Error(`[${code}] ${msg}`);
   }
 }
 
@@ -303,27 +550,68 @@ export async function publishAdminProduct(productId: string, published: boolean)
     throw new Error('[unauthenticated] Please sign in as Admin before changing publish state.');
   }
   const token = await user.getIdToken(true);
-  const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/publish`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ published }),
-  });
-  const data = (await resp.json().catch(() => ({}))) as {
-    success?: boolean;
-    error?: string;
-    code?: string;
-    failedField?: string;
+  const appCheckHeader = await getOptionalAppCheckHeader();
+  const publishPatch: Record<string, unknown> = {
+    published,
+    ...(published
+      ? {
+          approvalStatus: 'approved',
+          approvedBy: user.uid,
+          approvedAt: new Date().toISOString(),
+        }
+      : {}),
   };
+
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/publish`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...appCheckHeader,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ published }),
+    });
+  } catch (networkErr) {
+    if (user.emailVerified) {
+      try {
+        await updateProductViaDirectSdk(user, productId, publishPatch);
+        return;
+      } catch (sdkErr) {
+        throw buildCombinedProductError(
+          'API_NETWORK_ERROR',
+          networkErr instanceof Error ? networkErr.message : String(networkErr),
+          sdkErr
+        );
+      }
+    }
+    throw networkErr;
+  }
+
+  const data = (await resp.json().catch(() => ({}))) as BackendProductErrorResponse;
   if (!resp.ok || !data.success) {
-    throw new Error(
-      `[${data.code || `HTTP_${resp.status}`}] ${data.error || 'Failed to update publish status.'}${
-        data.failedField ? ` (${data.failedField})` : ''
-      }`
-    );
+    const code = data.code || `HTTP_${resp.status}`;
+    const msg = `${data.error || 'Failed to update publish status.'}${
+      data.failedField ? ` (${data.failedField})` : ''
+    }`;
+    if (
+      isEligibleForDirectSdkFallback({
+        emailVerified: user.emailVerified,
+        httpStatus: resp.status,
+        code: data.code,
+        fallbackEligible: data.errorDetails?.fallbackEligible,
+      })
+    ) {
+      try {
+        await updateProductViaDirectSdk(user, productId, publishPatch);
+        return;
+      } catch (sdkErr) {
+        throw buildCombinedProductError(code, msg, sdkErr);
+      }
+    }
+    throw new Error(`[${code}] ${msg}`);
   }
 }
 
@@ -364,50 +652,100 @@ export async function saveInventoryProduct(
     }
 
     const idToken = await currentUser.getIdToken(true);
+    const appCheckHeader = await getOptionalAppCheckHeader();
     const idempotencyKey = `prod_${productId || 'new'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const endpoint = productId
       ? `/api/admin/products/${encodeURIComponent(productId)}`
       : '/api/admin/products';
 
-    const resp = await fetch(endpoint, {
-      method: productId ? 'PUT' : 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-idempotency-key': idempotencyKey,
-      },
-      body: JSON.stringify({ product: cleanPayload, idempotencyKey }),
-    });
+    const runDirectSdkSave = async (): Promise<string> => {
+      if (productId) {
+        return updateProductViaDirectSdk(currentUser, productId, cleanPayload);
+      }
+      return createProductViaDirectSdk(currentUser, cleanPayload);
+    };
+
+    let resp: Response;
+    try {
+      resp = await fetch(endpoint, {
+        method: productId ? 'PUT' : 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          ...appCheckHeader,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-idempotency-key': idempotencyKey,
+        },
+        body: JSON.stringify({ product: cleanPayload, idempotencyKey }),
+      });
+    } catch (networkErr) {
+      if (currentUser.emailVerified) {
+        try {
+          savedId = await runDirectSdkSave();
+          options?.onProductDocSaved?.(savedId);
+          return savedId;
+        } catch (sdkErr) {
+          throw buildCombinedProductError(
+            'API_NETWORK_ERROR',
+            networkErr instanceof Error ? networkErr.message : String(networkErr),
+            sdkErr
+          );
+        }
+      }
+      throw networkErr;
+    }
 
     const rawText = await resp.text();
-    let parsed: {
-      success?: boolean;
-      id?: string;
-      error?: string;
-      code?: string;
-      failedField?: string;
-      diagnostics?: Record<string, unknown>;
-      writeDiagnostics?: Record<string, unknown>;
-    } = {};
+    let parsed: BackendProductErrorResponse = {};
     try {
-      parsed = JSON.parse(rawText) as typeof parsed;
+      parsed = JSON.parse(rawText) as BackendProductErrorResponse;
     } catch {
-      throw new Error(`[HTTP_${resp.status}] Unexpected non-JSON response from product save endpoint.`);
+      const msg = `Unexpected non-JSON response from product save endpoint (HTTP ${resp.status}).`;
+      if (
+        isEligibleForDirectSdkFallback({
+          emailVerified: currentUser.emailVerified,
+          httpStatus: resp.status,
+          networkOrParseError: resp.status === 404 || resp.status === 405 || resp.status >= 502,
+        })
+      ) {
+        try {
+          savedId = await runDirectSdkSave();
+          options?.onProductDocSaved?.(savedId);
+          return savedId;
+        } catch (sdkErr) {
+          throw buildCombinedProductError(`HTTP_${resp.status}`, msg, sdkErr);
+        }
+      }
+      throw new Error(`[HTTP_${resp.status}] ${msg}`);
     }
 
     if (!resp.ok || !parsed.success || !parsed.id) {
       const code = parsed.code || `HTTP_${resp.status}`;
       const fieldHint = parsed.failedField ? ` (Field: ${parsed.failedField})` : '';
       const details = parsed.error || `Failed to save product (HTTP ${resp.status}).`;
-      const err = new Error(`[${code}] ${details}${fieldHint}`);
-      (err as Error & {
-        serverDiagnostics?: Record<string, unknown>;
-        writeDiagnostics?: Record<string, unknown>;
-      }).serverDiagnostics = parsed.diagnostics;
-      (err as Error & {
-        writeDiagnostics?: Record<string, unknown>;
-      }).writeDiagnostics = parsed.writeDiagnostics;
+      const fullMessage = `${details}${fieldHint}`;
+
+      if (
+        isEligibleForDirectSdkFallback({
+          emailVerified: currentUser.emailVerified,
+          httpStatus: resp.status,
+          code: parsed.code,
+          fallbackEligible: parsed.errorDetails?.fallbackEligible,
+        })
+      ) {
+        try {
+          savedId = await runDirectSdkSave();
+          options?.onProductDocSaved?.(savedId);
+          return savedId;
+        } catch (sdkErr) {
+          const combinedErr = buildCombinedProductError(code, fullMessage, sdkErr);
+          (combinedErr as Error & { errorDetails?: unknown }).errorDetails = parsed.errorDetails;
+          throw combinedErr;
+        }
+      }
+
+      const err = new Error(`[${code}] ${fullMessage}`);
+      (err as Error & { errorDetails?: unknown }).errorDetails = parsed.errorDetails;
       throw err;
     }
 
@@ -416,8 +754,7 @@ export async function saveInventoryProduct(
   } catch (err) {
     const firebaseCode = extractFirebaseErrorCode(err);
     const firebaseMessage = err instanceof Error ? err.message : String(err);
-    const serverDiagnostics = (err as { serverDiagnostics?: Record<string, unknown> } | null)?.serverDiagnostics;
-    const writeDiagnostics = (err as { writeDiagnostics?: Record<string, unknown> } | null)?.writeDiagnostics;
+    const errorDetails = (err as { errorDetails?: unknown } | null)?.errorDetails;
     console.error('[ProductSaveError]', {
       stage: 'product_save_failed',
       firebaseCode,
@@ -430,8 +767,7 @@ export async function saveInventoryProduct(
       isSuperAdmin: diag?.isSuperAdmin ?? null,
       staffRole: diag?.staffRole ?? null,
       hasProductManagerPermission: diag?.hasProductManagerPermission ?? null,
-      serverDiagnostics: serverDiagnostics ?? null,
-      writeDiagnostics: writeDiagnostics ?? null,
+      errorDetails: errorDetails ?? null,
     });
     if (
       firebaseMessage.startsWith('[') ||
@@ -525,19 +861,53 @@ export async function removeInventoryProduct(productId: string): Promise<void> {
     throw new Error('[unauthenticated] Please sign in as Admin before deleting products.');
   }
   const token = await user.getIdToken(true);
-  const resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-    },
-  });
-  const data = (await resp.json().catch(() => ({}))) as {
-    success?: boolean;
-    error?: string;
-    code?: string;
-  };
+  const appCheckHeader = await getOptionalAppCheckHeader();
+
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...appCheckHeader,
+        Accept: 'application/json',
+      },
+    });
+  } catch (networkErr) {
+    if (user.emailVerified) {
+      try {
+        await deleteDoc(doc(db, PRODUCTS_COLLECTION, productId));
+        return;
+      } catch (sdkErr) {
+        throw buildCombinedProductError(
+          'API_NETWORK_ERROR',
+          networkErr instanceof Error ? networkErr.message : String(networkErr),
+          sdkErr
+        );
+      }
+    }
+    throw networkErr;
+  }
+
+  const data = (await resp.json().catch(() => ({}))) as BackendProductErrorResponse;
   if (!resp.ok || !data.success) {
-    throw new Error(`[${data.code || `HTTP_${resp.status}`}] ${data.error || 'Failed to delete product.'}`);
+    const code = data.code || `HTTP_${resp.status}`;
+    const msg = data.error || 'Failed to delete product.';
+    if (
+      isEligibleForDirectSdkFallback({
+        emailVerified: user.emailVerified,
+        httpStatus: resp.status,
+        code: data.code,
+        fallbackEligible: data.errorDetails?.fallbackEligible,
+      })
+    ) {
+      try {
+        await deleteDoc(doc(db, PRODUCTS_COLLECTION, productId));
+        return;
+      } catch (sdkErr) {
+        throw buildCombinedProductError(code, msg, sdkErr);
+      }
+    }
+    throw new Error(`[${code}] ${msg}`);
   }
 }

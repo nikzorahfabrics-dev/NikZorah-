@@ -161,6 +161,7 @@ export function formatFirestoreErrorMessage(error: unknown): string {
   if (
     normalizedTag === 'missing-required-field' ||
     normalizedTag === 'invalid-product-payload' ||
+    normalizedTag === 'invalid-product-id' ||
     normalizedTag === 'storage-upload-failed' ||
     normalizedTag === 'email-not-verified' ||
     normalizedTag === 'unauthenticated' ||
@@ -168,7 +169,18 @@ export function formatFirestoreErrorMessage(error: unknown): string {
     normalizedTag === 'auth-invalid-or-expired' ||
     normalizedTag === 'admin-email-required' ||
     normalizedTag === 'permission-denied' ||
-    normalizedTag === 'product-not-found'
+    normalizedTag === 'product-not-found' ||
+    normalizedTag === 'reauth-required' ||
+    normalizedTag === 'firestore-write-rejected' ||
+    normalizedTag === 'firestore-preread-failed' ||
+    normalizedTag === 'firestore-read-failed' ||
+    normalizedTag === 'firestore-delete-rejected' ||
+    normalizedTag === 'read-after-write-failed' ||
+    normalizedTag === 'firebase-config-invalid' ||
+    normalizedTag === 'firebase-config-missing' ||
+    normalizedTag === 'product-create-failed' ||
+    normalizedTag === 'product-update-failed' ||
+    normalizedTag.startsWith('http-')
   ) {
     return raw;
   }

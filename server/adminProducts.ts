@@ -2,8 +2,10 @@ import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import {
   authenticateProductAdmin,
-  firebaseConfig,
   fromFirestoreValue,
+  getFirestoreTargetConfig,
+  getOptionalServerFirestoreAccessToken,
+  hasConfiguredServerServiceAccount,
   toFirestoreValue,
   toSafeTokenDiagnostics,
   verifyRecentAdminReauth,
@@ -154,14 +156,120 @@ function recordWriteDiagnostic(entry: SafeWriteDiagnostics): void {
   }
 }
 
-function getFirestoreBaseUrl(): { baseUrl: string; dbPath: string; projectId: string; dbId: string } {
-  const projectId = firebaseConfig.projectId;
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const dbPath = `projects/${projectId}/databases/${dbId}`;
-  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(dbId)}`;
-  return { baseUrl, dbPath, projectId, dbId };
+export interface ProductFirestoreErrorDetails {
+  stage: 'config' | 'get' | 'preread' | 'commit' | 'read_back' | 'delete';
+  httpStatus: number;
+  firestoreStatus?: string;
+  firestoreMessage: string;
+  projectId: string;
+  databaseId: string;
+  docPath: string;
+  actorEmail: string;
+  actorUid: string;
+  emailVerified: boolean;
+  adminRole: 'main_admin' | 'secondary_admin';
+  serviceAccountConfigured: boolean;
+  serviceAccountError?: string;
+  fallbackEligible: boolean;
+  hint: string;
+}
+
+function getFirestoreBaseUrl(): {
+  valid: boolean;
+  configError?: string;
+  baseUrl: string;
+  dbPath: string;
+  projectId: string;
+  dbId: string;
+} {
+  const target = getFirestoreTargetConfig();
+  return {
+    valid: target.valid,
+    configError: target.configError,
+    baseUrl: target.restBaseUrl,
+    dbPath: target.dbPath,
+    projectId: target.projectId,
+    dbId: target.databaseId,
+  };
+}
+
+function buildAdminFirestoreFailurePayload(params: {
+  stage: ProductFirestoreErrorDetails['stage'];
+  actionVerb: 'reading' | 'saving' | 'updating' | 'approving' | 'publishing' | 'deleting' | 'verifying';
+  httpStatus: number;
+  rawResponseText: string;
+  projectId: string;
+  databaseId: string;
+  docPath: string;
+  caller: VerifiedFirebaseUser;
+  serviceAccountConfigured: boolean;
+  serviceAccountError?: string;
+}): {
+  status: number;
+  code: string;
+  error: string;
+  errorDetails: ProductFirestoreErrorDetails;
+  firestoreError: { httpStatus: number; status?: string; message: string };
+} {
+  const detailed = parseFirestoreDetailedError(params.rawResponseText, params.httpStatus);
+  const adminRole =
+    params.caller.adminRole || (params.caller.isMainAdmin ? 'main_admin' : 'secondary_admin');
+  const httpStatus = params.httpStatus >= 400 ? params.httpStatus : 500;
+  const fallbackEligible = httpStatus === 403 || httpStatus >= 500;
+
+  let hint = '';
+  if (httpStatus === 403) {
+    if (params.serviceAccountError) {
+      hint = `Server service-account fallback also failed (${params.serviceAccountError}).`;
+    } else if (adminRole === 'secondary_admin') {
+      hint = `Ensure Secondary Admin "${params.caller.email}" is added to adminConfig/registry or deploy updated firestore.rules and configure FIREBASE_SERVICE_ACCOUNT_JSON.`;
+    } else {
+      hint = `Ensure updated firestore.rules are deployed to database "${params.databaseId}" (project "${params.projectId}") and App Check / token issuer match, or configure FIREBASE_SERVICE_ACCOUNT_JSON on the server.`;
+    }
+  } else {
+    hint = `Check Firestore target (${params.projectId} / ${params.databaseId}) and retry saving.`;
+  }
+
+  const code =
+    httpStatus === 403
+      ? 'PERMISSION_DENIED'
+      : params.stage === 'preread'
+      ? 'FIRESTORE_PREREAD_FAILED'
+      : params.stage === 'get'
+      ? 'FIRESTORE_READ_FAILED'
+      : params.stage === 'delete'
+      ? 'FIRESTORE_DELETE_REJECTED'
+      : 'FIRESTORE_WRITE_REJECTED';
+
+  const statusTag = detailed.status ? ` ${detailed.status}` : '';
+  const summaryMessage =
+    httpStatus === 403
+      ? `Permission denied while ${params.actionVerb} product (Firestore HTTP ${httpStatus}${statusTag} on ${params.docPath} in DB "${params.databaseId}" for ${params.caller.email}: ${detailed.message}). ${hint}`
+      : `Firestore failed while ${params.actionVerb} product (HTTP ${httpStatus}${statusTag}: ${detailed.message}). ${hint}`;
+
+  return {
+    status: httpStatus,
+    code,
+    error: summaryMessage,
+    firestoreError: detailed,
+    errorDetails: {
+      stage: params.stage,
+      httpStatus,
+      ...(detailed.status ? { firestoreStatus: detailed.status } : {}),
+      firestoreMessage: detailed.message,
+      projectId: params.projectId,
+      databaseId: params.databaseId,
+      docPath: params.docPath,
+      actorEmail: params.caller.email,
+      actorUid: params.caller.uid,
+      emailVerified: params.caller.emailVerified,
+      adminRole,
+      serviceAccountConfigured: params.serviceAccountConfigured,
+      ...(params.serviceAccountError ? { serviceAccountError: params.serviceAccountError } : {}),
+      fallbackEligible,
+      hint,
+    },
+  };
 }
 
 function parseFirestoreDoc(docJson: { name?: string; fields?: Record<string, unknown> }): Record<string, unknown> {
@@ -177,18 +285,65 @@ function parseFirestoreDoc(docJson: { name?: string; fields?: Record<string, unk
 
 async function fetchProductDocFromFirestore(
   productId: string,
-  idToken: string
-): Promise<{ ok: boolean; status: number; doc: Record<string, unknown> | null; rawFields?: Record<string, unknown>; error?: string }> {
-  if (!firebaseConfig.projectId) {
-    return { ok: false, status: 500, doc: null, error: 'Firebase projectId is not configured.' };
+  authToken: string,
+  options?: { allowServiceAccountFallback?: boolean }
+): Promise<{
+  ok: boolean;
+  status: number;
+  doc: Record<string, unknown> | null;
+  rawFields?: Record<string, unknown>;
+  rawText?: string;
+  error?: string;
+  authTokenUsed: string;
+  usedServiceAccount: boolean;
+  serviceAccountConfigured: boolean;
+  serviceAccountError?: string;
+}> {
+  const target = getFirestoreBaseUrl();
+  if (!target.valid) {
+    return {
+      ok: false,
+      status: 500,
+      doc: null,
+      error: target.configError || 'Firebase projectId is not configured.',
+      authTokenUsed: authToken,
+      usedServiceAccount: false,
+      serviceAccountConfigured: hasConfiguredServerServiceAccount(),
+    };
   }
-  const { baseUrl } = getFirestoreBaseUrl();
-  const url = `${baseUrl}/documents/products/${encodeURIComponent(productId)}`;
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${idToken}` },
+  const url = `${target.baseUrl}/documents/products/${encodeURIComponent(productId)}`;
+  let resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${authToken}` },
   });
+  let tokenUsed = authToken;
+  let usedServiceAccount = false;
+  let serviceAccountConfigured = hasConfiguredServerServiceAccount();
+  let serviceAccountError: string | undefined;
+
+  if (resp.status === 403 && options?.allowServiceAccountFallback) {
+    const sa = await getOptionalServerFirestoreAccessToken();
+    serviceAccountConfigured = sa.configured;
+    serviceAccountError = sa.error;
+    if (sa.token) {
+      tokenUsed = sa.token;
+      usedServiceAccount = true;
+      resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${sa.token}` },
+      });
+    }
+  }
+
   if (resp.status === 404) {
-    return { ok: false, status: 404, doc: null, error: 'Product document not found.' };
+    return {
+      ok: false,
+      status: 404,
+      doc: null,
+      error: 'Product document not found.',
+      authTokenUsed: tokenUsed,
+      usedServiceAccount,
+      serviceAccountConfigured,
+      serviceAccountError,
+    };
   }
   const text = await resp.text();
   if (!resp.ok) {
@@ -196,7 +351,12 @@ async function fetchProductDocFromFirestore(
       ok: false,
       status: resp.status,
       doc: null,
+      rawText: text,
       error: parseFirestoreRestError(text, resp.status),
+      authTokenUsed: tokenUsed,
+      usedServiceAccount,
+      serviceAccountConfigured,
+      serviceAccountError,
     };
   }
   const parsed = JSON.parse(text) as { name?: string; fields?: Record<string, unknown> };
@@ -205,6 +365,67 @@ async function fetchProductDocFromFirestore(
     status: 200,
     doc: parseFirestoreDoc(parsed),
     rawFields: parsed.fields || {},
+    authTokenUsed: tokenUsed,
+    usedServiceAccount,
+    serviceAccountConfigured,
+    serviceAccountError,
+  };
+}
+
+async function commitFirestoreWriteWithAdminFallback(params: {
+  commitEndpoint: string;
+  bodyJson: string;
+  callerToken: string;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  rawText: string;
+  authTokenUsed: string;
+  usedServiceAccount: boolean;
+  serviceAccountConfigured: boolean;
+  serviceAccountError?: string;
+}> {
+  let resp = await fetch(params.commitEndpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.callerToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: params.bodyJson,
+  });
+  let rawText = await resp.text();
+  let tokenUsed = params.callerToken;
+  let usedServiceAccount = false;
+  let serviceAccountConfigured = hasConfiguredServerServiceAccount();
+  let serviceAccountError: string | undefined;
+
+  if (resp.status === 403) {
+    const sa = await getOptionalServerFirestoreAccessToken();
+    serviceAccountConfigured = sa.configured;
+    serviceAccountError = sa.error;
+    if (sa.token) {
+      tokenUsed = sa.token;
+      usedServiceAccount = true;
+      resp = await fetch(params.commitEndpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sa.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: params.bodyJson,
+      });
+      rawText = await resp.text();
+    }
+  }
+
+  return {
+    ok: resp.ok,
+    status: resp.status,
+    rawText,
+    authTokenUsed: tokenUsed,
+    usedServiceAccount,
+    serviceAccountConfigured,
+    serviceAccountError,
   };
 }
 
@@ -277,18 +498,42 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
   const caller = await authenticateAndLog(req, res, 'get', productId);
   if (!caller) return;
 
+  const target = getFirestoreBaseUrl();
+  if (!target.valid) {
+    res.status(500).json({
+      success: false,
+      error: target.configError || 'Firebase configuration invalid on the server.',
+      code: 'FIREBASE_CONFIG_INVALID',
+    });
+    return;
+  }
+
   try {
-    const result = await fetchProductDocFromFirestore(productId, caller.idToken);
+    const result = await fetchProductDocFromFirestore(productId, caller.idToken, {
+      allowServiceAccountFallback: true,
+    });
     if (!result.ok || !result.doc) {
-      res.status(result.status).json({
+      if (result.status === 404) {
+        res.status(404).json({ success: false, error: 'Product not found.', code: 'PRODUCT_NOT_FOUND' });
+        return;
+      }
+      const failure = buildAdminFirestoreFailurePayload({
+        stage: 'get',
+        actionVerb: 'reading',
+        httpStatus: result.status,
+        rawResponseText: result.rawText || result.error || '',
+        projectId: target.projectId,
+        databaseId: target.dbId,
+        docPath: `products/${productId}`,
+        caller,
+        serviceAccountConfigured: result.serviceAccountConfigured,
+        serviceAccountError: result.serviceAccountError,
+      });
+      res.status(failure.status).json({
         success: false,
-        error: result.status === 404 ? 'Product not found.' : 'Unable to retrieve product details.',
-        code:
-          result.status === 404
-            ? 'PRODUCT_NOT_FOUND'
-            : result.status === 403
-            ? 'PERMISSION_DENIED'
-            : 'FIRESTORE_READ_FAILED',
+        error: failure.error,
+        code: failure.code,
+        errorDetails: failure.errorDetails,
       });
       return;
     }
@@ -316,11 +561,12 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     return;
   }
 
-  if (!firebaseConfig.projectId) {
+  const target = getFirestoreBaseUrl();
+  if (!target.valid) {
     res.status(500).json({
       success: false,
-      error: 'Firebase projectId is not configured on the server.',
-      code: 'FIREBASE_CONFIG_MISSING',
+      error: target.configError || 'Firebase projectId is not configured on the server.',
+      code: target.projectId ? 'FIREBASE_CONFIG_INVALID' : 'FIREBASE_CONFIG_MISSING',
     });
     return;
   }
@@ -365,7 +611,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     }
 
     const newProductId = generateFirestoreDocId();
-    const { baseUrl, dbPath, projectId, dbId } = getFirestoreBaseUrl();
+    const { baseUrl, dbPath, projectId, dbId } = target;
     const docName = `${dbPath}/documents/products/${newProductId}`;
     const fields: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(cleanPayload)) {
@@ -388,27 +634,36 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
     ];
     const commitEndpoint = `${baseUrl}/documents:commit`;
-    const commitResp = await fetch(commitEndpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${caller.idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        writes: [
-          {
-            update: { name: docName, fields },
-            currentDocument: { exists: false },
-            updateTransforms,
-          },
-        ],
-      }),
+    const commitBodyJson = JSON.stringify({
+      writes: [
+        {
+          update: { name: docName, fields },
+          currentDocument: { exists: false },
+          updateTransforms,
+        },
+      ],
     });
 
-    const commitText = await commitResp.text();
-    if (!commitResp.ok) {
-      const detail = parseFirestoreRestError(commitText, commitResp.status);
+    const commitOutcome = await commitFirestoreWriteWithAdminFallback({
+      commitEndpoint,
+      bodyJson: commitBodyJson,
+      callerToken: caller.idToken,
+    });
+
+    if (!commitOutcome.ok) {
       const diagnostics = toSafeTokenDiagnostics(caller);
+      const failure = buildAdminFirestoreFailurePayload({
+        stage: 'commit',
+        actionVerb: 'saving',
+        httpStatus: commitOutcome.status,
+        rawResponseText: commitOutcome.rawText,
+        projectId,
+        databaseId: dbId,
+        docPath: `products/${newProductId}`,
+        caller,
+        serviceAccountConfigured: commitOutcome.serviceAccountConfigured,
+        serviceAccountError: commitOutcome.serviceAccountError,
+      });
       const writeDiagnostics: SafeWriteDiagnostics = {
         timestamp: new Date().toISOString(),
         action: 'create',
@@ -420,7 +675,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
         fieldCount: Object.keys(fields).length,
         fieldSummary: summarizeFirestoreFields(fields),
         updateTransforms,
-        firestoreError: parseFirestoreDetailedError(commitText, commitResp.status),
+        firestoreError: failure.firestoreError,
         tokenClaims: diagnostics,
       };
       recordWriteDiagnostic(writeDiagnostics);
@@ -429,24 +684,32 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
         JSON.stringify({
           action: 'create',
           productId: newProductId,
-          status: commitResp.status,
-          detail,
+          status: failure.status,
+          code: failure.code,
+          errorDetails: failure.errorDetails,
           writeDiagnostics,
         })
       );
-      res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
+      res.status(failure.status).json({
         success: false,
-        error:
-          commitResp.status === 403
-            ? 'Permission denied while saving product.'
-            : 'Failed to save product. Please verify all fields and try again.',
-        code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
+        error: failure.error,
+        code: failure.code,
+        errorDetails: failure.errorDetails,
       });
       return;
     }
 
-    // Read-after-write verification
-    const verify = await fetchProductDocFromFirestore(newProductId, caller.idToken);
+    if (commitOutcome.usedServiceAccount) {
+      console.info(
+        '[PRODUCT_SAVE] SERVICE_ACCOUNT_FALLBACK_USED',
+        JSON.stringify({ action: 'create', productId: newProductId, actorEmail: caller.email })
+      );
+    }
+
+    // Read-after-write verification using whichever verified auth token succeeded
+    const verify = await fetchProductDocFromFirestore(newProductId, commitOutcome.authTokenUsed, {
+      allowServiceAccountFallback: true,
+    });
     if (!verify.ok || !verify.doc) {
       console.error(
         '[PRODUCT_SAVE_ERROR]',
@@ -454,8 +717,23 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       );
       res.status(500).json({
         success: false,
-        error: 'Product write did not verify on read-back.',
+        error: `Product write succeeded but read-back verification failed: ${verify.error || 'Unknown read error.'}`,
         code: 'READ_AFTER_WRITE_FAILED',
+        errorDetails: {
+          stage: 'read_back',
+          httpStatus: verify.status || 500,
+          firestoreMessage: verify.error || 'Product write did not verify on read-back.',
+          projectId,
+          databaseId: dbId,
+          docPath: `products/${newProductId}`,
+          actorEmail: caller.email,
+          actorUid: caller.uid,
+          emailVerified: caller.emailVerified,
+          adminRole: caller.adminRole || (caller.isMainAdmin ? 'main_admin' : 'secondary_admin'),
+          serviceAccountConfigured: verify.serviceAccountConfigured,
+          fallbackEligible: false,
+          hint: 'Product document may have been written; check Firestore console or retry refresh.',
+        },
       });
       return;
     }
@@ -530,32 +808,60 @@ async function performProductUpdate(
     return;
   }
 
-  if (!firebaseConfig.projectId) {
+  const target = getFirestoreBaseUrl();
+  if (!target.valid) {
     res.status(500).json({
       success: false,
-      error: 'Firebase projectId is not configured on the server.',
-      code: 'FIREBASE_CONFIG_MISSING',
+      error: target.configError || 'Firebase projectId is not configured on the server.',
+      code: target.projectId ? 'FIREBASE_CONFIG_INVALID' : 'FIREBASE_CONFIG_MISSING',
     });
     return;
   }
 
   try {
-    const existingRead = await fetchProductDocFromFirestore(productId, caller.idToken);
+    const existingRead = await fetchProductDocFromFirestore(productId, caller.idToken, {
+      allowServiceAccountFallback: true,
+    });
     if (!existingRead.ok || !existingRead.doc) {
+      if (existingRead.status === 404) {
+        res.status(404).json({
+          success: false,
+          error: 'Product not found.',
+          code: 'PRODUCT_NOT_FOUND',
+        });
+        return;
+      }
+      const actionVerb =
+        action === 'publish' ? 'publishing' : action === 'approve' ? 'approving' : 'updating';
+      const failure = buildAdminFirestoreFailurePayload({
+        stage: 'preread',
+        actionVerb,
+        httpStatus: existingRead.status,
+        rawResponseText: existingRead.rawText || existingRead.error || '',
+        projectId: target.projectId,
+        databaseId: target.dbId,
+        docPath: `products/${productId}`,
+        caller,
+        serviceAccountConfigured: existingRead.serviceAccountConfigured,
+        serviceAccountError: existingRead.serviceAccountError,
+      });
       const diagnostics = toSafeTokenDiagnostics(caller);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action, productId, status: existingRead.status, detail: existingRead.error, diagnostics })
+        JSON.stringify({
+          action,
+          productId,
+          status: failure.status,
+          code: failure.code,
+          errorDetails: failure.errorDetails,
+          diagnostics,
+        })
       );
-      res.status(existingRead.status).json({
+      res.status(failure.status).json({
         success: false,
-        error: existingRead.status === 404 ? 'Product not found.' : 'Unable to verify existing product record.',
-        code:
-          existingRead.status === 404
-            ? 'PRODUCT_NOT_FOUND'
-            : existingRead.status === 403
-            ? 'PERMISSION_DENIED'
-            : 'FIRESTORE_PREREAD_FAILED',
+        error: failure.error,
+        code: failure.code,
+        errorDetails: failure.errorDetails,
       });
       return;
     }
@@ -652,7 +958,7 @@ async function performProductUpdate(
       }
     }
 
-    const { baseUrl, dbPath, projectId, dbId } = getFirestoreBaseUrl();
+    const { baseUrl, dbPath, projectId, dbId } = target;
     const docName = `${dbPath}/documents/products/${productId}`;
 
     console.info(
@@ -669,28 +975,39 @@ async function performProductUpdate(
 
     const uniqueMaskPaths = Array.from(new Set(updateMaskPaths));
     const commitEndpoint = `${baseUrl}/documents:commit`;
-    const commitResp = await fetch(commitEndpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${caller.idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        writes: [
-          {
-            update: { name: docName, fields },
-            currentDocument: { exists: true },
-            updateMask: { fieldPaths: uniqueMaskPaths },
-            updateTransforms,
-          },
-        ],
-      }),
+    const commitBodyJson = JSON.stringify({
+      writes: [
+        {
+          update: { name: docName, fields },
+          currentDocument: { exists: true },
+          updateMask: { fieldPaths: uniqueMaskPaths },
+          updateTransforms,
+        },
+      ],
     });
 
-    const commitText = await commitResp.text();
-    if (!commitResp.ok) {
-      const detail = parseFirestoreRestError(commitText, commitResp.status);
+    const commitOutcome = await commitFirestoreWriteWithAdminFallback({
+      commitEndpoint,
+      bodyJson: commitBodyJson,
+      callerToken: existingRead.authTokenUsed,
+    });
+
+    if (!commitOutcome.ok) {
       const diagnostics = toSafeTokenDiagnostics(caller);
+      const actionVerb =
+        action === 'publish' ? 'publishing' : action === 'approve' ? 'approving' : 'updating';
+      const failure = buildAdminFirestoreFailurePayload({
+        stage: 'commit',
+        actionVerb,
+        httpStatus: commitOutcome.status,
+        rawResponseText: commitOutcome.rawText,
+        projectId,
+        databaseId: dbId,
+        docPath: `products/${productId}`,
+        caller,
+        serviceAccountConfigured: commitOutcome.serviceAccountConfigured,
+        serviceAccountError: commitOutcome.serviceAccountError,
+      });
       const writeDiagnostics: SafeWriteDiagnostics = {
         timestamp: new Date().toISOString(),
         action,
@@ -704,26 +1021,40 @@ async function performProductUpdate(
         updateTransforms,
         updateMaskFieldPaths: uniqueMaskPaths,
         backfillingCreatedAt: !hasValidCreatedAtTimestamp,
-        firestoreError: parseFirestoreDetailedError(commitText, commitResp.status),
+        firestoreError: failure.firestoreError,
         tokenClaims: diagnostics,
       };
       recordWriteDiagnostic(writeDiagnostics);
       console.error(
         '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action, productId, status: commitResp.status, detail, writeDiagnostics })
+        JSON.stringify({
+          action,
+          productId,
+          status: failure.status,
+          code: failure.code,
+          errorDetails: failure.errorDetails,
+          writeDiagnostics,
+        })
       );
-      res.status(commitResp.status >= 400 ? commitResp.status : 500).json({
+      res.status(failure.status).json({
         success: false,
-        error:
-          commitResp.status === 403
-            ? 'Permission denied while updating product.'
-            : 'Failed to update product. Please verify all fields and try again.',
-        code: commitResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_WRITE_REJECTED',
+        error: failure.error,
+        code: failure.code,
+        errorDetails: failure.errorDetails,
       });
       return;
     }
 
-    const verify = await fetchProductDocFromFirestore(productId, caller.idToken);
+    if (commitOutcome.usedServiceAccount) {
+      console.info(
+        '[PRODUCT_SAVE] SERVICE_ACCOUNT_FALLBACK_USED',
+        JSON.stringify({ action, productId, actorEmail: caller.email })
+      );
+    }
+
+    const verify = await fetchProductDocFromFirestore(productId, commitOutcome.authTokenUsed, {
+      allowServiceAccountFallback: true,
+    });
     if (!verify.ok || !verify.doc) {
       console.error(
         '[PRODUCT_SAVE_ERROR]',
@@ -731,8 +1062,23 @@ async function performProductUpdate(
       );
       res.status(500).json({
         success: false,
-        error: 'Product update did not verify on read-back.',
+        error: `Product update succeeded but read-back verification failed: ${verify.error || 'Unknown read error.'}`,
         code: 'READ_AFTER_WRITE_FAILED',
+        errorDetails: {
+          stage: 'read_back',
+          httpStatus: verify.status || 500,
+          firestoreMessage: verify.error || 'Product update did not verify on read-back.',
+          projectId,
+          databaseId: dbId,
+          docPath: `products/${productId}`,
+          actorEmail: caller.email,
+          actorUid: caller.uid,
+          emailVerified: caller.emailVerified,
+          adminRole: caller.adminRole || (caller.isMainAdmin ? 'main_admin' : 'secondary_admin'),
+          serviceAccountConfigured: verify.serviceAccountConfigured,
+          fallbackEligible: false,
+          hint: 'Product document may have been updated; refresh catalog to verify.',
+        },
       });
       return;
     }
@@ -839,24 +1185,40 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
     return;
   }
 
-  if (!firebaseConfig.projectId) {
+  const target = getFirestoreBaseUrl();
+  if (!target.valid) {
     res.status(500).json({
       success: false,
-      error: 'Firebase projectId is not configured.',
-      code: 'FIREBASE_CONFIG_MISSING',
+      error: target.configError || 'Firebase projectId is not configured.',
+      code: target.projectId ? 'FIREBASE_CONFIG_INVALID' : 'FIREBASE_CONFIG_MISSING',
     });
     return;
   }
 
   try {
-    const { baseUrl } = getFirestoreBaseUrl();
-    const url = `${baseUrl}/documents/products/${encodeURIComponent(productId)}`;
-    const delResp = await fetch(url, {
+    const url = `${target.baseUrl}/documents/products/${encodeURIComponent(productId)}`;
+    let delResp = await fetch(url, {
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${caller.idToken}`,
       },
     });
+    let serviceAccountConfigured = hasConfiguredServerServiceAccount();
+    let serviceAccountError: string | undefined;
+
+    if (delResp.status === 403) {
+      const sa = await getOptionalServerFirestoreAccessToken();
+      serviceAccountConfigured = sa.configured;
+      serviceAccountError = sa.error;
+      if (sa.token) {
+        delResp = await fetch(url, {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${sa.token}`,
+          },
+        });
+      }
+    }
 
     if (delResp.status === 404) {
       res.status(404).json({
@@ -869,15 +1231,33 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
 
     if (!delResp.ok) {
       const rawText = await delResp.text();
-      const detail = parseFirestoreRestError(rawText, delResp.status);
-      console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'delete', productId, status: delResp.status, detail }));
-      res.status(delResp.status >= 400 ? delResp.status : 500).json({
+      const failure = buildAdminFirestoreFailurePayload({
+        stage: 'delete',
+        actionVerb: 'deleting',
+        httpStatus: delResp.status,
+        rawResponseText: rawText,
+        projectId: target.projectId,
+        databaseId: target.dbId,
+        docPath: `products/${productId}`,
+        caller,
+        serviceAccountConfigured,
+        serviceAccountError,
+      });
+      console.error(
+        '[PRODUCT_SAVE_ERROR]',
+        JSON.stringify({
+          action: 'delete',
+          productId,
+          status: failure.status,
+          code: failure.code,
+          errorDetails: failure.errorDetails,
+        })
+      );
+      res.status(failure.status).json({
         success: false,
-        error:
-          delResp.status === 403
-            ? 'Permission denied while deleting product.'
-            : 'Unable to delete product right now.',
-        code: delResp.status === 403 ? 'PERMISSION_DENIED' : 'FIRESTORE_DELETE_REJECTED',
+        error: failure.error,
+        code: failure.code,
+        errorDetails: failure.errorDetails,
       });
       return;
     }
@@ -902,15 +1282,18 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
 export async function handleGetAdminProductDiagnostics(req: Request, res: Response): Promise<void> {
   const caller = await authenticateAndLog(req, res, 'diagnostics');
   if (!caller) return;
-  const { baseUrl, dbPath, projectId, dbId } = getFirestoreBaseUrl();
+  const target = getFirestoreBaseUrl();
   res.json({
     success: true,
     target: {
-      projectId,
-      databaseId: dbId,
-      dbPath,
-      restBaseUrl: baseUrl,
-      productCollectionPath: `${dbPath}/documents/products`,
+      valid: target.valid,
+      projectId: target.projectId,
+      databaseId: target.dbId,
+      dbPath: target.dbPath,
+      restBaseUrl: target.baseUrl,
+      productCollectionPath: target.dbPath ? `${target.dbPath}/documents/products` : '',
+      serviceAccountConfigured: hasConfiguredServerServiceAccount(),
+      ...(target.configError ? { configError: target.configError } : {}),
     },
     tokenClaims: toSafeTokenDiagnostics(caller),
     recentFailures: recentWriteDiagnostics,

@@ -68,6 +68,221 @@ function loadFirebaseConfig(): FirebaseClientConfig {
 
 export const firebaseConfig = loadFirebaseConfig();
 
+export interface FirestoreTargetConfig {
+  valid: boolean;
+  projectId: string;
+  databaseId: string;
+  dbPath: string;
+  restBaseUrl: string;
+  configError?: string;
+}
+
+export function getFirestoreTargetConfig(): FirestoreTargetConfig {
+  const projectId = (firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
+  const rawDbId = (firebaseConfig.firestoreDatabaseId || process.env.FIRESTORE_DATABASE_ID || '(default)').trim();
+  const databaseId = rawDbId || '(default)';
+
+  if (!projectId) {
+    return {
+      valid: false,
+      projectId: '',
+      databaseId,
+      dbPath: '',
+      restBaseUrl: '',
+      configError: 'Firebase projectId is not configured on the server.',
+    };
+  }
+
+  if (databaseId === projectId) {
+    return {
+      valid: false,
+      projectId,
+      databaseId,
+      dbPath: `projects/${projectId}/databases/${databaseId}`,
+      restBaseUrl: '',
+      configError: `Misconfigured Firestore target: firestoreDatabaseId ("${databaseId}") matches projectId ("${projectId}").`,
+    };
+  }
+
+  const dbPath = `projects/${projectId}/databases/${databaseId}`;
+  const restBaseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}`;
+
+  return {
+    valid: true,
+    projectId,
+    databaseId,
+    dbPath,
+    restBaseUrl,
+  };
+}
+
+interface ParsedServerServiceAccount {
+  clientEmail: string;
+  privateKey: string;
+  tokenUri: string;
+  fingerprint: string;
+}
+
+function parseServerServiceAccountFromEnv(): {
+  account: ParsedServerServiceAccount | null;
+  error?: string;
+} {
+  const inlineJson = (
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON ||
+    ''
+  ).trim();
+  if (inlineJson) {
+    try {
+      const parsed = JSON.parse(inlineJson) as {
+        client_email?: string;
+        private_key?: string;
+        token_uri?: string;
+      };
+      if (parsed.client_email && parsed.private_key) {
+        const clientEmail = parsed.client_email.trim();
+        const privateKey = parsed.private_key.replace(/\\n/g, '\n');
+        const tokenUri = (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim();
+        const fingerprint = crypto
+          .createHash('sha256')
+          .update(`${clientEmail}|${tokenUri}|${privateKey.slice(0, 64)}|${privateKey.length}`)
+          .digest('hex');
+        return { account: { clientEmail, privateKey, tokenUri, fingerprint } };
+      }
+      return { account: null, error: 'FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.' };
+    } catch {
+      return { account: null, error: 'FIREBASE_SERVICE_ACCOUNT_JSON contains invalid JSON.' };
+    }
+  }
+
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKeyRaw = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
+  if (clientEmail && privateKeyRaw) {
+    const privateKey = privateKeyRaw.replace(/\\n/g, '\n');
+    const tokenUri = 'https://oauth2.googleapis.com/token';
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(`${clientEmail}|${tokenUri}|${privateKey.slice(0, 64)}|${privateKey.length}`)
+      .digest('hex');
+    return { account: { clientEmail, privateKey, tokenUri, fingerprint } };
+  }
+
+  const credPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  if (credPath) {
+    try {
+      if (fs.existsSync(credPath)) {
+        const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8')) as {
+          client_email?: string;
+          private_key?: string;
+          token_uri?: string;
+        };
+        if (parsed.client_email && parsed.private_key) {
+          const saEmail = parsed.client_email.trim();
+          const privateKey = parsed.private_key.replace(/\\n/g, '\n');
+          const tokenUri = (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim();
+          const fingerprint = crypto
+            .createHash('sha256')
+            .update(`${saEmail}|${tokenUri}|${privateKey.slice(0, 64)}|${privateKey.length}`)
+            .digest('hex');
+          return { account: { clientEmail: saEmail, privateKey, tokenUri, fingerprint } };
+        }
+        return { account: null, error: 'GOOGLE_APPLICATION_CREDENTIALS file missing client_email or private_key.' };
+      }
+      return { account: null, error: 'GOOGLE_APPLICATION_CREDENTIALS file path not found.' };
+    } catch {
+      return { account: null, error: 'GOOGLE_APPLICATION_CREDENTIALS file could not be read or parsed.' };
+    }
+  }
+
+  return { account: null };
+}
+
+export function hasConfiguredServerServiceAccount(): boolean {
+  return Boolean(parseServerServiceAccountFromEnv().account);
+}
+
+let cachedSaToken: string | null = null;
+let cachedSaTokenFingerprint = '';
+let cachedSaTokenExpiresAtMs = 0;
+
+export async function getOptionalServerFirestoreAccessToken(): Promise<{
+  configured: boolean;
+  token: string | null;
+  error?: string;
+}> {
+  const { account, error } = parseServerServiceAccountFromEnv();
+  if (!account) {
+    return { configured: Boolean(error), token: null, error };
+  }
+
+  const nowMs = Date.now();
+  if (
+    cachedSaToken &&
+    cachedSaTokenFingerprint === account.fingerprint &&
+    nowMs < cachedSaTokenExpiresAtMs - 60_000
+  ) {
+    return { configured: true, token: cachedSaToken };
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' }), 'utf8').toString('base64url');
+  const claimB64 = Buffer.from(
+    JSON.stringify({
+      iss: account.clientEmail,
+      sub: account.clientEmail,
+      aud: account.tokenUri,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    }),
+    'utf8'
+  ).toString('base64url');
+
+  let signatureB64 = '';
+  try {
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(`${headerB64}.${claimB64}`);
+    signer.end();
+    signatureB64 = signer.sign(account.privateKey).toString('base64url');
+  } catch {
+    return { configured: true, token: null, error: 'Failed to sign server service-account OAuth assertion.' };
+  }
+
+  try {
+    const tokenResp = await fetch(account.tokenUri, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: `${headerB64}.${claimB64}.${signatureB64}`,
+      }).toString(),
+    });
+    if (!tokenResp.ok) {
+      return {
+        configured: true,
+        token: null,
+        error: `Service-account OAuth token exchange returned HTTP ${tokenResp.status}.`,
+      };
+    }
+    const tokenJson = (await tokenResp.json()) as { access_token?: string; expires_in?: number };
+    if (!tokenJson.access_token) {
+      return { configured: true, token: null, error: 'Service-account OAuth response missing access_token.' };
+    }
+    cachedSaToken = tokenJson.access_token;
+    cachedSaTokenFingerprint = account.fingerprint;
+    cachedSaTokenExpiresAtMs = nowMs + Math.max(60, Number(tokenJson.expires_in || 3600)) * 1000;
+    return { configured: true, token: cachedSaToken };
+  } catch (err) {
+    return {
+      configured: true,
+      token: null,
+      error: `Service-account OAuth network error: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 // Cache Google x509 public certs for Firebase ID token cryptographic verification
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
@@ -125,8 +340,9 @@ export interface VerifiedFirebaseUser {
 }
 
 export function toSafeTokenDiagnostics(user: VerifiedFirebaseUser): SafeTokenClaimDiagnostics {
-  const projectId = firebaseConfig.projectId || '';
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const target = getFirestoreTargetConfig();
+  const projectId = target.projectId;
+  const databaseId = target.databaseId;
   return {
     uid: user.uid,
     email: user.email,
