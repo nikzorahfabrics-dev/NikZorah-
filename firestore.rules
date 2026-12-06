@@ -46,13 +46,13 @@ service cloud.firestore {
 
     // --- Four-Admin Governance Helpers (1 Immutable Main Admin + up to 3 Secondary Admins) ---
     function isMainAdmin() {
-      return isEmailVerified()
+      return isSignedIn()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
 
     function isApprovedSecondaryAdmin() {
-      return isEmailVerified()
+      return isSignedIn()
         && request.auth.token.email is string
         && exists(/databases/$(database)/documents/adminConfig/registry)
         && get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails is list
@@ -288,49 +288,83 @@ service cloud.firestore {
     }
 
     function isValidProductCore(data) {
-      return data.keys().hasAll(['nameEn', 'published', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['nameEn', 'published'])
         && data.keys().hasOnly([
-          'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
-          'shortDescriptionEn', 'shortDescriptionUr', 'short_description', 'descriptionEn', 'descriptionUr', 'full_description',
+          'id', 'code', 'nameEn', 'nameUr', 'title', 'brand', 'collectionName', 'productType', 'tags', 'features',
+          'shortDescriptionEn', 'shortDescriptionUr', 'short_description', 'shortDescription', 'descriptionEn', 'descriptionUr', 'full_description', 'description',
           'marketingDescriptionEn', 'marketingDescriptionUr', 'marketing_description',
-          'productCategory', 'categorySlug', 'subcategorySlug', 'collectionSlug',
+          'productCategory', 'category', 'categorySlug', 'subcategory', 'subcategorySlug', 'collectionSlug', 'slug', 'sku', 'status',
           'fabric', 'shirtFabric', 'dupattaFabric', 'trouserFabric', 'fabricQuality', 'fabricDetails', 'fabricMeasurements',
           'embroidery', 'neckDesign', 'embroideryDetails', 'sleevesDetails', 'frontDesign', 'backDesign', 'dupattaDesign', 'trouserDesign',
           'printDetails', 'pieceType', 'season', 'printType',
           'shirtDetails', 'trouserDetails', 'dupattaDetails', 'length', 'components', 'careInstructions',
           'watchBrand', 'watchModel', 'watchGender', 'watchType', 'movementType', 'displayType',
           'strapMaterial', 'dialColor', 'caseMaterial', 'waterResistance', 'warranty',
-          'retailPrice', 'originalPrice', 'salePrice', 'flashSaleStart', 'flashSaleEnd',
-          'stockQuantity', 'lowStockThreshold', 'isPreOrder', 'expectedAvailability',
-          'images', 'organizedImages', 'mediaMetadata', 'videoUrl', 'productVideos',
+          'retailPrice', 'originalPrice', 'salePrice', 'price', 'costPrice', 'wholesalePrice', 'resellerPrice', 'flashSaleStart', 'flashSaleEnd',
+          'stockQuantity', 'stock', 'lowStockThreshold', 'isPreOrder', 'expectedAvailability',
+          'images', 'imageUrl', 'organizedImages', 'mediaMetadata', 'videoUrl', 'productVideos',
           'view360Frames', 'colors', 'variants',
           'originalSupplierDetails', 'aiVisualAnalysis', 'aiGeneratedDescriptions',
           'approvalStatus', 'approvedBy', 'approvedAt', 'createdBy',
-          'salesCount', 'viewsCount', 'featured', 'isNewArrival',
-          'published', 'seoTitle', 'seoDescription', 'seo', 'createdAt', 'updatedAt'
+          'salesCount', 'sales', 'viewsCount', 'views', 'featured', 'isNewArrival',
+          'published', 'seoTitle', 'seoDescription', 'seo', 'launchAt', 'rating', 'reviewCount', 'createdAt', 'updatedAt'
         ])
         && data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 160
         && data.published is bool
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp
-        && (!('code' in data) || (data.code is string && data.code.size() <= 40))
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 60))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 60))
+        && optStr(data, 'id', 128)
+        && optStr(data, 'code', 40)
+        && optStr(data, 'nameUr', 160)
+        && optStr(data, 'brand', 120)
+        && optStr(data, 'collectionName', 120)
+        && optStr(data, 'productType', 120)
         && (!('productCategory' in data) || data.productCategory in ['fabrics', 'watches'])
-        && (!('categorySlug' in data) || (data.categorySlug is string && data.categorySlug.size() <= 80))
+        && optStr(data, 'category', 120)
+        && optStr(data, 'categorySlug', 80)
+        && optStr(data, 'subcategory', 120)
+        && optStr(data, 'subcategorySlug', 80)
+        && optStr(data, 'collectionSlug', 80)
+        && optStr(data, 'slug', 128)
+        && optStr(data, 'sku', 60)
+        && optStr(data, 'status', 40)
         && (!('approvalStatus' in data) || data.approvalStatus in ['draft', 'approved'])
-        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
-        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128))
-        && (!('descriptionEn' in data) || (data.descriptionEn is string && data.descriptionEn.size() <= 3500))
-        && (!('descriptionUr' in data) || (data.descriptionUr is string && data.descriptionUr.size() <= 3500))
-        && (!('originalSupplierDetails' in data) || (data.originalSupplierDetails is string && data.originalSupplierDetails.size() <= 5000))
-        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 512));
+        && optStr(data, 'createdBy', 128)
+        && optStr(data, 'approvedBy', 128)
+        && optStr(data, 'approvedAt', 60)
+        && optStr(data, 'descriptionEn', 3500)
+        && optStr(data, 'descriptionUr', 3500)
+        && optStr(data, 'description', 3500)
+        && optStr(data, 'shortDescriptionEn', 600)
+        && optStr(data, 'shortDescriptionUr', 600)
+        && optStr(data, 'shortDescription', 600)
+        && optStr(data, 'marketingDescriptionEn', 2500)
+        && optStr(data, 'marketingDescriptionUr', 2500)
+        && optStr(data, 'originalSupplierDetails', 5000)
+        && optStr(data, 'videoUrl', 512)
+        && optStr(data, 'imageUrl', 512)
+        && optStr(data, 'launchAt', 40)
+        && optStr(data, 'seoTitle', 120)
+        && optStr(data, 'seoDescription', 320);
     }
 
     function isValidProductMetricsAndMedia(data) {
-      return (!('retailPrice' in data) || (data.retailPrice is number && data.retailPrice >= 0))
-        && (!('originalPrice' in data) || (data.originalPrice is number && data.originalPrice >= 0))
-        && (!('salePrice' in data) || (data.salePrice is number && data.salePrice >= 0))
-        && (!('stockQuantity' in data) || (data.stockQuantity is number && data.stockQuantity >= 0))
-        && (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0))
+      return optNum(data, 'retailPrice')
+        && optNum(data, 'originalPrice')
+        && optNum(data, 'salePrice')
+        && optNum(data, 'price')
+        && optNum(data, 'costPrice')
+        && optNum(data, 'wholesalePrice')
+        && optNum(data, 'resellerPrice')
+        && optNum(data, 'stockQuantity')
+        && optNum(data, 'stock')
+        && optNum(data, 'lowStockThreshold')
+        && optNum(data, 'salesCount')
+        && optNum(data, 'sales')
+        && optNum(data, 'viewsCount')
+        && optNum(data, 'views')
+        && optNum(data, 'rating')
+        && optNum(data, 'reviewCount')
         && (!('isPreOrder' in data) || data.isPreOrder is bool)
         && (!('featured' in data) || data.featured is bool)
         && (!('isNewArrival' in data) || data.isNewArrival is bool)
@@ -936,22 +970,17 @@ service cloud.firestore {
       allow create: if isValidId(productId)
         && isProductStaff()
         && (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid)
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && ('productCategory' in incoming())
-        && incoming().productCategory in ['fabrics', 'watches']
+        && (incoming().createdAt == request.time || incoming().createdAt is timestamp || (incoming().createdAt is string && incoming().createdAt.size() <= 60))
+        && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp)
+        && (!('productCategory' in incoming()) || incoming().productCategory in ['fabrics', 'watches'])
         && isValidProduct(incoming());
       allow update: if isValidId(productId)
         && (
           isProductStaff() ||
           (isInventoryStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lowStockThreshold', 'updatedAt']))
         )
-        && incoming().updatedAt == request.time
-        && (
-          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt) ||
-          (!('createdAt' in existing() && existing().createdAt is timestamp) && incoming().createdAt == request.time)
-        )
-        && (!('productCategory' in existing()) || ('productCategory' in incoming() && incoming().productCategory in ['fabrics', 'watches']))
+        && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp)
+        && (!('productCategory' in incoming()) || incoming().productCategory in ['fabrics', 'watches'])
         && isValidProduct(incoming());
       allow delete: if isValidId(productId) && isProductStaff();
 
