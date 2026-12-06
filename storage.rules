@@ -69,27 +69,31 @@ service firebase.storage {
       allow write: if isAuthorizedAdmin() && isSafeFileName(fileName) && (request.resource == null || isAllowedImage());
     }
 
-    // Customer return/refund evidence photos & videos (verified signed-in users create; Admins read/manage)
-    match /return-evidence/photos/{fileName} {
-      allow read: if isAuthorizedAdmin();
+    // Customer return/refund evidence photos & videos (verified customer must own the corresponding order in Firestore)
+    match /return-evidence/orders/{orderId}/photos/{fileName} {
+      allow read: if isAuthorizedAdmin() || (isSignedIn() && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)) && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)).data.userId == request.auth.uid);
       allow create, update: if isVerified()
         && isSafeFileName(fileName)
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|avif)');
-      allow delete: if isAuthorizedAdmin();
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|avif)')
+        && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId))
+        && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)).data.userId == request.auth.uid;
+      allow delete: if isAuthorizedAdmin() || (isSignedIn() && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)) && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)).data.userId == request.auth.uid);
     }
 
-    match /return-evidence/videos/{fileName} {
-      allow read: if isAuthorizedAdmin();
+    match /return-evidence/orders/{orderId}/videos/{fileName} {
+      allow read: if isAuthorizedAdmin() || (isSignedIn() && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)) && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)).data.userId == request.auth.uid);
       allow create, update: if isVerified()
         && isSafeFileName(fileName)
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 50 * 1024 * 1024
-        && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
-      allow delete: if isAuthorizedAdmin();
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime)')
+        && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId))
+        && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)).data.userId == request.auth.uid;
+      allow delete: if isAuthorizedAdmin() || (isSignedIn() && firestore.exists(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)) && firestore.get(/databases/ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093/documents/orders/$(orderId)).data.userId == request.auth.uid);
     }
   }
 }

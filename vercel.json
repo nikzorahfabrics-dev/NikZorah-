@@ -8,6 +8,12 @@
       "includeFiles": "{firebase-applet-config.json,server/**,shared/**}"
     }
   },
+  "crons": [
+    {
+      "path": "/api/admin/backups/cron",
+      "schedule": "0 3 * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
