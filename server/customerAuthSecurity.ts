@@ -575,11 +575,15 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
   }
 }
 
+const MIN_SESSION_SECRET_BYTES = 32;
+
 function resolveSessionSigningSecret(explicitSecret?: string): string {
   const fromArg = typeof explicitSecret === 'string' ? explicitSecret.trim() : '';
   if (fromArg) {
-    if (fromArg.length < 16) {
-      throw new Error('SECURITY_CONFIG_ERROR: CUSTOMER_SESSION_SECRET must be at least 16 characters.');
+    if (Buffer.byteLength(fromArg, 'utf8') < MIN_SESSION_SECRET_BYTES) {
+      throw new Error(
+        `SECURITY_CONFIG_ERROR: CUSTOMER_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_BYTES} bytes.`
+      );
     }
     return fromArg;
   }
@@ -589,8 +593,10 @@ function resolveSessionSigningSecret(explicitSecret?: string): string {
     ''
   ).trim();
   if (fromEnv) {
-    if (fromEnv.length < 16) {
-      throw new Error('SECURITY_CONFIG_ERROR: CUSTOMER_SESSION_SECRET must be at least 16 characters.');
+    if (Buffer.byteLength(fromEnv, 'utf8') < MIN_SESSION_SECRET_BYTES) {
+      throw new Error(
+        `SECURITY_CONFIG_ERROR: CUSTOMER_SESSION_SECRET must be at least ${MIN_SESSION_SECRET_BYTES} bytes.`
+      );
     }
     return fromEnv;
   }
@@ -600,7 +606,7 @@ function resolveSessionSigningSecret(explicitSecret?: string): string {
     process.env.ENFORCE_STRICT_SECURITY === 'true'
   ) {
     throw new Error(
-      'SECURITY_CONFIG_ERROR: Missing required environment variable CUSTOMER_SESSION_SECRET. Stable session signing secret is required in production.'
+      'SECURITY_CONFIG_ERROR: Missing required environment variable CUSTOMER_SESSION_SECRET. Stable session signing secret of at least 32 bytes is required in production.'
     );
   }
   return 'nikzorah_default_secure_customer_session_secret_32bytes_min';
@@ -1096,7 +1102,7 @@ export class CustomerVerificationService {
       if (params.challengeId && SAFE_DOC_ID_RE.test(params.challengeId)) {
         const ch = await tx.get('customerChallenges', params.challengeId);
         if (ch) {
-          if (ch.uid === params.caller.uid && ch.consumed !== true && now > Number(ch.expiresAtMs || 0)) {
+          if (ch.uid === params.caller.uid && ch.consumed !== true && now >= Number(ch.expiresAtMs || 0)) {
             ch.consumed = true;
             ch.updatedAt = nowIso;
             tx.set('customerChallenges', params.challengeId, ch);
@@ -1270,7 +1276,7 @@ export class CustomerVerificationService {
         };
       }
 
-      if (now > Number(challengeDoc.expiresAtMs || 0)) {
+      if (now >= Number(challengeDoc.expiresAtMs || 0)) {
         challengeDoc.consumed = true;
         challengeDoc.updatedAt = nowIso;
         tx.set('customerChallenges', cleanId, challengeDoc);

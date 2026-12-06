@@ -13,6 +13,9 @@ import {
   Loader2,
   ShieldAlert,
   ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowDown,
   Wand2,
   Plus,
   Image as ImageIcon,
@@ -24,7 +27,23 @@ import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/f
 import { useApp } from '../../contexts/AppContext';
 import { db, formatFirestoreErrorMessage } from '../../lib/firebase';
 import { saveInventoryProduct } from '../../lib/firestore';
-import { isValidProductCategory } from '../../../shared/productSchema';
+import {
+  allocateImageBatchSlots,
+  appendProductImageSafely,
+  formatProductImageCounter,
+  moveProductImage,
+  normalizeOrderedProductImages,
+  removeProductImage,
+  setCoverProductImage,
+  updateProductImageRole,
+} from '../../lib/productMediaManager';
+import {
+  MAX_PRODUCT_IMAGES,
+  MAX_PRODUCT_MEDIA_METADATA,
+  MAX_PRODUCT_VIDEOS,
+  PRODUCT_IMAGE_LIMIT_MESSAGE,
+  isValidProductCategory,
+} from '../../../shared/productSchema';
 import { PRIMARY_ADMIN_EMAIL } from '../../../shared/businessPolicy';
 import { DEFAULT_CATEGORIES, DEFAULT_COLLECTIONS } from '../../i18n/translations';
 import { SafeImage } from '../SafeImage';
@@ -263,6 +282,14 @@ export const AiProductAssistantTab: React.FC<{
   const [videoItems, setVideoItems] = useState<WorkingVideoItem[]>([]);
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const [isDraggingMedia, setIsDraggingMedia] = useState(false);
+  const [mediaLimitError, setMediaLimitError] = useState<string | null>(null);
+
+  const mediaItemsRef = useRef<WorkingMediaItem[]>(mediaItems);
+  const videoItemsRef = useRef<WorkingVideoItem[]>(videoItems);
+  const uploadQueueRef = useRef<UploadQueueItem[]>(uploadQueue);
+  mediaItemsRef.current = mediaItems;
+  videoItemsRef.current = videoItems;
+  uploadQueueRef.current = uploadQueue;
 
   const [analyzingAi, setAnalyzingAi] = useState(false);
   const [aiStatusStep, setAiStatusStep] = useState('');
@@ -378,7 +405,11 @@ export const AiProductAssistantTab: React.FC<{
         setProductDescription(parsed.supplierDetails);
       }
       if (Array.isArray(parsed.mediaItems) && parsed.mediaItems.length > 0 && mediaItems.length === 0) {
-        setMediaItems(parsed.mediaItems.filter((m) => Boolean(m && m.url)));
+        setMediaItems(
+          normalizeOrderedProductImages(
+            parsed.mediaItems.filter((m) => Boolean(m && m.url)).slice(0, MAX_PRODUCT_IMAGES)
+          )
+        );
       }
       if (Array.isArray(parsed.videoItems) && parsed.videoItems.length > 0 && videoItems.length === 0) {
         setVideoItems(
@@ -496,7 +527,8 @@ export const AiProductAssistantTab: React.FC<{
               caption: '',
             };
           });
-    setMediaItems(existingImages);
+    setMediaItems(normalizeOrderedProductImages(existingImages.slice(0, MAX_PRODUCT_IMAGES)));
+    setMediaLimitError(null);
 
     const vids =
       editingProduct.productVideos && editingProduct.productVideos.length > 0
@@ -638,11 +670,27 @@ export const AiProductAssistantTab: React.FC<{
     [form.variantsText]
   );
 
-  const orderedMediaItems = useMemo(() => {
-    const main = mediaItems.filter((m) => m.role === 'Main Product Image');
-    const others = mediaItems.filter((m) => m.role !== 'Main Product Image');
-    return [...main, ...others];
-  }, [mediaItems]);
+  const orderedMediaItems = useMemo(
+    () => normalizeOrderedProductImages(mediaItems),
+    [mediaItems]
+  );
+
+  const activeQueuedImagesCount = useMemo(
+    () =>
+      uploadQueue.filter(
+        (q) =>
+          q.kind === 'image' &&
+          (q.status === 'waiting' ||
+            q.status === 'compressing' ||
+            q.status === 'uploading' ||
+            q.status === 'processing')
+      ).length,
+    [uploadQueue]
+  );
+
+  const totalImagesIncludingQueue = orderedMediaItems.length + activeQueuedImagesCount;
+  const isImageSelectionDisabled = totalImagesIncludingQueue >= MAX_PRODUCT_IMAGES;
+  const isAtMaxProductImages = orderedMediaItems.length >= MAX_PRODUCT_IMAGES;
 
   const qualityReport = useMemo(
     () =>
@@ -984,9 +1032,10 @@ export const AiProductAssistantTab: React.FC<{
     );
 
     try {
+      const hasExistingImages = mediaItemsRef.current.length > 0;
       const uploaded = await processAndUploadProductImage(qItem.file, {
         id: qItem.id,
-        role: mediaItems.length === 0 && isFirstInBatch ? 'Main Product Image' : 'Other Images',
+        role: !hasExistingImages && isFirstInBatch ? 'Main Product Image' : 'Other Images',
         actorUid: user?.uid,
         signal: controller.signal,
         onThumbReady: (localThumbUrl) => {
@@ -1062,12 +1111,8 @@ export const AiProductAssistantTab: React.FC<{
       );
 
       setMediaItems((prev) => {
-        if (prev.some((m) => m.hash && m.hash === uploaded.hash)) {
-          showToast(`Duplicate "${qItem.name}" reused existing uploaded photo.`, 'info');
-          return prev;
-        }
-        return [
-          ...prev,
+        const result = appendProductImageSafely(
+          prev,
           {
             id: qItem.id,
             fileName: qItem.name,
@@ -1087,13 +1132,25 @@ export const AiProductAssistantTab: React.FC<{
             savedPercent: uploaded.savedPercent,
             uploadMs: uploaded.uploadMs,
             mimeType: uploaded.mimeType,
-            role: (!prev.some((m) => m.role === 'Main Product Image') && (isFirstInBatch || prev.length === 0)
-              ? 'Main Product Image'
-              : 'Other Images') as ProductImageRole,
+            role:
+              !prev.some((m) => m.role === 'Main Product Image') && (isFirstInBatch || prev.length === 0)
+                ? ('Main Product Image' as ProductImageRole)
+                : ('Other Images' as ProductImageRole),
             caption: '',
             aiDataUrl: uploaded.visionDataUrl,
           },
-        ].slice(0, 12);
+          MAX_PRODUCT_IMAGES
+        );
+        if (result.duplicated) {
+          showToast(`Duplicate "${qItem.name}" reused existing uploaded photo.`, 'info');
+          return prev;
+        }
+        if (result.limitReached) {
+          setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+          showToast(PRODUCT_IMAGE_LIMIT_MESSAGE, 'error');
+          return prev;
+        }
+        return result.items;
       });
     } catch (err) {
       if (err instanceof UploadCancelledError) {
@@ -1222,23 +1279,47 @@ export const AiProductAssistantTab: React.FC<{
   };
 
   const handleSetMainImage = (targetId: string) => {
-    setMediaItems((prev) => {
-      const chosen = prev.find((item) => item.id === targetId);
-      if (!chosen) return prev;
-      const others = prev
-        .filter((item) => item.id !== targetId)
-        .map((item) =>
-          item.role === 'Main Product Image'
-            ? { ...item, role: 'Other Images' as ProductImageRole }
-            : item
-        );
-      return [{ ...chosen, role: 'Main Product Image' as ProductImageRole }, ...others];
-    });
+    setMediaItems((prev) => setCoverProductImage(prev, targetId));
+  };
+
+  const handleMoveMediaItem = (targetId: string, direction: 'prev' | 'next') => {
+    setMediaItems((prev) => moveProductImage(prev, targetId, direction));
+  };
+
+  const handleChangeMediaRole = (targetId: string, nextRole: ProductImageRole) => {
+    setMediaItems((prev) => updateProductImageRole(prev, targetId, nextRole));
+  };
+
+  const handleRemoveMediaItem = (targetId: string) => {
+    const target = mediaItemsRef.current.find((item) => item.id === targetId);
+    if (target) {
+      cleanupRemovedSessionMedia(target);
+    }
+    setMediaLimitError(null);
+    setMediaItems((prev) => removeProductImage(prev, targetId));
   };
 
   const handleRetryQueueItem = async (id: string) => {
-    const target = uploadQueue.find((q) => q.id === id);
+    const target = uploadQueueRef.current.find((q) => q.id === id);
     if (!target) return;
+    if (target.kind === 'image') {
+      const currentOccupied =
+        mediaItemsRef.current.length +
+        uploadQueueRef.current.filter(
+          (q) =>
+            q.id !== id &&
+            q.kind === 'image' &&
+            (q.status === 'waiting' ||
+              q.status === 'compressing' ||
+              q.status === 'uploading' ||
+              q.status === 'processing')
+        ).length;
+      if (currentOccupied >= MAX_PRODUCT_IMAGES) {
+        setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+        showToast(PRODUCT_IMAGE_LIMIT_MESSAGE, 'error');
+        return;
+      }
+    }
     const nextController = new AbortController();
     const retryItem: UploadQueueItem = {
       ...target,
@@ -1251,14 +1332,14 @@ export const AiProductAssistantTab: React.FC<{
     };
     setUploadQueue((prev) => prev.map((q) => (q.id === id ? retryItem : q)));
     if (retryItem.kind === 'image') {
-      await uploadSingleImageTask(retryItem, mediaItems.length === 0);
+      await uploadSingleImageTask(retryItem, mediaItemsRef.current.length === 0);
     } else {
       await uploadSingleVideoTask(retryItem);
     }
   };
 
   const handleRetryAllFailed = async () => {
-    const failedItems = uploadQueue.filter((q) => q.status === 'failed');
+    const failedItems = uploadQueueRef.current.filter((q) => q.status === 'failed');
     if (failedItems.length === 0) return;
     for (const item of failedItems) {
       await handleRetryQueueItem(item.id);
@@ -1266,19 +1347,68 @@ export const AiProductAssistantTab: React.FC<{
   };
 
   const processIncomingFiles = async (rawFiles: File[]) => {
-    const validatedImages: File[] = [];
-    const validatedVideos: File[] = [];
+    if (rawFiles.length === 0) return;
+
+    const candidateImages: File[] = [];
+    const candidateVideos: File[] = [];
     const errors: string[] = [];
 
     for (const file of rawFiles) {
       const check = validateMediaFile(file);
       if (check.error) {
         errors.push(check.error);
-      } else if (check.kind === 'image' && validatedImages.length < 10) {
-        validatedImages.push(file);
-      } else if (check.kind === 'video' && validatedVideos.length < 3) {
-        validatedVideos.push(file);
+      } else if (check.kind === 'image') {
+        candidateImages.push(file);
+      } else if (check.kind === 'video') {
+        candidateVideos.push(file);
       }
+    }
+
+    const activeImgQueueCount = uploadQueueRef.current.filter(
+      (q) =>
+        q.kind === 'image' &&
+        (q.status === 'waiting' ||
+          q.status === 'compressing' ||
+          q.status === 'uploading' ||
+          q.status === 'processing')
+    ).length;
+
+    const activeVidQueueCount = uploadQueueRef.current.filter(
+      (q) =>
+        q.kind === 'video' &&
+        (q.status === 'waiting' ||
+          q.status === 'compressing' ||
+          q.status === 'uploading' ||
+          q.status === 'processing')
+    ).length;
+
+    const imageSlotPlan = allocateImageBatchSlots(
+      mediaItemsRef.current.length,
+      activeImgQueueCount,
+      candidateImages.length,
+      MAX_PRODUCT_IMAGES
+    );
+
+    const validatedImages = candidateImages.slice(0, imageSlotPlan.acceptedCount);
+    const remainingVideoSlots = Math.max(
+      0,
+      MAX_PRODUCT_VIDEOS - (videoItemsRef.current.length + activeVidQueueCount)
+    );
+    const validatedVideos = candidateVideos.slice(0, remainingVideoSlots);
+
+    if (imageSlotPlan.errorMessage) {
+      setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+      const overflowMsg =
+        imageSlotPlan.acceptedCount > 0
+          ? `${PRODUCT_IMAGE_LIMIT_MESSAGE} Added ${imageSlotPlan.acceptedCount} image(s) up to the ${MAX_PRODUCT_IMAGES}-image limit.`
+          : PRODUCT_IMAGE_LIMIT_MESSAGE;
+      errors.push(overflowMsg);
+    } else if (candidateImages.length > 0) {
+      setMediaLimitError(null);
+    }
+
+    if (candidateVideos.length > remainingVideoSlots) {
+      errors.push(`Maximum ${MAX_PRODUCT_VIDEOS} videos allowed per product.`);
     }
 
     if (errors.length > 0) {
@@ -1287,8 +1417,9 @@ export const AiProductAssistantTab: React.FC<{
 
     if (validatedImages.length === 0 && validatedVideos.length === 0) return;
 
+    const nowTs = Date.now();
     const imgQueueItems: UploadQueueItem[] = validatedImages.map((f, i) => ({
-      id: `img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+      id: `img-${nowTs}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       file: f,
       name: f.name,
       kind: 'image',
@@ -1302,7 +1433,7 @@ export const AiProductAssistantTab: React.FC<{
     }));
 
     const vidQueueItems: UploadQueueItem[] = validatedVideos.map((f, i) => ({
-      id: `vid-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+      id: `vid-${nowTs}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       file: f,
       name: f.name,
       kind: 'video',
@@ -1577,6 +1708,7 @@ export const AiProductAssistantTab: React.FC<{
     setSuggestedSubcategories([]);
     setAiErrorBanner(null);
     setSaveErrorBanner(null);
+    setMediaLimitError(null);
     setCategoryError(null);
     setRetailPriceError(null);
     setAiStageIndex(0);
@@ -1976,12 +2108,23 @@ export const AiProductAssistantTab: React.FC<{
     }
 
     const activeQueueCount = uploadQueue.filter(
-      (q) => q.status === 'waiting' || q.status === 'uploading' || q.status === 'processing'
+      (q) =>
+        q.status === 'waiting' ||
+        q.status === 'compressing' ||
+        q.status === 'uploading' ||
+        q.status === 'processing'
     ).length;
     if (activeQueueCount > 0) {
       const msg = '[storage-upload-failed] Active image/video uploads are still running. Wait until uploads finish before saving.';
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
+      return;
+    }
+
+    if (orderedMediaItems.length > MAX_PRODUCT_IMAGES) {
+      setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+      setSaveErrorBanner(`[invalid-product-payload] ${PRODUCT_IMAGE_LIMIT_MESSAGE}`);
+      showToast(PRODUCT_IMAGE_LIMIT_MESSAGE, 'error');
       return;
     }
 
@@ -2107,7 +2250,7 @@ export const AiProductAssistantTab: React.FC<{
           ...(typeof v.uploadMs === 'number' && Number.isFinite(v.uploadMs) ? { uploadMs: v.uploadMs } : {}),
           ...(v.mimeType ? { mimeType: v.mimeType } : {}),
         })),
-      ].slice(0, 16);
+      ].slice(0, MAX_PRODUCT_MEDIA_METADATA);
 
       const seoKeywordsEnList = form.seoKeywordsEn
         .split(',')
@@ -2182,8 +2325,8 @@ export const AiProductAssistantTab: React.FC<{
           ? { lowStockThreshold: Math.max(1, Number(form.lowStockThreshold) || 5) }
           : {}),
         isPreOrder: Boolean(form.isPreOrder),
-        images: orderedMediaItems.map((m) => m.url).slice(0, 12),
-        organizedImages: organizedClean.slice(0, 12),
+        images: orderedMediaItems.map((m) => m.url).slice(0, MAX_PRODUCT_IMAGES),
+        organizedImages: organizedClean.slice(0, MAX_PRODUCT_IMAGES),
         mediaMetadata: mediaMetadataClean,
         videoUrl: (videoUrls[0] || '').slice(0, 512),
         productVideos: videoUrls,
@@ -2432,57 +2575,119 @@ export const AiProductAssistantTab: React.FC<{
                 </h3>
                 <p className="text-[11px] text-[#64748B] mt-0.5">
                   {isUr
-                    ? 'خودکار WebP کمپریشن اور ریسپانسیو سائز (thumb, card, large) · JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM'
-                    : 'Auto-compressed to WebP responsive sizes (thumb, card, large) · JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM'}
+                    ? `خودکار WebP کمپریشن اور ریسپانسیو سائز (زیادہ سے زیادہ ${MAX_PRODUCT_IMAGES} تصاویر) · JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM`
+                    : `Auto-compressed to WebP responsive sizes (up to ${MAX_PRODUCT_IMAGES} photos) · JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM`}
                 </p>
               </div>
-              <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0" dir="ltr">
-                {mediaItems.length} photos · {videoItems.length} videos
-              </span>
+              <div className="text-right shrink-0" dir="ltr">
+                <span
+                  data-testid="product-image-counter"
+                  className={`inline-block font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                    isImageSelectionDisabled
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                      : 'bg-[#F8F9FB] text-[#1E242B] dark:bg-[#0D1117] dark:text-slate-200 border border-[#E5E7EB] dark:border-white/10'
+                  }`}
+                >
+                  {formatProductImageCounter(orderedMediaItems.length)}
+                </span>
+                <p className="font-mono-tabular text-[10px] text-[#64748B] mt-0.5">
+                  {videoItems.length} / {MAX_PRODUCT_VIDEOS} videos
+                </p>
+              </div>
             </div>
+
+            {(isImageSelectionDisabled || mediaLimitError) && (
+              <div
+                role="alert"
+                data-testid="product-image-limit-alert"
+                className="px-3.5 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-xs font-medium text-amber-900 dark:text-amber-200 flex items-center gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{mediaLimitError || PRODUCT_IMAGE_LIMIT_MESSAGE}</span>
+              </div>
+            )}
 
             {/* Single Unified Drag & Drop Upload Zone */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
-                setIsDraggingMedia(true);
+                if (!isImageSelectionDisabled) {
+                  setIsDraggingMedia(true);
+                }
               }}
               onDragLeave={() => setIsDraggingMedia(false)}
               onDrop={(e) => {
                 e.preventDefault();
                 setIsDraggingMedia(false);
-                processIncomingFiles(Array.from(e.dataTransfer.files || []));
+                const dropped = Array.from(e.dataTransfer.files || []);
+                if (isImageSelectionDisabled) {
+                  const hasDroppedImages = dropped.some((f) => validateMediaFile(f).kind === 'image');
+                  if (hasDroppedImages) {
+                    setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+                    showToast(PRODUCT_IMAGE_LIMIT_MESSAGE, 'error');
+                  }
+                  const nonImageFiles = dropped.filter((f) => validateMediaFile(f).kind === 'video');
+                  if (nonImageFiles.length > 0) {
+                    processIncomingFiles(nonImageFiles);
+                  }
+                  return;
+                }
+                processIncomingFiles(dropped);
               }}
-              onClick={() => mediaInputRef.current?.click()}
+              onClick={() => {
+                if (isImageSelectionDisabled) {
+                  setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+                  showToast(PRODUCT_IMAGE_LIMIT_MESSAGE, 'error');
+                  return;
+                }
+                mediaInputRef.current?.click();
+              }}
               role="button"
-              tabIndex={0}
+              aria-disabled={isImageSelectionDisabled}
+              tabIndex={isImageSelectionDisabled ? -1 : 0}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
+                  if (isImageSelectionDisabled) {
+                    setMediaLimitError(PRODUCT_IMAGE_LIMIT_MESSAGE);
+                    showToast(PRODUCT_IMAGE_LIMIT_MESSAGE, 'error');
+                    return;
+                  }
                   mediaInputRef.current?.click();
                 }
               }}
-              className={`flex-1 min-h-[220px] rounded-xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
-                isDraggingMedia
-                  ? 'border-[#6366F1] bg-[#EEF2FF]/60 dark:bg-[#6366F1]/10'
-                  : 'border-[#CBD5E1] dark:border-white/15 bg-[#F8F9FB] dark:bg-[#0D1117] hover:border-[#6366F1]'
+              className={`flex-1 min-h-[200px] rounded-xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center transition-colors ${
+                isImageSelectionDisabled
+                  ? 'border-amber-300 dark:border-amber-800/50 bg-[#F8F9FB]/70 dark:bg-[#0D1117]/60 opacity-65 cursor-not-allowed'
+                  : isDraggingMedia
+                  ? 'border-[#6366F1] bg-[#EEF2FF]/60 dark:bg-[#6366F1]/10 cursor-pointer'
+                  : 'border-[#CBD5E1] dark:border-white/15 bg-[#F8F9FB] dark:bg-[#0D1117] hover:border-[#6366F1] cursor-pointer'
               }`}
             >
               <div className="w-12 h-12 rounded-xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 flex items-center justify-center text-[#6366F1] mb-3">
                 <Upload className="w-5 h-5" />
               </div>
               <p className="text-sm font-semibold text-[#1E242B] dark:text-white">
-                {isUr ? 'پروڈکٹ کی تصاویر یا ویڈیوز یہاں ڈراپ کریں' : 'Drag & drop product photos or videos here'}
+                {isImageSelectionDisabled
+                  ? PRODUCT_IMAGE_LIMIT_MESSAGE
+                  : isUr
+                  ? 'پروڈکٹ کی تصاویر یا ویڈیوز یہاں ڈراپ کریں'
+                  : 'Drag & drop product photos or videos here'}
               </p>
               <p className="text-xs text-[#64748B] mt-1">
-                {isUr
-                  ? 'یا ڈیوائس سے منتخب کریں · JPG, JPEG, PNG, WEBP, MP4, WEBM'
-                  : 'or click to browse from your device · Concurrent upload with SHA-256 deduplication'}
+                {isImageSelectionDisabled
+                  ? isUr
+                    ? 'مزید تصاویر شامل کرنے کے لیے پہلے کوئی تصویر ہٹائیں۔'
+                    : 'Remove an existing photo below if you want to upload a different image.'
+                  : isUr
+                  ? `یا ڈیوائس سے منتخب کریں (زیادہ سے زیادہ ${MAX_PRODUCT_IMAGES} تصاویر) · JPG, JPEG, PNG, WEBP, MP4, WEBM`
+                  : `Select multiple images at once or add in batches (up to ${MAX_PRODUCT_IMAGES} images total)`}
               </p>
               <input
                 ref={mediaInputRef}
                 type="file"
                 multiple
+                disabled={isImageSelectionDisabled}
                 accept=".jpg,.jpeg,.png,.webp,.avif,.gif,.svg,.mp4,.webm,image/jpeg,image/png,image/webp,image/avif,image/gif,image/svg+xml,video/mp4,video/webm"
                 className="hidden"
                 onChange={(e) => {
@@ -2716,17 +2921,23 @@ export const AiProductAssistantTab: React.FC<{
               </div>
             )}
 
-            {/* Uploaded Photos & Videos Previews with Set Main / Replace / Remove */}
-            {(mediaItems.length > 0 || videoItems.length > 0) && (
+            {/* Uploaded Photos & Videos Previews with Set Cover / Reorder / Replace / Remove */}
+            {(orderedMediaItems.length > 0 || videoItems.length > 0) && (
               <div className="space-y-3 pt-1">
-                {mediaItems.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-                    {mediaItems.map((m, idx) => {
-                      const isMain = m.role === 'Main Product Image' || (idx === 0 && !mediaItems.some((item) => item.role === 'Main Product Image'));
+                {orderedMediaItems.length > 0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
+                    {orderedMediaItems.map((m, idx) => {
+                      const isMain =
+                        m.role === 'Main Product Image' ||
+                        (idx === 0 && !orderedMediaItems.some((item) => item.role === 'Main Product Image'));
                       return (
                       <div
                         key={m.id}
-                        className="group relative rounded-xl overflow-hidden border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]"
+                        className={`group relative rounded-xl overflow-hidden border bg-[#F8F9FB] dark:bg-[#0D1117] ${
+                          isMain
+                            ? 'border-[#F06A28]'
+                            : 'border-[#E5E7EB] dark:border-white/10'
+                        }`}
                       >
                         <div className="aspect-square relative">
                           <SafeImage
@@ -2734,9 +2945,12 @@ export const AiProductAssistantTab: React.FC<{
                             alt={m.fileName || `Photo ${idx + 1}`}
                             className="w-full h-full object-cover"
                           />
+                          <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono-tabular">
+                            #{idx + 1}
+                          </span>
                           {isMain && (
-                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-medium">
-                              {isUr ? 'مرکزی' : 'Main'}
+                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#F06A28] text-white text-[10px] font-semibold">
+                              {isUr ? 'کور تصویر' : 'Cover'}
                             </span>
                           )}
                           {typeof m.sizeBytes === 'number' && m.sizeBytes > 0 && (
@@ -2754,44 +2968,74 @@ export const AiProductAssistantTab: React.FC<{
                             </span>
                           )}
                         </div>
-                        <div className="p-1.5 flex items-center justify-between gap-1 text-[10px]">
-                          <div className="flex items-center gap-2 min-w-0">
-                            {!isMain && (
+                        <div className="p-1.5 space-y-1 text-[10px]">
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {!isMain && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSetMainImage(m.id);
+                                  }}
+                                  className="text-[#F06A28] hover:underline font-medium shrink-0"
+                                >
+                                  {isUr ? 'کور بنائیں' : 'Set Cover'}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleSetMainImage(m.id);
+                                  setReplacingPhotoId(m.id);
+                                  replacePhotoInputRef.current?.click();
                                 }}
-                                className="text-[#F06A28] hover:underline font-medium shrink-0"
+                                className="text-[#6366F1] hover:underline font-medium shrink-0"
                               >
-                                {isUr ? 'مرکزی بنائیں' : 'Set Main'}
+                                {isUr ? 'تبدیل' : 'Replace'}
                               </button>
-                            )}
+                            </div>
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setReplacingPhotoId(m.id);
-                                replacePhotoInputRef.current?.click();
+                                handleRemoveMediaItem(m.id);
                               }}
-                              className="text-[#6366F1] hover:underline font-medium shrink-0"
+                              aria-label="Remove photo"
+                              className="text-red-500 hover:text-red-600 p-0.5 shrink-0"
                             >
-                              {isUr ? 'تبدیل' : 'Replace'}
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              cleanupRemovedSessionMedia(m);
-                              setMediaItems((prev) => prev.filter((item) => item.id !== m.id));
-                            }}
-                            aria-label="Remove photo"
-                            className="text-red-500 hover:text-red-600 p-0.5 shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {orderedMediaItems.length > 1 && (
+                            <div className="flex items-center justify-between pt-0.5 border-t border-[#E5E7EB]/60 dark:border-white/5 text-[#64748B]">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleMoveMediaItem(m.id, 'prev');
+                                }}
+                                aria-label="Move image earlier"
+                                className="inline-flex items-center gap-0.5 hover:text-[#1E242B] dark:hover:text-white disabled:opacity-30"
+                              >
+                                <ArrowLeft className="w-3 h-3" />
+                              </button>
+                              <span className="font-mono-tabular text-[9px]">Order {idx + 1}</span>
+                              <button
+                                type="button"
+                                disabled={idx === orderedMediaItems.length - 1}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleMoveMediaItem(m.id, 'next');
+                                }}
+                                aria-label="Move image later"
+                                className="inline-flex items-center gap-0.5 hover:text-[#1E242B] dark:hover:text-white disabled:opacity-30"
+                              >
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                       );
@@ -3298,17 +3542,32 @@ export const AiProductAssistantTab: React.FC<{
         {/* Left Column: Media Gallery & Video Management */}
         <section className={`${panelCls} lg:col-span-5 p-5 space-y-4`}>
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white flex items-center gap-1.5">
-              <ImageIcon className="w-4 h-4 text-[#6366F1]" />
-              <span>Media Gallery ({orderedMediaItems.length} photos · {videoItems.length} videos)</span>
-            </h3>
-            <label className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] cursor-pointer">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1E242B] dark:text-white flex items-center gap-1.5">
+                <ImageIcon className="w-4 h-4 text-[#6366F1]" />
+                <span>Media Gallery</span>
+              </h3>
+              <p
+                data-testid="review-image-counter"
+                className="text-[11px] font-mono-tabular text-[#64748B] mt-0.5"
+              >
+                {formatProductImageCounter(orderedMediaItems.length)} · {videoItems.length} / {MAX_PRODUCT_VIDEOS} videos
+              </p>
+            </div>
+            <label
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border ${
+                isImageSelectionDisabled
+                  ? 'border-amber-300 dark:border-amber-800/50 bg-amber-50/70 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 opacity-65 cursor-not-allowed'
+                  : 'border-[#E5E7EB] dark:border-white/15 hover:border-[#6366F1] cursor-pointer'
+              }`}
+            >
               <Plus className="w-3.5 h-3.5 text-[#6366F1]" />
-              <span>Add Media</span>
+              <span>{isImageSelectionDisabled ? 'Limit Reached' : 'Add Media'}</span>
               <input
                 type="file"
                 multiple
-                accept=".jpg,.jpeg,.png,.webp,.mp4,.webm,image/jpeg,image/png,image/webp,video/mp4,video/webm"
+                disabled={isImageSelectionDisabled}
+                accept=".jpg,.jpeg,.png,.webp,.avif,.gif,.svg,.mp4,.webm,image/jpeg,image/png,image/webp,image/avif,image/gif,image/svg+xml,video/mp4,video/webm"
                 className="hidden"
                 onChange={(e) => {
                   const files = Array.from(e.target.files || []);
@@ -3319,12 +3578,25 @@ export const AiProductAssistantTab: React.FC<{
             </label>
           </div>
 
+          {(isImageSelectionDisabled || mediaLimitError) && (
+            <div
+              role="alert"
+              data-testid="review-image-limit-alert"
+              className="px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-[11px] font-medium text-amber-900 dark:text-amber-200 flex items-center gap-2"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{mediaLimitError || PRODUCT_IMAGE_LIMIT_MESSAGE}</span>
+            </div>
+          )}
+
           {uploadQueue.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
               {uploadQueue.map((item) => {
                 const mbDone = (item.bytesTransferred / (1024 * 1024)).toFixed(2);
                 const mbTotal = Math.max(0.01, item.totalBytes / (1024 * 1024)).toFixed(2);
                 const speedText = formatUploadSpeed(item.speedBytesPerSec);
+                const compPct = item.compressionProgress ?? 0;
+                const displayBarPct = item.status === 'compressing' ? compPct : item.progress;
                 return (
                   <div
                     key={item.id}
@@ -3361,7 +3633,7 @@ export const AiProductAssistantTab: React.FC<{
                         ) : (
                           <>
                             <span className="font-mono-tabular text-[#6366F1] font-semibold" dir="ltr">
-                              {item.progress}%
+                              {displayBarPct}%
                             </span>
                             <button
                               type="button"
@@ -3375,9 +3647,15 @@ export const AiProductAssistantTab: React.FC<{
                         )}
                       </div>
                     </div>
-                    <p className="text-[10px] font-mono-tabular text-[#64748B] truncate">
+                    <p
+                      className={`text-[10px] font-mono-tabular truncate ${
+                        item.status === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-[#64748B]'
+                      }`}
+                    >
                       {item.status === 'waiting'
                         ? 'Ready to upload.'
+                        : item.status === 'compressing'
+                        ? `Compressing & preparing variants (${compPct}%)...`
                         : item.status === 'processing'
                         ? item.kind === 'video'
                           ? 'Processing video...'
@@ -3394,7 +3672,7 @@ export const AiProductAssistantTab: React.FC<{
                           className={`h-full transition-all ${
                             item.status === 'completed' ? 'bg-emerald-500' : 'bg-[#6366F1]'
                           }`}
-                          style={{ width: `${item.progress}%` }}
+                          style={{ width: `${displayBarPct}%` }}
                         />
                       </div>
                     )}
@@ -3417,50 +3695,83 @@ export const AiProductAssistantTab: React.FC<{
                   className="w-full h-full object-cover"
                 />
                 <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/75 text-white text-[11px] font-medium">
-                  {orderedMediaItems[0].role}
+                  Cover · {orderedMediaItems[0].role}
                 </span>
               </div>
 
-              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {orderedMediaItems.map((m) => (
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                {orderedMediaItems.map((m, idx) => {
+                  const isCover =
+                    m.role === 'Main Product Image' ||
+                    (idx === 0 && !orderedMediaItems.some((item) => item.role === 'Main Product Image'));
+                  return (
                   <div
                     key={m.id}
-                    className="flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]"
+                    className={`flex items-center gap-2.5 p-2 rounded-xl border bg-[#F8F9FB] dark:bg-[#0D1117] ${
+                      isCover ? 'border-[#F06A28]/70' : 'border-[#E5E7EB] dark:border-white/10'
+                    }`}
                   >
-                    <SafeImage
-                      src={m.thumbUrl || m.url}
-                      alt={m.role}
-                      className="w-12 h-12 rounded-lg object-cover shrink-0"
-                    />
+                    <div className="relative shrink-0">
+                      <SafeImage
+                        src={m.thumbUrl || m.url}
+                        alt={m.role}
+                        className="w-12 h-12 rounded-lg object-cover"
+                      />
+                      <span className="absolute -top-1 -left-1 px-1 rounded bg-[#1E242B] text-white text-[9px] font-mono-tabular">
+                        #{idx + 1}
+                      </span>
+                    </div>
                     <div className="flex-1 min-w-0 space-y-1">
-                      <select
-                        value={m.role}
-                        onChange={(e) => {
-                          const nextRole = e.target.value as ProductImageRole;
-                          setMediaItems((prev) =>
-                            prev.map((item) =>
-                              item.id === m.id ? { ...item, role: nextRole } : item
-                            )
-                          );
-                        }}
-                        className="w-full px-2 py-1 text-[11px] rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#161B22] text-[#1E242B] dark:text-white"
-                      >
-                        {IMAGE_ROLES.map((role) => (
-                          <option key={role} value={role}>
-                            {role}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={m.role}
+                          onChange={(e) =>
+                            handleChangeMediaRole(m.id, e.target.value as ProductImageRole)
+                          }
+                          className="w-full px-2 py-1 text-[11px] rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#161B22] text-[#1E242B] dark:text-white"
+                        >
+                          {IMAGE_ROLES.map((role) => (
+                            <option key={role} value={role}>
+                              {role}
+                            </option>
+                          ))}
+                        </select>
+                        {isCover && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#F06A28]/15 text-[#F06A28] text-[10px] font-semibold shrink-0">
+                            Cover
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center gap-3 text-[10px]">
-                        {m.role !== 'Main Product Image' && (
+                        {!isCover && (
                           <button
                             type="button"
                             onClick={() => handleSetMainImage(m.id)}
                             className="text-[#F06A28] hover:underline font-medium"
                           >
-                            Set Main
+                            Set Cover
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveMediaItem(m.id, 'prev')}
+                          aria-label={`Move photo ${idx + 1} up`}
+                          className="inline-flex items-center gap-0.5 text-[#64748B] hover:text-[#1E242B] dark:hover:text-white disabled:opacity-30 font-medium"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                          <span>Up</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === orderedMediaItems.length - 1}
+                          onClick={() => handleMoveMediaItem(m.id, 'next')}
+                          aria-label={`Move photo ${idx + 1} down`}
+                          className="inline-flex items-center gap-0.5 text-[#64748B] hover:text-[#1E242B] dark:hover:text-white disabled:opacity-30 font-medium"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                          <span>Down</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -3473,9 +3784,7 @@ export const AiProductAssistantTab: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            setMediaItems((prev) => prev.filter((item) => item.id !== m.id))
-                          }
+                          onClick={() => handleRemoveMediaItem(m.id)}
                           className="text-red-500 hover:underline font-medium"
                         >
                           Remove
@@ -3483,7 +3792,8 @@ export const AiProductAssistantTab: React.FC<{
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

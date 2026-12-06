@@ -870,7 +870,7 @@ export async function handleCreateAiProductJob(req: Request, res: Response): Pro
   const videoKeyframes = Array.isArray(body.videoKeyframes) ? body.videoKeyframes : [];
   const availableCategories = Array.isArray(body.availableCategories) ? body.availableCategories : [];
   const existingSkus = Array.isArray(body.existingSkus) ? body.existingSkus.map(String) : [];
-  const mediaItemsSummary = Array.isArray(body.mediaItemsSummary) ? body.mediaItemsSummary.slice(0, 16) : [];
+  const mediaItemsSummary = Array.isArray(body.mediaItemsSummary) ? body.mediaItemsSummary.slice(0, 54) : [];
 
   if (!supplierDetails && !productTitle && !productDescription && images.length === 0 && videos.length === 0 && videoKeyframes.length === 0) {
     res.status(400).json({

@@ -408,10 +408,26 @@ export function createApiApp(): Express {
     scopeByAccount: true,
   });
 
+  const mediaMutationLimiter = createRateLimiter({
+    name: 'media_mutation',
+    windowMs: 60_000,
+    maxRequests: 320,
+    scopeByAccount: true,
+    onLimitExceeded: (info) => {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'api_abuse_burst',
+        severity: 'high',
+        targetPath: info.route,
+        clientIp: info.ip,
+        summary: `Media endpoint rate limit exceeded on ${info.route}.`,
+      });
+    },
+  });
+
   const mediaUploadLimiter = createRateLimiter({
     name: 'media_upload',
     windowMs: 5 * 60_000,
-    maxRequests: 35,
+    maxRequests: 260,
     scopeByAccount: true,
     onLimitExceeded: (info) => {
       defaultSecurityMonitoring.recordSevereAnomalyBurst({
@@ -487,7 +503,8 @@ export function createApiApp(): Express {
     next();
   });
 
-  app.use(['/api/admin', '/api/ai/admin', '/api/media'], adminMutationLimiter);
+  app.use(['/api/admin', '/api/ai/admin'], adminMutationLimiter);
+  app.use('/api/media', mediaMutationLimiter);
   app.use(['/api/orders', '/api/customer', '/api/account', '/api/ai/assistant', '/api/payments', '/api/admin'], appCheckMiddleware);
 
   // Health Check

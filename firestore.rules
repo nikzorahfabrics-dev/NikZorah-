@@ -334,9 +334,9 @@ service cloud.firestore {
         && (!('isPreOrder' in data) || data.isPreOrder is bool)
         && (!('featured' in data) || data.featured is bool)
         && (!('isNewArrival' in data) || data.isNewArrival is bool)
-        && (!('images' in data) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || data.images[0] is string)))
-        && (!('organizedImages' in data) || (data.organizedImages is list && data.organizedImages.size() <= 12 && (data.organizedImages.size() == 0 || data.organizedImages[0] is map)))
-        && (!('mediaMetadata' in data) || (data.mediaMetadata is list && data.mediaMetadata.size() <= 16 && (data.mediaMetadata.size() == 0 || data.mediaMetadata[0] is map)))
+        && (!('images' in data) || (data.images is list && data.images.size() <= 50 && (data.images.size() == 0 || data.images[0] is string)))
+        && (!('organizedImages' in data) || (data.organizedImages is list && data.organizedImages.size() <= 50 && (data.organizedImages.size() == 0 || data.organizedImages[0] is map)))
+        && (!('mediaMetadata' in data) || (data.mediaMetadata is list && data.mediaMetadata.size() <= 54 && (data.mediaMetadata.size() == 0 || data.mediaMetadata[0] is map)))
         && (!('productVideos' in data) || (data.productVideos is list && data.productVideos.size() <= 4 && (data.productVideos.size() == 0 || data.productVideos[0] is string)))
         && (!('view360Frames' in data) || (data.view360Frames is list && data.view360Frames.size() <= 36 && (data.view360Frames.size() == 0 || data.view360Frames[0] is string)))
         && (!('colors' in data) || (data.colors is list && data.colors.size() <= 16 && (data.colors.size() == 0 || data.colors[0] is string)))
@@ -612,7 +612,7 @@ service cloud.firestore {
         && data.stageIndex is number && data.stageIndex >= 0 && data.stageIndex <= 5
         && data.stageLabel is string && data.stageLabel.size() <= 120
         && optStr(data, 'supplierDetails', 8000)
-        && (!data.keys().hasAny(['mediaItems']) || (data.mediaItems is list && data.mediaItems.size() <= 16 && (data.mediaItems.size() == 0 || data.mediaItems[0] is map)))
+        && (!data.keys().hasAny(['mediaItems']) || (data.mediaItems is list && data.mediaItems.size() <= 54 && (data.mediaItems.size() == 0 || data.mediaItems[0] is map)))
         && (!data.keys().hasAny(['visionResult']) || data.visionResult is map)
         && (!data.keys().hasAny(['parsedResult']) || data.parsedResult is map)
         && (!data.keys().hasAny(['generatedCopy']) || data.generatedCopy is map)

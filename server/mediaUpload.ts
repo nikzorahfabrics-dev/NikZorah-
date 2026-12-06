@@ -2073,7 +2073,7 @@ export async function handleMediaCleanup(req: Request, res: Response): Promise<v
   if (!caller) return;
 
   const urls = Array.isArray((req.body as { urls?: unknown })?.urls)
-    ? ((req.body as { urls: unknown[] }).urls.filter((u): u is string => typeof u === 'string').slice(0, 80))
+    ? ((req.body as { urls: unknown[] }).urls.filter((u): u is string => typeof u === 'string').slice(0, 250))
     : [];
 
   let cleanedCount = 0;
@@ -2083,19 +2083,22 @@ export async function handleMediaCleanup(req: Request, res: Response): Promise<v
     const token = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
     const blobUrls = urls.filter((u) => isValidHttpsBlobUrl(u));
     if (blobUrls.length > 0 && token) {
-      try {
-        const resp = await fetch('https://blob.vercel-storage.com/delete', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'x-api-version': '7',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ urls: blobUrls }),
-        });
-        if (resp.ok) cleanedCount += blobUrls.length;
-      } catch {
-        // Non-fatal cleanup
+      for (let i = 0; i < blobUrls.length; i += 100) {
+        const chunk = blobUrls.slice(i, i + 100);
+        try {
+          const resp = await fetch('https://blob.vercel-storage.com/delete', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'x-api-version': '7',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ urls: chunk }),
+          });
+          if (resp.ok) cleanedCount += chunk.length;
+        } catch {
+          // Non-fatal cleanup
+        }
       }
     }
   } else if (provider === 'local') {

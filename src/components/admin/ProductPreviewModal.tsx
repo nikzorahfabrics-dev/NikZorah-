@@ -74,6 +74,7 @@ export const ProductPreviewModal: React.FC<{
 
   useEffect(() => {
     setLang(language);
+    setActiveImageIdx(0);
   }, [language, open]);
 
   if (!open) return null;
@@ -167,7 +168,7 @@ export const ProductPreviewModal: React.FC<{
                 )}
               </div>
               {imgs.length > 1 && (
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-5 gap-2 max-h-48 overflow-y-auto pr-1">
                   {imgs.map((img, i) => (
                     <button
                       key={`${img.url}-${i}`}

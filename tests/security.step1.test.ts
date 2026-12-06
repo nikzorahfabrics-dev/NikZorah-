@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import {
@@ -34,7 +36,7 @@ test('Step 1 Security Suite — Permanent Firestore Customer OTP, Lockout & Veri
     await firestoreServer.close();
   });
 
-  await t.test('1. OTP challenge expires after exactly 30 seconds', async () => {
+  await t.test('1. OTP challenge expires at exactly 30,000 ms (29,999 ms valid; 30,000 ms & 30,001 ms expired)', async () => {
     let nowMs = 1_700_000_000_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
@@ -42,45 +44,88 @@ test('Step 1 Security Suite — Permanent Firestore Customer OTP, Lockout & Veri
       store: firestoreServer.createStore(),
     });
     const caller = makeCaller(`cust_exp_1_${Math.random().toString(36).slice(2, 10)}`, 'buyer1@example.com');
-    const start = await svc.startChallenge({
+
+    // A) 29,999 ms elapsed -> still valid
+    const startA = await svc.startChallenge({
       caller,
-      flowId: 'flow_exp_1',
+      flowId: 'flow_exp_29999',
       flowType: 'login',
       channel: 'email',
     });
-    assert.equal(start.ok, true);
-    if (!start.ok) return;
+    assert.equal(startA.ok, true);
+    if (!startA.ok) return;
+    assert.equal(startA.expiresAtMs - startA.issuedAtMs, 30_000);
 
-    // Advance time by 29 seconds -> still valid
-    nowMs += 29_000;
-    const verifyBefore = await svc.verifyChallenge({
+    nowMs = startA.issuedAtMs + 29_999;
+    const verify29999 = await svc.verifyChallenge({
       caller,
-      challengeId: start.challengeId,
+      challengeId: startA.challengeId,
       proofValid: true,
     });
-    assert.equal(verifyBefore.ok, true);
+    assert.equal(verify29999.ok, true);
 
-    // Test expiry on a new challenge advanced by 31 seconds
-    const start2 = await svc.startChallenge({
+    // B) Exactly 30,000 ms elapsed (now === expiresAtMs) -> expired
+    const startB = await svc.startChallenge({
       caller,
-      flowId: 'flow_exp_2',
+      flowId: 'flow_exp_30000',
       flowType: 'login',
       channel: 'email',
     });
-    assert.equal(start2.ok, true);
-    if (!start2.ok) return;
+    assert.equal(startB.ok, true);
+    if (!startB.ok) return;
 
-    nowMs += 31_000;
-    const verifyAfter = await svc.verifyChallenge({
+    nowMs = startB.issuedAtMs + 30_000;
+    const verifyExact30000 = await svc.verifyChallenge({
       caller,
-      challengeId: start2.challengeId,
+      challengeId: startB.challengeId,
       proofValid: true,
     });
-    assert.equal(verifyAfter.ok, false);
-    if (!verifyAfter.ok) {
-      assert.equal(verifyAfter.code, 'CHALLENGE_EXPIRED');
-      assert.equal(verifyAfter.status, 410);
+    assert.equal(verifyExact30000.ok, false);
+    if (!verifyExact30000.ok) {
+      assert.equal(verifyExact30000.code, 'CHALLENGE_EXPIRED');
+      assert.equal(verifyExact30000.status, 410);
     }
+
+    // C) 30,001 ms elapsed -> expired
+    const startC = await svc.startChallenge({
+      caller,
+      flowId: 'flow_exp_30001',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(startC.ok, true);
+    if (!startC.ok) return;
+
+    nowMs = startC.issuedAtMs + 30_001;
+    const verifyAfter30001 = await svc.verifyChallenge({
+      caller,
+      challengeId: startC.challengeId,
+      proofValid: true,
+    });
+    assert.equal(verifyAfter30001.ok, false);
+    if (!verifyAfter30001.ok) {
+      assert.equal(verifyAfter30001.code, 'CHALLENGE_EXPIRED');
+      assert.equal(verifyAfter30001.status, 410);
+    }
+
+    // D) Failed verification at exact 30,000 ms boundary marks challenge consumed
+    const startD = await svc.startChallenge({
+      caller,
+      flowId: 'flow_exp_fail_30000',
+      flowType: 'login',
+      channel: 'email',
+    });
+    assert.equal(startD.ok, true);
+    if (!startD.ok) return;
+
+    nowMs = startD.issuedAtMs + 30_000;
+    await svc.recordFailedVerificationAttempt({
+      caller,
+      challengeId: startD.challengeId,
+    });
+    const expiredChallenge = await svc.getChallenge(startD.challengeId);
+    assert.ok(expiredChallenge);
+    assert.equal(expiredChallenge.consumed, true);
   });
 
   await t.test('2. OTP cannot be reused (single-use challenge & replay protection, even concurrently)', async () => {
@@ -297,60 +342,97 @@ test('Step 1 Security Suite — Permanent Firestore Customer OTP, Lockout & Veri
     }
   });
 
-  await t.test('13, 14. Missing production session secret causes secure configuration failure', () => {
+  await t.test('13, 14. Missing or <32-byte CUSTOMER_SESSION_SECRET fails closed in production; >=32-byte succeeds', () => {
     const originalEnv = process.env.NODE_ENV;
+    const originalCustSecret = process.env.CUSTOMER_SESSION_SECRET;
+    const originalAppSecret = process.env.APP_SESSION_SECRET;
     process.env.NODE_ENV = 'production';
     delete process.env.CUSTOMER_SESSION_SECRET;
     delete process.env.APP_SESSION_SECRET;
 
     try {
+      // Missing secret in production fails closed
       assert.throws(() => {
         new CustomerVerificationService({
           nowFn: () => Date.now(),
           signingSecret: '',
         });
       }, /SECURITY_CONFIG_ERROR/i);
+
+      // Secret shorter than 32 bytes (e.g. 31 bytes) via env fails closed
+      process.env.CUSTOMER_SESSION_SECRET = 'a'.repeat(31);
+      assert.throws(() => {
+        new CustomerVerificationService({
+          nowFn: () => Date.now(),
+        });
+      }, /SECURITY_CONFIG_ERROR.*32 bytes/i);
+
+      // Secret shorter than 32 bytes via explicit option fails closed
+      delete process.env.CUSTOMER_SESSION_SECRET;
+      assert.throws(() => {
+        new CustomerVerificationService({
+          nowFn: () => Date.now(),
+          signingSecret: 'short_31_byte_secret_value_1234',
+        });
+      }, /SECURITY_CONFIG_ERROR.*32 bytes/i);
+
+      // Valid secret of at least 32 bytes succeeds cleanly in production
+      process.env.CUSTOMER_SESSION_SECRET = 'valid_32_byte_production_secret!';
+      assert.equal(Buffer.byteLength(process.env.CUSTOMER_SESSION_SECRET, 'utf8'), 32);
+      const validSvc = new CustomerVerificationService({
+        nowFn: () => Date.now(),
+        store: firestoreServer.createStore(),
+      });
+      assert.ok(validSvc);
     } finally {
       process.env.NODE_ENV = originalEnv;
+      if (originalCustSecret === undefined) delete process.env.CUSTOMER_SESSION_SECRET;
+      else process.env.CUSTOMER_SESSION_SECRET = originalCustSecret;
+      if (originalAppSecret === undefined) delete process.env.APP_SESSION_SECRET;
+      else process.env.APP_SESSION_SECRET = originalAppSecret;
     }
   });
 
-  await t.test('15. A customer session remains verifiable across simulated server instances using the same signing secret', async () => {
+  await t.test('15. A customer session remains verifiable across simulated server instances using the same >=32-byte secret', async () => {
     const nowMs = 1_700_000_000_000;
-    const sharedSecret = 'shared_stable_signing_secret_32bytes_min';
-    const svc1 = new CustomerVerificationService({
-      nowFn: () => nowMs,
-      signingSecret: sharedSecret,
-      store: firestoreServer.createStore(),
-    });
-    const caller = makeCaller(`cust_sess_share_${Math.random().toString(36).slice(2, 10)}`, 'sess@example.com');
+    const originalCustSecret = process.env.CUSTOMER_SESSION_SECRET;
+    process.env.CUSTOMER_SESSION_SECRET = 'shared_stable_signing_secret_32bytes_min';
+    try {
+      const svc1 = new CustomerVerificationService({
+        nowFn: () => nowMs,
+        store: firestoreServer.createStore(),
+      });
+      const caller = makeCaller(`cust_sess_share_${Math.random().toString(36).slice(2, 10)}`, 'sess@example.com');
 
-    const start = await svc1.startChallenge({
-      caller,
-      flowId: 'flow_sess_share',
-      flowType: 'login',
-      channel: 'email',
-    });
-    assert.equal(start.ok, true);
-    if (!start.ok) return;
+      const start = await svc1.startChallenge({
+        caller,
+        flowId: 'flow_sess_share',
+        flowType: 'login',
+        channel: 'email',
+      });
+      assert.equal(start.ok, true);
+      if (!start.ok) return;
 
-    const verify = await svc1.verifyChallenge({
-      caller,
-      challengeId: start.challengeId,
-      proofValid: true,
-    });
-    assert.equal(verify.ok, true);
-    if (!verify.ok) return;
+      const verify = await svc1.verifyChallenge({
+        caller,
+        challengeId: start.challengeId,
+        proofValid: true,
+      });
+      assert.equal(verify.ok, true);
+      if (!verify.ok) return;
 
-    const svc2 = new CustomerVerificationService({
-      nowFn: () => nowMs,
-      signingSecret: sharedSecret,
-      store: firestoreServer.createStore(),
-    });
-    const sessionCheck = svc2.verifyCustomerSessionToken(verify.sessionToken, caller.uid);
-    assert.equal(sessionCheck.ok, true);
-    if (sessionCheck.ok) {
-      assert.equal(sessionCheck.session.uid, caller.uid);
+      const svc2 = new CustomerVerificationService({
+        nowFn: () => nowMs,
+        store: firestoreServer.createStore(),
+      });
+      const sessionCheck = svc2.verifyCustomerSessionToken(verify.sessionToken, caller.uid);
+      assert.equal(sessionCheck.ok, true);
+      if (sessionCheck.ok) {
+        assert.equal(sessionCheck.session.uid, caller.uid);
+      }
+    } finally {
+      if (originalCustSecret === undefined) delete process.env.CUSTOMER_SESSION_SECRET;
+      else process.env.CUSTOMER_SESSION_SECRET = originalCustSecret;
     }
   });
 
@@ -449,5 +531,19 @@ test('Step 1 Security Suite — Permanent Firestore Customer OTP, Lockout & Veri
         process.env.GOOGLE_APPLICATION_CREDENTIALS = savedEnv.GOOGLE_APPLICATION_CREDENTIALS;
       }
     }
+  });
+
+  await t.test('17. Firebase CLI config (.firebaserc) uses projectId rather than firestoreDatabaseId', () => {
+    const firebaserc = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), '.firebaserc'), 'utf8')
+    ) as { projects?: { default?: string } };
+    const appletConfig = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+    ) as { projectId?: string; firestoreDatabaseId?: string };
+
+    assert.ok(appletConfig.projectId);
+    assert.ok(appletConfig.firestoreDatabaseId);
+    assert.equal(firebaserc.projects?.default, appletConfig.projectId);
+    assert.notEqual(firebaserc.projects?.default, appletConfig.firestoreDatabaseId);
   });
 });

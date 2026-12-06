@@ -1,6 +1,28 @@
 export const PRODUCT_CATEGORIES = ['fabrics', 'watches'] as const;
 export type ProductCategoryValue = (typeof PRODUCT_CATEGORIES)[number];
 
+export const MAX_PRODUCT_IMAGES = 50;
+export const MAX_PRODUCT_VIDEOS = 4;
+export const MAX_PRODUCT_MEDIA_METADATA = MAX_PRODUCT_IMAGES + MAX_PRODUCT_VIDEOS;
+export const MAX_PRODUCT_IMAGE_URL_LENGTH = 512;
+export const PRODUCT_IMAGE_LIMIT_MESSAGE = 'Maximum 50 images allowed per product.';
+
+export function isSafeProductMediaUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_PRODUCT_IMAGE_URL_LENGTH) return false;
+  if (/^\s*(?:javascript|vbscript|data:text\/html)/i.test(trimmed)) return false;
+  if (trimmed.startsWith('data:')) {
+    // Firestore product documents must store uploaded URLs/paths rather than raw base64 payloads
+    return false;
+  }
+  return (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://')
+  );
+}
+
 export function isValidProductCategory(value: unknown): value is ProductCategoryValue {
   return value === 'fabrics' || value === 'watches';
 }
@@ -195,10 +217,10 @@ export const PRODUCT_MAP_FIELDS = [
 export const PRODUCT_LIST_RULES: ReadonlyArray<readonly [string, number, 'string' | 'map']> = [
   ['tags', 24, 'string'],
   ['features', 24, 'string'],
-  ['images', 12, 'string'],
-  ['organizedImages', 12, 'map'],
-  ['mediaMetadata', 16, 'map'],
-  ['productVideos', 4, 'string'],
+  ['images', MAX_PRODUCT_IMAGES, 'string'],
+  ['organizedImages', MAX_PRODUCT_IMAGES, 'map'],
+  ['mediaMetadata', MAX_PRODUCT_MEDIA_METADATA, 'map'],
+  ['productVideos', MAX_PRODUCT_VIDEOS, 'string'],
   ['view360Frames', 36, 'string'],
   ['colors', 16, 'string'],
   ['variants', 24, 'string'],
@@ -488,12 +510,15 @@ export function validateProductPayload(
     if (field in data) {
       const val = data[field];
       if (!Array.isArray(val) || val.length > maxSize) {
+        const isImageList = field === 'images' || field === 'organizedImages';
         return {
           valid: false,
           code: 'invalid-product-payload',
           failedField: field,
           failedRule: `${field} is list && size <= ${maxSize}`,
-          message: `[invalid-product-payload] Field "${field}" must be a list of at most ${maxSize} items.`,
+          message: isImageList
+            ? `[invalid-product-payload] ${PRODUCT_IMAGE_LIMIT_MESSAGE} ("${field}" has ${Array.isArray(val) ? val.length : 'invalid'} items).`
+            : `[invalid-product-payload] Field "${field}" must be a list of at most ${maxSize} items.`,
         };
       }
       const allValid = val.every((item) =>
@@ -507,6 +532,36 @@ export function validateProductPayload(
           failedRule: `${field} items match ${itemKind}`,
           message: `[invalid-product-payload] Every item in "${field}" must be a ${itemKind}.`,
         };
+      }
+      if (field === 'images') {
+        const badIdx = val.findIndex((u) => !isSafeProductMediaUrl(u));
+        if (badIdx !== -1) {
+          return {
+            valid: false,
+            code: 'invalid-product-payload',
+            failedField: field,
+            failedRule: 'images items must be valid safe URLs <= 512 chars',
+            message: `[invalid-product-payload] Image URL at index ${badIdx} is invalid or exceeds ${MAX_PRODUCT_IMAGE_URL_LENGTH} characters.`,
+          };
+        }
+      }
+      if (field === 'organizedImages') {
+        const badIdx = val.findIndex(
+          (entry) =>
+            !isPlainObject(entry) ||
+            !isSafeProductMediaUrl(entry.url) ||
+            typeof entry.role !== 'string' ||
+            entry.role.trim().length === 0
+        );
+        if (badIdx !== -1) {
+          return {
+            valid: false,
+            code: 'invalid-product-payload',
+            failedField: field,
+            failedRule: 'organizedImages items require safe url and role',
+            message: `[invalid-product-payload] Organized image entry at index ${badIdx} must include a valid URL and role.`,
+          };
+        }
       }
     }
   }
