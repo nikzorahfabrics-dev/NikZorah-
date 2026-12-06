@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import type { Request, Response } from 'express';
 import {
   CUSTOMER_LOCKOUT_FIRST_MS,
@@ -15,6 +16,7 @@ import {
   authenticateFirebaseBearer,
   firebaseConfig,
   fromFirestoreValue,
+  toFirestoreValue,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
 import { extractClientIp } from './securityMiddleware.js';
@@ -35,13 +37,19 @@ export interface CustomerVerificationChallenge {
   consumed: boolean;
   invalidated: boolean;
   baselineAuthTimeSec: number;
+  updatedAt?: string;
+}
+
+export interface CustomerFlowSendRecord {
+  count: number;
+  updatedAtMs: number;
 }
 
 export interface CustomerSecurityState {
   wrongAttempts: number;
   lockoutCount: number;
   lockedUntilMs: number;
-  flowSendCounts: Map<string, { count: number; updatedAtMs: number }>;
+  flowSendCounts: Record<string, CustomerFlowSendRecord>;
   activeChallengeId: string | null;
 }
 
@@ -57,6 +65,515 @@ export interface CustomerVerifiedSessionPayload {
 }
 
 export const CUSTOMER_SESSION_COOKIE_NAME = 'nz_cust_sess';
+
+const SAFE_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const IP_QUOTA_WINDOW_MS = 60_000;
+const IP_QUOTA_MAX_REQUESTS = 40;
+const FLOW_RECORD_RETENTION_MS = 2 * 60 * 60 * 1000;
+const MAX_TRANSACTION_ATTEMPTS = 12;
+
+export class CustomerPersistenceError extends Error {
+  public readonly code: string;
+  public readonly status: 503;
+  public readonly publicMessage: string;
+
+  constructor(code: string, publicMessage: string, detail?: string) {
+    super(detail ? `${code}: ${detail}` : `${code}: ${publicMessage}`);
+    this.name = 'CustomerPersistenceError';
+    this.code = code;
+    this.status = 503;
+    this.publicMessage = publicMessage;
+  }
+}
+
+class TransactionConflictError extends Error {
+  constructor(message = 'Firestore transaction contention') {
+    super(message);
+    this.name = 'TransactionConflictError';
+  }
+}
+
+export interface CustomerPersistenceTransaction {
+  get(collection: string, docId: string): Promise<Record<string, unknown> | null>;
+  set(collection: string, docId: string, data: Record<string, unknown>): void;
+}
+
+export interface CustomerPersistenceStore {
+  getDoc(collection: string, docId: string): Promise<Record<string, unknown> | null>;
+  runTransaction<T>(fn: (tx: CustomerPersistenceTransaction) => Promise<T>): Promise<T>;
+}
+
+interface ParsedServiceAccount {
+  clientEmail: string;
+  privateKey: string;
+  tokenUri: string;
+}
+
+function parseServiceAccountFromEnv(): ParsedServiceAccount | null {
+  const inlineJson = (
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON ||
+    ''
+  ).trim();
+  if (inlineJson) {
+    try {
+      const parsed = JSON.parse(inlineJson) as {
+        client_email?: string;
+        private_key?: string;
+        token_uri?: string;
+      };
+      if (parsed.client_email && parsed.private_key) {
+        return {
+          clientEmail: parsed.client_email.trim(),
+          privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+          tokenUri: (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim(),
+        };
+      }
+    } catch {
+      throw new CustomerPersistenceError(
+        'SERVER_AUTH_INVALID_CONFIG',
+        'Persistent verification service credentials could not be parsed.',
+        'Invalid JSON in FIREBASE_SERVICE_ACCOUNT_JSON'
+      );
+    }
+  }
+
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKeyRaw = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
+  if (clientEmail && privateKeyRaw) {
+    return {
+      clientEmail,
+      privateKey: privateKeyRaw.replace(/\\n/g, '\n'),
+      tokenUri: 'https://oauth2.googleapis.com/token',
+    };
+  }
+
+  const credPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  if (credPath) {
+    try {
+      if (fs.existsSync(credPath)) {
+        const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8')) as {
+          client_email?: string;
+          private_key?: string;
+          token_uri?: string;
+        };
+        if (parsed.client_email && parsed.private_key) {
+          return {
+            clientEmail: parsed.client_email.trim(),
+            privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+            tokenUri: (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim(),
+          };
+        }
+      }
+    } catch {
+      throw new CustomerPersistenceError(
+        'SERVER_AUTH_INVALID_CONFIG',
+        'Persistent verification service credential file is unreadable or invalid.',
+        'Failed reading GOOGLE_APPLICATION_CREDENTIALS'
+      );
+    }
+  }
+
+  return null;
+}
+
+function encodeFirestoreFields(data: Record<string, unknown>): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreValue(v);
+    }
+  }
+  return fields;
+}
+
+function decodeFirestoreFields(fields?: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class FirestoreCustomerPersistenceStore implements CustomerPersistenceStore {
+  private readonly projectId: string;
+  private readonly databaseId: string;
+  private readonly baseUrl: string;
+  private readonly docResourcePrefix: string;
+  private readonly tokenProvider?: () => Promise<string>;
+  private cachedAccessToken: string | null = null;
+  private cachedTokenExpiresAtMs = 0;
+
+  constructor(options?: {
+    projectId?: string;
+    databaseId?: string;
+    baseUrl?: string;
+    tokenProvider?: () => Promise<string>;
+  }) {
+    this.projectId = (options?.projectId ?? firebaseConfig.projectId ?? process.env.FIREBASE_PROJECT_ID ?? '').trim();
+    this.databaseId = (options?.databaseId ?? firebaseConfig.firestoreDatabaseId ?? '(default)').trim() || '(default)';
+    this.baseUrl = (
+      options?.baseUrl ||
+      (this.projectId
+        ? `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            this.projectId
+          )}/databases/${encodeURIComponent(this.databaseId)}`
+        : '')
+    ).replace(/\/+$/, '');
+    this.docResourcePrefix = `projects/${this.projectId}/databases/${this.databaseId}/documents`;
+    this.tokenProvider = options?.tokenProvider;
+  }
+
+  private assertConfigured(): void {
+    if (!this.projectId || !this.baseUrl) {
+      throw new CustomerPersistenceError(
+        'PERSISTENCE_CONFIG_ERROR',
+        'Persistent customer verification database is not configured.'
+      );
+    }
+  }
+
+  private async resolveServerAccessToken(): Promise<string> {
+    if (this.tokenProvider) {
+      return this.tokenProvider();
+    }
+
+    const nowMs = Date.now();
+    if (this.cachedAccessToken && nowMs < this.cachedTokenExpiresAtMs - 60_000) {
+      return this.cachedAccessToken;
+    }
+
+    const sa = parseServiceAccountFromEnv();
+    if (sa) {
+      const nowSec = Math.floor(nowMs / 1000);
+      const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' }), 'utf8').toString('base64url');
+      const claimB64 = Buffer.from(
+        JSON.stringify({
+          iss: sa.clientEmail,
+          sub: sa.clientEmail,
+          aud: sa.tokenUri,
+          scope: 'https://www.googleapis.com/auth/datastore',
+          iat: nowSec,
+          exp: nowSec + 3600,
+        }),
+        'utf8'
+      ).toString('base64url');
+
+      let signatureB64: string;
+      try {
+        const signer = crypto.createSign('RSA-SHA256');
+        signer.update(`${headerB64}.${claimB64}`);
+        signer.end();
+        signatureB64 = signer.sign(sa.privateKey).toString('base64url');
+      } catch {
+        throw new CustomerPersistenceError(
+          'SERVER_AUTH_INVALID_CONFIG',
+          'Persistent verification service credentials could not sign OAuth assertion.'
+        );
+      }
+
+      let tokenResp: globalThis.Response;
+      try {
+        tokenResp = await fetch(sa.tokenUri, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            assertion: `${headerB64}.${claimB64}.${signatureB64}`,
+          }).toString(),
+        });
+      } catch {
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_UNAVAILABLE',
+          'Unable to reach Google authentication service for verification storage.'
+        );
+      }
+
+      if (!tokenResp.ok) {
+        throw new CustomerPersistenceError(
+          'SERVER_AUTH_TOKEN_FAILED',
+          'Failed to authenticate server access to persistent verification database.',
+          `OAuth token status ${tokenResp.status}`
+        );
+      }
+
+      const tokenJson = (await tokenResp.json()) as { access_token?: string; expires_in?: number };
+      if (!tokenJson.access_token) {
+        throw new CustomerPersistenceError(
+          'SERVER_AUTH_TOKEN_FAILED',
+          'OAuth token response missing access_token for verification database.'
+        );
+      }
+      this.cachedAccessToken = tokenJson.access_token;
+      this.cachedTokenExpiresAtMs = nowMs + Math.max(60, Number(tokenJson.expires_in || 3600)) * 1000;
+      return this.cachedAccessToken;
+    }
+
+    // Attempt GCP/Cloud Run ADC Metadata Server only outside Vercel & Node test runs
+    if (process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'test') {
+      try {
+        const metaResp = await fetch(
+          'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+          {
+            headers: { 'Metadata-Flavor': 'Google' },
+            signal: AbortSignal.timeout(800),
+          }
+        );
+        if (metaResp.ok) {
+          const metaJson = (await metaResp.json()) as { access_token?: string; expires_in?: number };
+          if (metaJson.access_token) {
+            this.cachedAccessToken = metaJson.access_token;
+            this.cachedTokenExpiresAtMs = nowMs + Math.max(60, Number(metaJson.expires_in || 3600)) * 1000;
+            return this.cachedAccessToken;
+          }
+        }
+      } catch {
+        // Metadata server unavailable in non-GCP/Starter runtimes
+      }
+    }
+
+    throw new CustomerPersistenceError(
+      'SERVER_AUTH_NOT_CONFIGURED',
+      'Persistent customer verification storage requires trusted server-side Firebase credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY).'
+    );
+  }
+
+  private mapHttpFailure(status: number, context: string): CustomerPersistenceError {
+    if (status === 401 || status === 403) {
+      return new CustomerPersistenceError(
+        'PERSISTENCE_PERMISSION_DENIED',
+        'Server credentials do not have Firestore permission to read or update verification state.',
+        `${context} HTTP ${status}`
+      );
+    }
+    return new CustomerPersistenceError(
+      'PERSISTENCE_UNAVAILABLE',
+      'Persistent verification storage is temporarily unavailable. Please try again shortly.',
+      `${context} HTTP ${status}`
+    );
+  }
+
+  public async getDoc(collection: string, docId: string): Promise<Record<string, unknown> | null> {
+    this.assertConfigured();
+    if (!SAFE_DOC_ID_RE.test(docId)) {
+      return null;
+    }
+    const token = await this.resolveServerAccessToken();
+    const url = `${this.baseUrl}/documents/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`;
+
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      throw new CustomerPersistenceError(
+        'PERSISTENCE_UNAVAILABLE',
+        'Persistent verification storage is unreachable.'
+      );
+    }
+
+    if (resp.status === 404) {
+      return null;
+    }
+    if (!resp.ok) {
+      throw this.mapHttpFailure(resp.status, `getDoc(${collection}/${docId})`);
+    }
+    const json = (await resp.json()) as { fields?: Record<string, unknown> };
+    return json.fields ? decodeFirestoreFields(json.fields) : null;
+  }
+
+  public async runTransaction<T>(fn: (tx: CustomerPersistenceTransaction) => Promise<T>): Promise<T> {
+    this.assertConfigured();
+
+    for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt++) {
+      const token = await this.resolveServerAccessToken();
+
+      let beginResp: globalThis.Response;
+      try {
+        beginResp = await fetch(`${this.baseUrl}/documents:beginTransaction`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ options: { readWrite: {} } }),
+        });
+      } catch {
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_UNAVAILABLE',
+          'Unable to start Firestore verification transaction.'
+        );
+      }
+
+      if (!beginResp.ok) {
+        throw this.mapHttpFailure(beginResp.status, 'beginTransaction');
+      }
+
+      const beginJson = (await beginResp.json()) as { transaction?: string };
+      const transaction = beginJson.transaction;
+      if (!transaction) {
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_UNAVAILABLE',
+          'Firestore did not issue a valid transaction token.'
+        );
+      }
+
+      const stagedWrites: Array<{
+        key: string;
+        collection: string;
+        docId: string;
+        data: Record<string, unknown>;
+      }> = [];
+
+      const findStagedIndex = (key: string): number =>
+        stagedWrites.findIndex((entry) => entry.key === key);
+
+      const tx: CustomerPersistenceTransaction = {
+        get: async (collection: string, docId: string): Promise<Record<string, unknown> | null> => {
+          if (!SAFE_DOC_ID_RE.test(docId)) {
+            return null;
+          }
+          const key = `${collection}/${docId}`;
+          const stagedIdx = findStagedIndex(key);
+          if (stagedIdx >= 0) {
+            return structuredClone(stagedWrites[stagedIdx].data);
+          }
+
+          const docName = `${this.docResourcePrefix}/${collection}/${docId}`;
+          let batchResp: globalThis.Response;
+          try {
+            batchResp = await fetch(`${this.baseUrl}/documents:batchGet`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                documents: [docName],
+                transaction,
+              }),
+            });
+          } catch {
+            throw new CustomerPersistenceError(
+              'PERSISTENCE_UNAVAILABLE',
+              'Unable to read verification record inside Firestore transaction.'
+            );
+          }
+
+          if (batchResp.status === 409 || batchResp.status === 412) {
+            throw new TransactionConflictError(`batchGet HTTP ${batchResp.status}`);
+          }
+          if (!batchResp.ok) {
+            throw this.mapHttpFailure(batchResp.status, `batchGet(${key})`);
+          }
+
+          const rows = (await batchResp.json()) as Array<{
+            found?: { name?: string; fields?: Record<string, unknown> };
+            missing?: string;
+          }>;
+          const found = Array.isArray(rows) ? rows[0]?.found : undefined;
+          if (!found?.fields) {
+            return null;
+          }
+          return decodeFirestoreFields(found.fields);
+        },
+        set: (collection: string, docId: string, data: Record<string, unknown>): void => {
+          if (!SAFE_DOC_ID_RE.test(docId)) {
+            throw new CustomerPersistenceError(
+              'PERSISTENCE_INVALID_ID',
+              'Invalid verification document identifier.'
+            );
+          }
+          const key = `${collection}/${docId}`;
+          const cloned = structuredClone(data);
+          const idx = findStagedIndex(key);
+          if (idx >= 0) {
+            stagedWrites[idx].data = cloned;
+          } else {
+            stagedWrites.push({ key, collection, docId, data: cloned });
+          }
+        },
+      };
+
+      const rollbackBestEffort = async (): Promise<void> => {
+        try {
+          await fetch(`${this.baseUrl}/documents:rollback`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ transaction }),
+          });
+        } catch {
+          // Best-effort transaction cleanup
+        }
+      };
+
+      let result: T;
+      try {
+        result = await fn(tx);
+      } catch (err) {
+        await rollbackBestEffort();
+        if (err instanceof TransactionConflictError) {
+          await sleepMs(10 + attempt * 8 + Math.floor(Math.random() * 15));
+          continue;
+        }
+        throw err;
+      }
+
+      if (stagedWrites.length === 0) {
+        await rollbackBestEffort();
+        return result;
+      }
+
+      const writes = stagedWrites.map((entry) => ({
+        update: {
+          name: `${this.docResourcePrefix}/${entry.collection}/${entry.docId}`,
+          fields: encodeFirestoreFields(entry.data),
+        },
+      }));
+
+      let commitResp: globalThis.Response;
+      try {
+        commitResp = await fetch(`${this.baseUrl}/documents:commit`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ transaction, writes }),
+        });
+      } catch {
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_UNAVAILABLE',
+          'Unable to commit verification transaction to Firestore.'
+        );
+      }
+
+      if (commitResp.status === 409 || commitResp.status === 412) {
+        await sleepMs(10 + attempt * 8 + Math.floor(Math.random() * 15));
+        continue;
+      }
+      if (!commitResp.ok) {
+        throw this.mapHttpFailure(commitResp.status, 'commit');
+      }
+
+      return result;
+    }
+
+    throw new CustomerPersistenceError(
+      'PERSISTENCE_CONTENTION',
+      'Unable to update verification state due to concurrent requests. Please retry.'
+    );
+  }
+}
 
 function resolveSessionSigningSecret(explicitSecret?: string): string {
   const fromArg = typeof explicitSecret === 'string' ? explicitSecret.trim() : '';
@@ -77,22 +594,80 @@ function resolveSessionSigningSecret(explicitSecret?: string): string {
     }
     return fromEnv;
   }
-  if (process.env.NODE_ENV === 'production' || process.env.ENFORCE_STRICT_SECURITY === 'true') {
-    throw new Error('SECURITY_CONFIG_ERROR: Missing required environment variable CUSTOMER_SESSION_SECRET. Stable session signing secret is required in production.');
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    process.env.ENFORCE_STRICT_SECURITY === 'true'
+  ) {
+    throw new Error(
+      'SECURITY_CONFIG_ERROR: Missing required environment variable CUSTOMER_SESSION_SECRET. Stable session signing secret is required in production.'
+    );
   }
   return 'nikzorah_default_secure_customer_session_secret_32bytes_min';
 }
 
-// Global shared persistent backing store for multi-instance & server-restart resilience (shared state across Vercel serverless instances and restarts)
-const globalSharedChallenges = new Map<string, CustomerVerificationChallenge>();
-const globalSharedAccountStates = new Map<string, {
-  wrongAttempts: number;
-  lockoutCount: number;
-  lockedUntilMs: number;
-  flowSendCounts: Map<string, { count: number; updatedAtMs: number }>;
-  activeChallengeId: string | null;
-}>();
-const globalSharedIpAttempts = new Map<string, number[]>();
+function toSafeSecurityStateDocId(uid: string): string {
+  if (SAFE_DOC_ID_RE.test(uid)) {
+    return uid;
+  }
+  return `u_${crypto.createHash('sha256').update(uid).digest('hex').slice(0, 48)}`;
+}
+
+function toSafeIpAttemptDocId(ip: string): string {
+  const normalized = String(ip || '').trim().toLowerCase() || 'unknown';
+  return `ip_${crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 48)}`;
+}
+
+function normalizeSecurityStateDoc(doc: Record<string, unknown> | null): CustomerSecurityState {
+  const flowSendCounts: Record<string, CustomerFlowSendRecord> = Object.create(null);
+  if (doc && doc.flowSendCounts && typeof doc.flowSendCounts === 'object') {
+    for (const [k, v] of Object.entries(doc.flowSendCounts as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (v && typeof v === 'object') {
+        const rec = v as { count?: unknown; updatedAtMs?: unknown };
+        flowSendCounts[k] = {
+          count: Math.max(0, Number(rec.count || 0)),
+          updatedAtMs: Math.max(0, Number(rec.updatedAtMs || 0)),
+        };
+      }
+    }
+  }
+  const rawActive = doc && typeof doc.activeChallengeId === 'string' ? doc.activeChallengeId.trim() : '';
+  return {
+    wrongAttempts: doc ? Math.max(0, Number(doc.wrongAttempts || 0)) : 0,
+    lockoutCount: doc ? Math.max(0, Number(doc.lockoutCount || 0)) : 0,
+    lockedUntilMs: doc ? Math.max(0, Number(doc.lockedUntilMs || 0)) : 0,
+    flowSendCounts,
+    activeChallengeId: rawActive ? rawActive : null,
+  };
+}
+
+function serializeSecurityStateDoc(
+  uid: string,
+  state: CustomerSecurityState,
+  nowMs: number
+): Record<string, unknown> {
+  const cleanFlows: Record<string, CustomerFlowSendRecord> = {};
+  for (const [k, v] of Object.entries(state.flowSendCounts)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    cleanFlows[k] = {
+      count: Number(v.count || 0),
+      updatedAtMs: Number(v.updatedAtMs || 0),
+    };
+  }
+  const doc: Record<string, unknown> = {
+    uid,
+    wrongAttempts: state.wrongAttempts,
+    lockoutCount: state.lockoutCount,
+    lockedUntilMs: state.lockedUntilMs,
+    flowSendCounts: cleanFlows,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+  if (state.activeChallengeId) {
+    doc.activeChallengeId = state.activeChallengeId;
+  }
+  return doc;
+}
 
 export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -112,86 +687,83 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
   return out;
 }
 
-export function isCustomerAccountDeletedInFirestore(
+export async function isCustomerAccountDeletedInFirestore(
   uid: string,
   idToken: string
 ): Promise<boolean> {
-  return (async () => {
-    if (!firebaseConfig.projectId || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
-      return false;
-    }
-    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseConfig.projectId
-    )}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(uid)}`;
-    try {
-      const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (!resp.ok) return false;
-      const raw = (await resp.json()) as { fields?: Record<string, unknown> };
-      const statusVal = raw.fields?.accountStatus
-        ? fromFirestoreValue(raw.fields.accountStatus)
-        : undefined;
-      return statusVal === 'deleted';
-    } catch {
-      return false;
-    }
-  })();
+  if (!firebaseConfig.projectId || !SAFE_DOC_ID_RE.test(uid)) {
+    return false;
+  }
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(uid)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return false;
+    const raw = (await resp.json()) as { fields?: Record<string, unknown> };
+    const statusVal = raw.fields?.accountStatus
+      ? fromFirestoreValue(raw.fields.accountStatus)
+      : undefined;
+    return statusVal === 'deleted';
+  } catch {
+    return false;
+  }
 }
 
 export class CustomerVerificationService {
   private readonly nowFn: () => number;
   private readonly signingSecret: string;
+  private readonly store: CustomerPersistenceStore;
 
-  constructor(options?: { nowFn?: () => number; signingSecret?: string }) {
+  constructor(options?: {
+    nowFn?: () => number;
+    signingSecret?: string;
+    store?: CustomerPersistenceStore;
+  }) {
     this.nowFn = options?.nowFn || (() => Date.now());
     this.signingSecret = resolveSessionSigningSecret(options?.signingSecret);
+    this.store = options?.store || new FirestoreCustomerPersistenceStore();
   }
 
   private nowMs(): number {
     return this.nowFn();
   }
 
-  private getOrCreateAccountState(uid: string): {
-    wrongAttempts: number;
-    lockoutCount: number;
-    lockedUntilMs: number;
-    flowSendCounts: Map<string, { count: number; updatedAtMs: number }>;
-    activeChallengeId: string | null;
-  } {
-    const existing = globalSharedAccountStates.get(uid);
-    if (existing) return existing;
-    const created = {
-      wrongAttempts: 0,
-      lockoutCount: 0,
-      lockedUntilMs: 0,
-      flowSendCounts: new Map<string, { count: number; updatedAtMs: number }>(),
-      activeChallengeId: null,
-    };
-    globalSharedAccountStates.set(uid, created);
-    return created;
-  }
-
-  private checkAndRecordIpQuota(ip: string): boolean {
+  private async checkAndRecordIpQuota(ip: string): Promise<boolean> {
     const now = this.nowMs();
-    const cutoff = now - 60_000;
-    const prev = (globalSharedIpAttempts.get(ip) || []).filter((ts) => ts > cutoff);
-    if (prev.length >= 40) {
-      globalSharedIpAttempts.set(ip, prev);
-      return false;
-    }
-    prev.push(now);
-    globalSharedIpAttempts.set(ip, prev);
-    if (globalSharedIpAttempts.size > 5000) {
-      const oldestKey = globalSharedIpAttempts.keys().next().value;
-      if (oldestKey) globalSharedIpAttempts.delete(oldestKey);
-    }
-    return true;
-  }
+    const cutoff = now - IP_QUOTA_WINDOW_MS;
+    const ipKey = toSafeIpAttemptDocId(ip);
 
-  private getChallengeMap(): Map<string, CustomerVerificationChallenge> {
-    return globalSharedChallenges;
+    return this.store.runTransaction(async (tx) => {
+      const doc = await tx.get('customerIpAttempts', ipKey);
+      const rawTimestamps =
+        doc && Array.isArray(doc.timestamps)
+          ? (doc.timestamps as unknown[]).map((t) => Number(t)).filter((t) => Number.isFinite(t))
+          : [];
+      const active = rawTimestamps.filter((ts) => ts > cutoff);
+
+      if (active.length >= IP_QUOTA_MAX_REQUESTS) {
+        if (active.length !== rawTimestamps.length) {
+          tx.set('customerIpAttempts', ipKey, {
+            ipKey,
+            timestamps: active,
+            updatedAt: new Date(now).toISOString(),
+          });
+        }
+        return false;
+      }
+
+      active.push(now);
+      tx.set('customerIpAttempts', ipKey, {
+        ipKey,
+        timestamps: active,
+        updatedAt: new Date(now).toISOString(),
+      });
+      return true;
+    });
   }
 
   private isExemptAdminCaller(caller: Pick<VerifiedFirebaseUser, 'email' | 'emailVerified'>): boolean {
@@ -203,55 +775,63 @@ export class CustomerVerificationService {
     return isMainAdminEmail(caller.email) || isAuthorizedAdminEmail(caller.email, envAdmins);
   }
 
-  public getLockoutStatus(uid: string): {
+  public async getLockoutStatus(uid: string): Promise<{
     locked: boolean;
     lockedUntilMs: number;
     remainingMs: number;
     lockoutCount: number;
     wrongAttempts: number;
-  } {
+  }> {
     const now = this.nowMs();
-    const state = globalSharedAccountStates.get(uid);
-    if (!state) {
+    const stateDocId = toSafeSecurityStateDocId(uid);
+
+    return this.store.runTransaction(async (tx) => {
+      const doc = await tx.get('customerSecurityStates', stateDocId);
+      if (!doc) {
+        return {
+          locked: false,
+          lockedUntilMs: 0,
+          remainingMs: 0,
+          lockoutCount: 0,
+          wrongAttempts: 0,
+        };
+      }
+
+      const state = normalizeSecurityStateDoc(doc);
+      if (state.lockedUntilMs > now) {
+        return {
+          locked: true,
+          lockedUntilMs: state.lockedUntilMs,
+          remainingMs: state.lockedUntilMs - now,
+          lockoutCount: state.lockoutCount,
+          wrongAttempts: state.wrongAttempts,
+        };
+      }
+
+      if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
+        state.lockedUntilMs = 0;
+        state.wrongAttempts = 0;
+        tx.set('customerSecurityStates', stateDocId, serializeSecurityStateDoc(uid, state, now));
+      }
+
       return {
         locked: false,
         lockedUntilMs: 0,
         remainingMs: 0,
-        lockoutCount: 0,
-        wrongAttempts: 0,
-      };
-    }
-    if (state.lockedUntilMs > now) {
-      return {
-        locked: true,
-        lockedUntilMs: state.lockedUntilMs,
-        remainingMs: state.lockedUntilMs - now,
         lockoutCount: state.lockoutCount,
         wrongAttempts: state.wrongAttempts,
       };
-    }
-    // If previous lock expired cleanly, reset wrongAttempts for next cycle while preserving lockoutCount escalation
-    if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
-      state.lockedUntilMs = 0;
-      state.wrongAttempts = 0;
-    }
-    return {
-      locked: false,
-      lockedUntilMs: 0,
-      remainingMs: 0,
-      lockoutCount: state.lockoutCount,
-      wrongAttempts: state.wrongAttempts,
-    };
+    });
   }
 
-  public startChallenge(params: {
+  public async startChallenge(params: {
     caller: VerifiedFirebaseUser;
     flowId: string;
     flowType: CustomerAuthFlowType;
     channel: CustomerVerificationChannel;
     clientIp?: string;
     isAdminAccount?: boolean;
-  }):
+  }): Promise<
     | {
         ok: true;
         challengeId: string;
@@ -271,10 +851,17 @@ export class CustomerVerificationService {
         error: string;
         lockedUntilMs?: number;
         remainingSeconds?: number;
-      } {
+      }
+  > {
     const now = this.nowMs();
     const cleanFlowId = String(params.flowId || '').trim().slice(0, 128);
-    if (!cleanFlowId || !/^[a-zA-Z0-9_-]{6,128}$/.test(cleanFlowId)) {
+    if (
+      !cleanFlowId ||
+      !/^[a-zA-Z0-9_-]{6,128}$/.test(cleanFlowId) ||
+      cleanFlowId === '__proto__' ||
+      cleanFlowId === 'constructor' ||
+      cleanFlowId === 'prototype'
+    ) {
       return {
         ok: false,
         status: 400,
@@ -283,16 +870,6 @@ export class CustomerVerificationService {
       };
     }
 
-    if (params.clientIp && !this.checkAndRecordIpQuota(params.clientIp)) {
-      return {
-        ok: false,
-        status: 429,
-        code: 'RATE_LIMIT_EXCEEDED',
-        error: 'Too many verification attempts. Please wait a moment and try again.',
-      };
-    }
-
-    // Customer OTP lockouts never lock out Admin accounts
     if (params.isAdminAccount || this.isExemptAdminCaller(params.caller)) {
       return {
         ok: false,
@@ -302,93 +879,128 @@ export class CustomerVerificationService {
       };
     }
 
-    const lock = this.getLockoutStatus(params.caller.uid);
-    if (lock.locked) {
-      return {
-        ok: false,
-        status: 423,
-        code: 'CUSTOMER_LOCKED_OUT',
-        error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
-        lockedUntilMs: lock.lockedUntilMs,
-        remainingSeconds: Math.max(1, Math.ceil(lock.remainingMs / 1000)),
-      };
-    }
-
-    const state = this.getOrCreateAccountState(params.caller.uid);
-    // Prune expired flow send records older than 2 hours
-    for (const [k, rec] of state.flowSendCounts.entries()) {
-      if (now - rec.updatedAtMs > 2 * 60 * 60 * 1000) {
-        state.flowSendCounts.delete(k);
-      }
-    }
-
-    const prevFlow = state.flowSendCounts.get(cleanFlowId) || { count: 0, updatedAtMs: now };
-    if (prevFlow.count >= OTP_MAX_SEND_ATTEMPTS) {
+    if (params.clientIp && !(await this.checkAndRecordIpQuota(params.clientIp))) {
       return {
         ok: false,
         status: 429,
-        code: 'OTP_SEND_LIMIT_REACHED',
-        error: 'Maximum verification send limit reached for this session. Please sign in again to start a fresh flow.',
+        code: 'RATE_LIMIT_EXCEEDED',
+        error: 'Too many verification attempts. Please wait a moment and try again.',
       };
     }
 
-    // Invalidate any previous active challenge issued for this account
-    if (state.activeChallengeId) {
-      const prevChallenge = this.getChallengeMap().get(state.activeChallengeId);
-      if (prevChallenge && !prevChallenge.consumed) {
-        prevChallenge.invalidated = true;
-        prevChallenge.consumed = true;
+    const stateDocId = toSafeSecurityStateDocId(params.caller.uid);
+    const nowIso = new Date(now).toISOString();
+
+    return this.store.runTransaction(async (tx) => {
+      const existingDoc = await tx.get('customerSecurityStates', stateDocId);
+      const state = normalizeSecurityStateDoc(existingDoc);
+
+      if (state.lockedUntilMs > now) {
+        return {
+          ok: false as const,
+          status: 423 as const,
+          code: 'CUSTOMER_LOCKED_OUT',
+          error:
+            'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+          lockedUntilMs: state.lockedUntilMs,
+          remainingSeconds: Math.max(1, Math.ceil((state.lockedUntilMs - now) / 1000)),
+        };
       }
-    }
 
-    const nextCount = prevFlow.count + 1;
-    state.flowSendCounts.set(cleanFlowId, { count: nextCount, updatedAtMs: now });
+      if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
+        state.lockedUntilMs = 0;
+        state.wrongAttempts = 0;
+      }
 
-    const challengeId = `nzchg_${crypto.randomBytes(20).toString('hex')}`;
-    const challenge: CustomerVerificationChallenge = {
-      challengeId,
-      uid: params.caller.uid,
-      flowId: cleanFlowId,
-      flowType: params.flowType,
-      channel: params.channel,
-      issuedAtMs: now,
-      issuedAtSec: Math.floor(now / 1000),
-      expiresAtMs: now + OTP_CHALLENGE_TTL_MS,
-      consumed: false,
-      invalidated: false,
-      baselineAuthTimeSec: params.caller.authTime || Math.floor(now / 1000),
-    };
+      for (const [k, rec] of Object.entries(state.flowSendCounts)) {
+        if (now - rec.updatedAtMs > FLOW_RECORD_RETENTION_MS) {
+          delete state.flowSendCounts[k];
+        }
+      }
 
-    this.getChallengeMap().set(challengeId, challenge);
-    state.activeChallengeId = challengeId;
+      const prevFlow = state.flowSendCounts[cleanFlowId] || { count: 0, updatedAtMs: now };
+      if (prevFlow.count >= OTP_MAX_SEND_ATTEMPTS) {
+        return {
+          ok: false as const,
+          status: 429 as const,
+          code: 'OTP_SEND_LIMIT_REACHED',
+          error:
+            'Maximum verification send limit reached for this session. Please sign in again to start a fresh flow.',
+        };
+      }
 
-    if (this.getChallengeMap().size > 10_000) {
-      const oldestKey = this.getChallengeMap().keys().next().value;
-      if (oldestKey) this.getChallengeMap().delete(oldestKey);
-    }
+      if (state.activeChallengeId && SAFE_DOC_ID_RE.test(state.activeChallengeId)) {
+        const prevChallengeDoc = await tx.get('customerChallenges', state.activeChallengeId);
+        if (prevChallengeDoc && prevChallengeDoc.consumed !== true) {
+          prevChallengeDoc.invalidated = true;
+          prevChallengeDoc.consumed = true;
+          prevChallengeDoc.updatedAt = nowIso;
+          tx.set('customerChallenges', state.activeChallengeId, prevChallengeDoc);
+        }
+      }
 
-    return {
-      ok: true,
-      challengeId,
-      channel: params.channel,
-      flowId: cleanFlowId,
-      issuedAtMs: now,
-      expiresAtMs: challenge.expiresAtMs,
-      ttlSeconds: Math.round(OTP_CHALLENGE_TTL_MS / 1000),
-      sendsUsed: nextCount,
-      sendsRemaining: Math.max(0, OTP_MAX_SEND_ATTEMPTS - nextCount),
-      maxSends: OTP_MAX_SEND_ATTEMPTS,
-    };
+      const nextCount = prevFlow.count + 1;
+      state.flowSendCounts[cleanFlowId] = { count: nextCount, updatedAtMs: now };
+
+      const challengeId = `nzchg_${crypto.randomBytes(20).toString('hex')}`;
+      const challenge: CustomerVerificationChallenge = {
+        challengeId,
+        uid: params.caller.uid,
+        flowId: cleanFlowId,
+        flowType: params.flowType,
+        channel: params.channel,
+        issuedAtMs: now,
+        issuedAtSec: Math.floor(now / 1000),
+        expiresAtMs: now + OTP_CHALLENGE_TTL_MS,
+        consumed: false,
+        invalidated: false,
+        baselineAuthTimeSec: params.caller.authTime || Math.floor(now / 1000),
+        updatedAt: nowIso,
+      };
+
+      tx.set(
+        'customerChallenges',
+        challengeId,
+        challenge as unknown as Record<string, unknown>
+      );
+      state.activeChallengeId = challengeId;
+      tx.set(
+        'customerSecurityStates',
+        stateDocId,
+        serializeSecurityStateDoc(params.caller.uid, state, now)
+      );
+
+      return {
+        ok: true as const,
+        challengeId,
+        channel: params.channel,
+        flowId: cleanFlowId,
+        issuedAtMs: now,
+        expiresAtMs: challenge.expiresAtMs,
+        ttlSeconds: Math.round(OTP_CHALLENGE_TTL_MS / 1000),
+        sendsUsed: nextCount,
+        sendsRemaining: Math.max(0, OTP_MAX_SEND_ATTEMPTS - nextCount),
+        maxSends: OTP_MAX_SEND_ATTEMPTS,
+      };
+    });
   }
 
-  private applyWrongAttempt(uid: string): {
+  private async mutateStateForWrongAttempt(params: {
+    tx: CustomerPersistenceTransaction;
+    uid: string;
+    stateDocId: string;
+    state: CustomerSecurityState;
+    now: number;
+    alreadyLoadedChallenge?: { id: string; doc: Record<string, unknown> };
+  }): Promise<{
     lockedNow: boolean;
     lockedUntilMs: number;
     wrongAttempts: number;
     lockoutDurationMs: number;
-  } {
-    const now = this.nowMs();
-    const state = this.getOrCreateAccountState(uid);
+  }> {
+    const { tx, uid, stateDocId, state, now, alreadyLoadedChallenge } = params;
+    const nowIso = new Date(now).toISOString();
+
     state.wrongAttempts += 1;
 
     if (state.wrongAttempts >= OTP_MAX_WRONG_ATTEMPTS) {
@@ -396,15 +1008,23 @@ export class CustomerVerificationService {
       const durationMs =
         state.lockoutCount <= 1 ? CUSTOMER_LOCKOUT_FIRST_MS : CUSTOMER_LOCKOUT_SECOND_MS;
       state.lockedUntilMs = now + durationMs;
-      // Invalidate any active challenge on lockout
-      if (state.activeChallengeId) {
-        const active = this.getChallengeMap().get(state.activeChallengeId);
-        if (active) {
-          active.invalidated = true;
-          active.consumed = true;
+
+      if (state.activeChallengeId && SAFE_DOC_ID_RE.test(state.activeChallengeId)) {
+        const activeId = state.activeChallengeId;
+        const activeDoc =
+          alreadyLoadedChallenge && alreadyLoadedChallenge.id === activeId
+            ? alreadyLoadedChallenge.doc
+            : await tx.get('customerChallenges', activeId);
+        if (activeDoc) {
+          activeDoc.invalidated = true;
+          activeDoc.consumed = true;
+          activeDoc.updatedAt = nowIso;
+          tx.set('customerChallenges', activeId, activeDoc);
         }
         state.activeChallengeId = null;
       }
+
+      tx.set('customerSecurityStates', stateDocId, serializeSecurityStateDoc(uid, state, now));
       return {
         lockedNow: true,
         lockedUntilMs: state.lockedUntilMs,
@@ -413,6 +1033,7 @@ export class CustomerVerificationService {
       };
     }
 
+    tx.set('customerSecurityStates', stateDocId, serializeSecurityStateDoc(uid, state, now));
     return {
       lockedNow: false,
       lockedUntilMs: 0,
@@ -421,11 +1042,11 @@ export class CustomerVerificationService {
     };
   }
 
-  public recordFailedVerificationAttempt(params: {
+  public async recordFailedVerificationAttempt(params: {
     caller: VerifiedFirebaseUser;
     challengeId?: string;
     isAdminAccount?: boolean;
-  }):
+  }): Promise<
     | {
         ok: false;
         status: 400 | 423;
@@ -434,7 +1055,8 @@ export class CustomerVerificationService {
         attemptsRemaining: number;
         lockedUntilMs?: number;
         lockoutDurationMs?: number;
-      } {
+      }
+  > {
     if (params.isAdminAccount || this.isExemptAdminCaller(params.caller)) {
       return {
         ok: false,
@@ -445,53 +1067,83 @@ export class CustomerVerificationService {
       };
     }
 
-    const existingLock = this.getLockoutStatus(params.caller.uid);
-    if (existingLock.locked) {
-      return {
-        ok: false,
-        status: 423,
-        code: 'CUSTOMER_LOCKED_OUT',
-        error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
-        attemptsRemaining: 0,
-        lockedUntilMs: existingLock.lockedUntilMs,
-      };
-    }
+    const now = this.nowMs();
+    const nowIso = new Date(now).toISOString();
+    const stateDocId = toSafeSecurityStateDocId(params.caller.uid);
 
-    if (params.challengeId) {
-      const ch = this.getChallengeMap().get(params.challengeId);
-      if (ch && ch.uid === params.caller.uid && !ch.consumed && this.nowMs() > ch.expiresAtMs) {
-        ch.consumed = true;
+    return this.store.runTransaction(async (tx) => {
+      const doc = await tx.get('customerSecurityStates', stateDocId);
+      const state = normalizeSecurityStateDoc(doc);
+
+      if (state.lockedUntilMs > now) {
+        return {
+          ok: false as const,
+          status: 423 as const,
+          code: 'CUSTOMER_LOCKED_OUT',
+          error:
+            'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+          attemptsRemaining: 0,
+          lockedUntilMs: state.lockedUntilMs,
+        };
       }
-    }
 
-    const res = this.applyWrongAttempt(params.caller.uid);
-    if (res.lockedNow) {
+      if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
+        state.lockedUntilMs = 0;
+        state.wrongAttempts = 0;
+      }
+
+      let loadedChallenge: { id: string; doc: Record<string, unknown> } | undefined;
+      if (params.challengeId && SAFE_DOC_ID_RE.test(params.challengeId)) {
+        const ch = await tx.get('customerChallenges', params.challengeId);
+        if (ch) {
+          if (ch.uid === params.caller.uid && ch.consumed !== true && now > Number(ch.expiresAtMs || 0)) {
+            ch.consumed = true;
+            ch.updatedAt = nowIso;
+            tx.set('customerChallenges', params.challengeId, ch);
+          }
+          loadedChallenge = { id: params.challengeId, doc: ch };
+        }
+      }
+
+      const res = await this.mutateStateForWrongAttempt({
+        tx,
+        uid: params.caller.uid,
+        stateDocId,
+        state,
+        now,
+        alreadyLoadedChallenge: loadedChallenge,
+      });
+
+      if (res.lockedNow) {
+        return {
+          ok: false as const,
+          status: 423 as const,
+          code: 'CUSTOMER_LOCKED_OUT',
+          error:
+            'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+          attemptsRemaining: 0,
+          lockedUntilMs: res.lockedUntilMs,
+          lockoutDurationMs: res.lockoutDurationMs,
+        };
+      }
+
       return {
-        ok: false,
-        status: 423,
-        code: 'CUSTOMER_LOCKED_OUT',
-        error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
-        attemptsRemaining: 0,
-        lockedUntilMs: res.lockedUntilMs,
-        lockoutDurationMs: res.lockoutDurationMs,
+        ok: false as const,
+        status: 400 as const,
+        code: 'VERIFICATION_FAILED',
+        error:
+          'Verification could not be confirmed. Please check your verification step and try again.',
+        attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - res.wrongAttempts),
       };
-    }
-
-    return {
-      ok: false,
-      status: 400,
-      code: 'VERIFICATION_FAILED',
-      error: 'Verification could not be confirmed. Please check your verification step and try again.',
-      attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - res.wrongAttempts),
-    };
+    });
   }
 
-  public verifyChallenge(params: {
+  public async verifyChallenge(params: {
     caller: VerifiedFirebaseUser;
     challengeId: string;
     proofValid: boolean;
     isAdminAccount?: boolean;
-  }):
+  }): Promise<
     | {
         ok: true;
         sessionToken: string;
@@ -505,7 +1157,8 @@ export class CustomerVerificationService {
         attemptsRemaining?: number;
         lockedUntilMs?: number;
         lockoutDurationMs?: number;
-      } {
+      }
+  > {
     if (params.isAdminAccount || this.isExemptAdminCaller(params.caller)) {
       return {
         ok: false,
@@ -515,110 +1168,186 @@ export class CustomerVerificationService {
       };
     }
 
-    const lock = this.getLockoutStatus(params.caller.uid);
-    if (lock.locked) {
-      return {
-        ok: false,
-        status: 423,
-        code: 'CUSTOMER_LOCKED_OUT',
-        error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
-        attemptsRemaining: 0,
-        lockedUntilMs: lock.lockedUntilMs,
-      };
-    }
-
-    const cleanId = String(params.challengeId || '').trim();
-    const challenge = this.getChallengeMap().get(cleanId);
-    if (!challenge || challenge.uid !== params.caller.uid) {
-      const fail = this.applyWrongAttempt(params.caller.uid);
-      if (fail.lockedNow) {
-        return {
-          ok: false,
-          status: 423,
-          code: 'CUSTOMER_LOCKED_OUT',
-          error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
-          attemptsRemaining: 0,
-          lockedUntilMs: fail.lockedUntilMs,
-          lockoutDurationMs: fail.lockoutDurationMs,
-        };
-      }
-      return {
-        ok: false,
-        status: 400,
-        code: 'CHALLENGE_INVALID',
-        error: 'Verification session is invalid or no longer active. Please request a fresh verification.',
-        attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - fail.wrongAttempts),
-      };
-    }
-
-    // Reject OTP/challenge replay or superseded challenges
-    if (challenge.consumed || challenge.invalidated) {
-      const fail = this.applyWrongAttempt(params.caller.uid);
-      if (fail.lockedNow) {
-        return {
-          ok: false,
-          status: 423,
-          code: 'CUSTOMER_LOCKED_OUT',
-          error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
-          attemptsRemaining: 0,
-          lockedUntilMs: fail.lockedUntilMs,
-          lockoutDurationMs: fail.lockoutDurationMs,
-        };
-      }
-      return {
-        ok: false,
-        status: 409,
-        code: 'CHALLENGE_REPLAY_REJECTED',
-        error: 'This verification challenge has already been used or replaced. Please request a new one.',
-        attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - fail.wrongAttempts),
-      };
-    }
-
     const now = this.nowMs();
-    if (now > challenge.expiresAtMs) {
-      challenge.consumed = true;
-      return {
-        ok: false,
-        status: 410,
-        code: 'CHALLENGE_EXPIRED',
-        error: 'Verification challenge expired after 30 seconds. Please request a new verification.',
-      };
-    }
+    const nowIso = new Date(now).toISOString();
+    const stateDocId = toSafeSecurityStateDocId(params.caller.uid);
+    const cleanId = String(params.challengeId || '').trim();
 
-    if (!params.proofValid) {
-      const fail = this.applyWrongAttempt(params.caller.uid);
-      if (fail.lockedNow) {
+    const txOutcome = await this.store.runTransaction<
+      | { ok: true; channel: CustomerVerificationChannel }
+      | {
+          ok: false;
+          status: 400 | 409 | 410 | 423;
+          code: string;
+          error: string;
+          attemptsRemaining?: number;
+          lockedUntilMs?: number;
+          lockoutDurationMs?: number;
+        }
+    >(async (tx) => {
+      const stateDoc = await tx.get('customerSecurityStates', stateDocId);
+      const state = normalizeSecurityStateDoc(stateDoc);
+
+      if (state.lockedUntilMs > now) {
         return {
           ok: false,
           status: 423,
           code: 'CUSTOMER_LOCKED_OUT',
-          error: 'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+          error:
+            'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
           attemptsRemaining: 0,
-          lockedUntilMs: fail.lockedUntilMs,
-          lockoutDurationMs: fail.lockoutDurationMs,
+          lockedUntilMs: state.lockedUntilMs,
         };
       }
-      return {
-        ok: false,
-        status: 400,
-        code: 'VERIFICATION_FAILED',
-        error: 'Verification could not be confirmed yet. Please complete the verification step and try again.',
-        attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - fail.wrongAttempts),
-      };
-    }
 
-    // Consume challenge single-use & reset wrong attempt counter
-    challenge.consumed = true;
-    const state = this.getOrCreateAccountState(params.caller.uid);
-    state.activeChallengeId = null;
-    state.wrongAttempts = 0;
+      if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
+        state.lockedUntilMs = 0;
+        state.wrongAttempts = 0;
+      }
+
+      const challengeDoc = SAFE_DOC_ID_RE.test(cleanId)
+        ? await tx.get('customerChallenges', cleanId)
+        : null;
+
+      if (!challengeDoc || challengeDoc.uid !== params.caller.uid) {
+        const fail = await this.mutateStateForWrongAttempt({
+          tx,
+          uid: params.caller.uid,
+          stateDocId,
+          state,
+          now,
+        });
+        if (fail.lockedNow) {
+          return {
+            ok: false,
+            status: 423,
+            code: 'CUSTOMER_LOCKED_OUT',
+            error:
+              'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+            attemptsRemaining: 0,
+            lockedUntilMs: fail.lockedUntilMs,
+            lockoutDurationMs: fail.lockoutDurationMs,
+          };
+        }
+        return {
+          ok: false,
+          status: 400,
+          code: 'CHALLENGE_INVALID',
+          error:
+            'Verification session is invalid or no longer active. Please request a fresh verification.',
+          attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - fail.wrongAttempts),
+        };
+      }
+
+      if (challengeDoc.consumed === true || challengeDoc.invalidated === true) {
+        const fail = await this.mutateStateForWrongAttempt({
+          tx,
+          uid: params.caller.uid,
+          stateDocId,
+          state,
+          now,
+          alreadyLoadedChallenge: { id: cleanId, doc: challengeDoc },
+        });
+        if (fail.lockedNow) {
+          return {
+            ok: false,
+            status: 423,
+            code: 'CUSTOMER_LOCKED_OUT',
+            error:
+              'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+            attemptsRemaining: 0,
+            lockedUntilMs: fail.lockedUntilMs,
+            lockoutDurationMs: fail.lockoutDurationMs,
+          };
+        }
+        return {
+          ok: false,
+          status: 409,
+          code: 'CHALLENGE_REPLAY_REJECTED',
+          error:
+            'This verification challenge has already been used or replaced. Please request a new one.',
+          attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - fail.wrongAttempts),
+        };
+      }
+
+      if (now > Number(challengeDoc.expiresAtMs || 0)) {
+        challengeDoc.consumed = true;
+        challengeDoc.updatedAt = nowIso;
+        tx.set('customerChallenges', cleanId, challengeDoc);
+        if (stateDoc) {
+          tx.set(
+            'customerSecurityStates',
+            stateDocId,
+            serializeSecurityStateDoc(params.caller.uid, state, now)
+          );
+        }
+        return {
+          ok: false,
+          status: 410,
+          code: 'CHALLENGE_EXPIRED',
+          error:
+            'Verification challenge expired after 30 seconds. Please request a new verification.',
+        };
+      }
+
+      if (!params.proofValid) {
+        const fail = await this.mutateStateForWrongAttempt({
+          tx,
+          uid: params.caller.uid,
+          stateDocId,
+          state,
+          now,
+          alreadyLoadedChallenge: { id: cleanId, doc: challengeDoc },
+        });
+        if (fail.lockedNow) {
+          return {
+            ok: false,
+            status: 423,
+            code: 'CUSTOMER_LOCKED_OUT',
+            error:
+              'Verification is temporarily locked due to repeated failed attempts. Please try again later.',
+            attemptsRemaining: 0,
+            lockedUntilMs: fail.lockedUntilMs,
+            lockoutDurationMs: fail.lockoutDurationMs,
+          };
+        }
+        return {
+          ok: false,
+          status: 400,
+          code: 'VERIFICATION_FAILED',
+          error:
+            'Verification could not be confirmed yet. Please complete the verification step and try again.',
+          attemptsRemaining: Math.max(0, OTP_MAX_WRONG_ATTEMPTS - fail.wrongAttempts),
+        };
+      }
+
+      challengeDoc.consumed = true;
+      challengeDoc.updatedAt = nowIso;
+      tx.set('customerChallenges', cleanId, challengeDoc);
+
+      state.activeChallengeId = null;
+      state.wrongAttempts = 0;
+      tx.set(
+        'customerSecurityStates',
+        stateDocId,
+        serializeSecurityStateDoc(params.caller.uid, state, now)
+      );
+
+      const resolvedChannel: CustomerVerificationChannel =
+        challengeDoc.channel === 'phone' ? 'phone' : 'email';
+      return { ok: true, channel: resolvedChannel };
+    });
+
+    if (txOutcome.ok === false) {
+      return txOutcome;
+    }
 
     const payload: CustomerVerifiedSessionPayload = {
       v: 1,
       uid: params.caller.uid,
       email: params.caller.email,
       phoneNumber: params.caller.phoneNumber,
-      channel: challenge.channel,
+      channel: txOutcome.channel,
       verifiedAtMs: now,
       expiresAtMs: now + CUSTOMER_VERIFIED_SESSION_TTL_MS,
       nonce: crypto.randomBytes(12).toString('hex'),
@@ -631,8 +1360,28 @@ export class CustomerVerificationService {
     };
   }
 
-  public getChallenge(challengeId: string): CustomerVerificationChallenge | undefined {
-    return this.getChallengeMap().get(challengeId);
+  public async getChallenge(
+    challengeId: string
+  ): Promise<CustomerVerificationChallenge | undefined> {
+    if (!SAFE_DOC_ID_RE.test(challengeId)) {
+      return undefined;
+    }
+    const doc = await this.store.getDoc('customerChallenges', challengeId);
+    if (!doc) return undefined;
+    return {
+      challengeId: String(doc.challengeId || challengeId),
+      uid: String(doc.uid || ''),
+      flowId: String(doc.flowId || ''),
+      flowType: (doc.flowType || 'login') as CustomerAuthFlowType,
+      channel: (doc.channel || 'email') as CustomerVerificationChannel,
+      issuedAtMs: Number(doc.issuedAtMs || 0),
+      issuedAtSec: Number(doc.issuedAtSec || 0),
+      expiresAtMs: Number(doc.expiresAtMs || 0),
+      consumed: Boolean(doc.consumed),
+      invalidated: Boolean(doc.invalidated),
+      baselineAuthTimeSec: Number(doc.baselineAuthTimeSec || 0),
+      updatedAt: typeof doc.updatedAt === 'string' ? doc.updatedAt : undefined,
+    };
   }
 
   public signCustomerSession(payload: CustomerVerifiedSessionPayload): string {
@@ -684,7 +1433,9 @@ export class CustomerVerificationService {
 
     let parsed: CustomerVerifiedSessionPayload;
     try {
-      parsed = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8')) as CustomerVerifiedSessionPayload;
+      parsed = JSON.parse(
+        Buffer.from(bodyB64, 'base64url').toString('utf8')
+      ) as CustomerVerifiedSessionPayload;
     } catch {
       return {
         ok: false,
@@ -714,7 +1465,14 @@ export class CustomerVerificationService {
   }
 }
 
-export const defaultCustomerVerificationService = new CustomerVerificationService();
+let cachedDefaultService: CustomerVerificationService | null = null;
+
+export function getDefaultCustomerVerificationService(): CustomerVerificationService {
+  if (!cachedDefaultService) {
+    cachedDefaultService = new CustomerVerificationService();
+  }
+  return cachedDefaultService;
+}
 
 export function setCustomerSessionCookie(req: Request, res: Response, token: string): void {
   const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
@@ -761,7 +1519,7 @@ export function extractCustomerSessionTokenFromRequest(req: Request): string | u
 
 export async function authenticateVerifiedCustomerSession(
   req: Request,
-  service: CustomerVerificationService = defaultCustomerVerificationService
+  service?: CustomerVerificationService
 ): Promise<
   | {
       ok: true;
@@ -770,7 +1528,7 @@ export async function authenticateVerifiedCustomerSession(
     }
   | {
       ok: false;
-      status: 401 | 403;
+      status: 401 | 403 | 503;
       code: string;
       details: string;
     }
@@ -791,8 +1549,20 @@ export async function authenticateVerifiedCustomerSession(
     };
   }
 
+  let svc: CustomerVerificationService;
+  try {
+    svc = service || getDefaultCustomerVerificationService();
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      code: 'SECURITY_CONFIG_ERROR',
+      details: 'Customer session verification is not configured on this server.',
+    };
+  }
+
   const token = extractCustomerSessionTokenFromRequest(req);
-  const check = service.verifyCustomerSessionToken(token, caller.uid);
+  const check = svc.verifyCustomerSessionToken(token, caller.uid);
   if (check.ok === false) {
     return {
       ok: false,
@@ -818,7 +1588,6 @@ export function evaluateFirebaseSecondFactorProof(params: {
   const { caller, challenge, channel } = params;
   if (channel === 'phone') {
     if (!caller.phoneNumber) return false;
-    // Phone verification must have happened cleanly or via fresh phone link/login for this challenge
     if (challenge.flowType === 'google' || challenge.flowType === 'existing' || challenge.flowType === 'login') {
       return (
         caller.authTime >= challenge.issuedAtSec - 5 ||
@@ -829,22 +1598,51 @@ export function evaluateFirebaseSecondFactorProof(params: {
     return true;
   }
 
-  // Email verification channel
   if (!caller.emailVerified || !caller.email) return false;
   if (challenge.flowType === 'google' || challenge.flowType === 'existing' || challenge.flowType === 'login') {
-    // Passwordless Email Link produces emailLink provider or refreshed authTime >= challenge issuance
     return (
       caller.signInProvider === 'emailLink' ||
       caller.authTime >= challenge.issuedAtSec - 2
     );
   }
-  // Signup flow: verified link flipped emailVerified from false to true
   return caller.emailVerified === true;
 }
 
-export async function handleStartCustomerVerificationChallenge(
+function handleCustomerPersistenceRouteError(
+  res: Response,
+  err: unknown
+): void {
+  if (err instanceof CustomerPersistenceError) {
+    res.status(err.status).json({
+      ok: false,
+      verified: false,
+      code: err.code,
+      error: err.publicMessage,
+    });
+    return;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  if (msg.includes('SECURITY_CONFIG_ERROR')) {
+    res.status(503).json({
+      ok: false,
+      verified: false,
+      code: 'SECURITY_CONFIG_ERROR',
+      error: 'Customer verification is not configured on this server.',
+    });
+    return;
+  }
+  res.status(503).json({
+    ok: false,
+    verified: false,
+    code: 'PERSISTENCE_UNAVAILABLE',
+    error: 'Verification service is temporarily unavailable. Please try again shortly.',
+  });
+}
+
+export async function executeStartCustomerVerificationChallenge(
   req: Request,
-  res: Response
+  res: Response,
+  service?: CustomerVerificationService
 ): Promise<void> {
   const base = await authenticateFirebaseBearer(req);
   if ('status' in base) {
@@ -876,37 +1674,49 @@ export async function handleStartCustomerVerificationChallenge(
       ? body.flowType
       : 'login';
 
-  const result = defaultCustomerVerificationService.startChallenge({
-    caller,
-    flowId: typeof body.flowId === 'string' ? body.flowId : '',
-    flowType,
-    channel,
-    clientIp: extractClientIp(req),
-  });
-
-  if (result.ok === false) {
-    res.status(result.status).json({
-      ok: false,
-      code: result.code,
-      error: result.error,
-      lockedUntilMs: result.lockedUntilMs,
-      remainingSeconds: result.remainingSeconds,
+  try {
+    const svc = service || getDefaultCustomerVerificationService();
+    const result = await svc.startChallenge({
+      caller,
+      flowId: typeof body.flowId === 'string' ? body.flowId : '',
+      flowType,
+      channel,
+      clientIp: extractClientIp(req),
     });
-    return;
-  }
 
-  res.json({
-    ok: true,
-    challengeId: result.challengeId,
-    channel: result.channel,
-    flowId: result.flowId,
-    issuedAtMs: result.issuedAtMs,
-    expiresAtMs: result.expiresAtMs,
-    ttlSeconds: result.ttlSeconds,
-    sendsUsed: result.sendsUsed,
-    sendsRemaining: result.sendsRemaining,
-    maxSends: result.maxSends,
-  });
+    if (result.ok === false) {
+      res.status(result.status).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        lockedUntilMs: result.lockedUntilMs,
+        remainingSeconds: result.remainingSeconds,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      challengeId: result.challengeId,
+      channel: result.channel,
+      flowId: result.flowId,
+      issuedAtMs: result.issuedAtMs,
+      expiresAtMs: result.expiresAtMs,
+      ttlSeconds: result.ttlSeconds,
+      sendsUsed: result.sendsUsed,
+      sendsRemaining: result.sendsRemaining,
+      maxSends: result.maxSends,
+    });
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
+  }
+}
+
+export function handleStartCustomerVerificationChallenge(
+  req: Request,
+  res: Response
+): Promise<void> {
+  return executeStartCustomerVerificationChallenge(req, res);
 }
 
 export async function handleVerifyCustomerChallenge(
@@ -936,86 +1746,95 @@ export async function handleVerifyCustomerChallenge(
     reportFailure?: boolean;
   };
 
-  if (body.reportFailure === true) {
-    const failRes = defaultCustomerVerificationService.recordFailedVerificationAttempt({
-      caller,
-      challengeId: typeof body.challengeId === 'string' ? body.challengeId : undefined,
-    });
-    if (failRes.code === 'CUSTOMER_LOCKED_OUT') {
-      void defaultSecurityMonitoring.raiseAlert({
-        triggerType: 'account_compromise_suspected',
-        severity: 'high',
-        actorUid: caller.uid,
-        actorEmail: caller.email,
-        targetPath: 'customer/auth/challenge',
-        clientIp: extractClientIp(req),
-        summary: `Customer account locked out after repeated invalid second-factor verification attempts.`,
-      });
-    }
-    res.status(failRes.status).json({
-      ok: false,
-      verified: false,
-      code: failRes.code,
-      error: failRes.error,
-      attemptsRemaining: failRes.attemptsRemaining,
-      lockedUntilMs: failRes.lockedUntilMs,
-    });
-    return;
-  }
+  try {
+    const svc = getDefaultCustomerVerificationService();
 
-  const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-  const existingChallenge = defaultCustomerVerificationService.getChallenge(challengeId);
-  const channel: CustomerVerificationChannel =
-    existingChallenge?.channel || (body.channel === 'phone' ? 'phone' : 'email');
-
-  const proofValid = Boolean(
-    existingChallenge &&
-      evaluateFirebaseSecondFactorProof({
+    if (body.reportFailure === true) {
+      const failRes = await svc.recordFailedVerificationAttempt({
         caller,
-        challenge: existingChallenge,
-        channel,
-      })
-  );
-
-  const outcome = defaultCustomerVerificationService.verifyChallenge({
-    caller,
-    challengeId,
-    proofValid,
-  });
-
-  if (outcome.ok === false) {
-    if (outcome.code === 'CUSTOMER_LOCKED_OUT' || outcome.code === 'CHALLENGE_REPLAY_REJECTED') {
-      void defaultSecurityMonitoring.raiseAlert({
-        triggerType: outcome.code === 'CUSTOMER_LOCKED_OUT' ? 'auth_failure_burst' : 'account_compromise_suspected',
-        severity: 'high',
-        actorUid: caller.uid,
-        actorEmail: caller.email,
-        targetPath: 'customer/auth/challenge/verify',
-        clientIp: extractClientIp(req),
-        summary: `Customer verification alert (${outcome.code}) for UID ${caller.uid}.`,
+        challengeId: typeof body.challengeId === 'string' ? body.challengeId : undefined,
       });
+      if (failRes.code === 'CUSTOMER_LOCKED_OUT') {
+        void defaultSecurityMonitoring.raiseAlert({
+          triggerType: 'account_compromise_suspected',
+          severity: 'high',
+          actorUid: caller.uid,
+          actorEmail: caller.email,
+          targetPath: 'customer/auth/challenge',
+          clientIp: extractClientIp(req),
+          summary: `Customer account locked out after repeated invalid second-factor verification attempts.`,
+        });
+      }
+      res.status(failRes.status).json({
+        ok: false,
+        verified: false,
+        code: failRes.code,
+        error: failRes.error,
+        attemptsRemaining: failRes.attemptsRemaining,
+        lockedUntilMs: failRes.lockedUntilMs,
+      });
+      return;
     }
-    res.status(outcome.status).json({
-      ok: false,
-      verified: false,
-      code: outcome.code,
-      error: outcome.error,
-      attemptsRemaining: outcome.attemptsRemaining,
-      lockedUntilMs: outcome.lockedUntilMs,
-    });
-    return;
-  }
 
-  setCustomerSessionCookie(req, res, outcome.sessionToken);
-  res.json({
-    ok: true,
-    verified: true,
-    uid: outcome.session.uid,
-    channel: outcome.session.channel,
-    verifiedAtMs: outcome.session.verifiedAtMs,
-    expiresAtMs: outcome.session.expiresAtMs,
-    ttlDays: 7,
-  });
+    const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
+    const existingChallenge = await svc.getChallenge(challengeId);
+    const channel: CustomerVerificationChannel =
+      existingChallenge?.channel || (body.channel === 'phone' ? 'phone' : 'email');
+
+    const proofValid = Boolean(
+      existingChallenge &&
+        evaluateFirebaseSecondFactorProof({
+          caller,
+          challenge: existingChallenge,
+          channel,
+        })
+    );
+
+    const outcome = await svc.verifyChallenge({
+      caller,
+      challengeId,
+      proofValid,
+    });
+
+    if (outcome.ok === false) {
+      if (outcome.code === 'CUSTOMER_LOCKED_OUT' || outcome.code === 'CHALLENGE_REPLAY_REJECTED') {
+        void defaultSecurityMonitoring.raiseAlert({
+          triggerType:
+            outcome.code === 'CUSTOMER_LOCKED_OUT'
+              ? 'auth_failure_burst'
+              : 'account_compromise_suspected',
+          severity: 'high',
+          actorUid: caller.uid,
+          actorEmail: caller.email,
+          targetPath: 'customer/auth/challenge/verify',
+          clientIp: extractClientIp(req),
+          summary: `Customer verification alert (${outcome.code}) for UID ${caller.uid}.`,
+        });
+      }
+      res.status(outcome.status).json({
+        ok: false,
+        verified: false,
+        code: outcome.code,
+        error: outcome.error,
+        attemptsRemaining: outcome.attemptsRemaining,
+        lockedUntilMs: outcome.lockedUntilMs,
+      });
+      return;
+    }
+
+    setCustomerSessionCookie(req, res, outcome.sessionToken);
+    res.json({
+      ok: true,
+      verified: true,
+      uid: outcome.session.uid,
+      channel: outcome.session.channel,
+      verifiedAtMs: outcome.session.verifiedAtMs,
+      expiresAtMs: outcome.session.expiresAtMs,
+      ttlDays: 7,
+    });
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
+  }
 }
 
 export async function handleGetCustomerVerificationSession(
@@ -1040,32 +1859,34 @@ export async function handleGetCustomerVerificationSession(
     return;
   }
 
-  const lock = defaultCustomerVerificationService.getLockoutStatus(caller.uid);
-  const token = extractCustomerSessionTokenFromRequest(req);
-  const sessionCheck = defaultCustomerVerificationService.verifyCustomerSessionToken(
-    token,
-    caller.uid
-  );
+  try {
+    const svc = getDefaultCustomerVerificationService();
+    const lock = await svc.getLockoutStatus(caller.uid);
+    const token = extractCustomerSessionTokenFromRequest(req);
+    const sessionCheck = svc.verifyCustomerSessionToken(token, caller.uid);
 
-  if (sessionCheck.ok === false) {
+    if (sessionCheck.ok === false) {
+      res.json({
+        verified: false,
+        code: lock.locked ? 'CUSTOMER_LOCKED_OUT' : sessionCheck.code,
+        locked: lock.locked,
+        lockedUntilMs: lock.lockedUntilMs,
+        remainingSeconds: lock.locked ? Math.max(1, Math.ceil(lock.remainingMs / 1000)) : 0,
+      });
+      return;
+    }
+
     res.json({
-      verified: false,
-      code: lock.locked ? 'CUSTOMER_LOCKED_OUT' : sessionCheck.code,
-      locked: lock.locked,
-      lockedUntilMs: lock.lockedUntilMs,
-      remainingSeconds: lock.locked ? Math.max(1, Math.ceil(lock.remainingMs / 1000)) : 0,
+      verified: true,
+      uid: sessionCheck.session.uid,
+      channel: sessionCheck.session.channel,
+      verifiedAtMs: sessionCheck.session.verifiedAtMs,
+      expiresAtMs: sessionCheck.session.expiresAtMs,
+      locked: false,
     });
-    return;
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
   }
-
-  res.json({
-    verified: true,
-    uid: sessionCheck.session.uid,
-    channel: sessionCheck.session.channel,
-    verifiedAtMs: sessionCheck.session.verifiedAtMs,
-    expiresAtMs: sessionCheck.session.expiresAtMs,
-    locked: false,
-  });
 }
 
 export function handleCustomerVerificationLogout(req: Request, res: Response): void {

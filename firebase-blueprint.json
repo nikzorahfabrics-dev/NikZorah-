@@ -799,6 +799,52 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["restoreId", "targetCollections", "requestedByEmail", "preRestoreBackupId", "restoredCount", "verifiedCount", "status", "createdAt"]
+    },
+    "CustomerChallenge": {
+      "title": "CustomerChallenge",
+      "description": "Persistent single-use 30-second expiry OTP verification challenge.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "flowId": { "type": "string", "maxLength": 128 },
+        "flowType": { "type": "string", "maxLength": 40 },
+        "channel": { "type": "string", "maxLength": 40 },
+        "issuedAtMs": { "type": "number" },
+        "issuedAtSec": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "consumed": { "type": "boolean" },
+        "invalidated": { "type": "boolean" },
+        "baselineAuthTimeSec": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengeId", "uid", "issuedAtMs", "expiresAtMs", "consumed", "invalidated", "updatedAt"]
+    },
+    "CustomerSecurityState": {
+      "title": "CustomerSecurityState",
+      "description": "Persistent account lockout state, failed attempts, and send quotas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrongAttempts": { "type": "number" },
+        "lockoutCount": { "type": "number" },
+        "lockedUntilMs": { "type": "number" },
+        "flowSendCounts": { "type": "object" },
+        "activeChallengeId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "wrongAttempts", "lockoutCount", "lockedUntilMs", "flowSendCounts", "updatedAt"]
+    },
+    "CustomerIpAttempt": {
+      "title": "CustomerIpAttempt",
+      "description": "IP rate-limit tracking record keyed by hashed ipKey.",
+      "type": "object",
+      "properties": {
+        "ipKey": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "timestamps": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ipKey", "timestamps", "updatedAt"]
     }
   },
   "firestore": {
@@ -957,6 +1003,18 @@
     "/backupRestoreRequests/{restoreId}": {
       "schema": { "$ref": "#/entities/BackupRestoreRequest" },
       "description": "Immutable Main-Admin-only database restore execution records."
+    },
+    "/customerChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/CustomerChallenge" },
+      "description": "Persistent OTP verification challenges."
+    },
+    "/customerSecurityStates/{uid}": {
+      "schema": { "$ref": "#/entities/CustomerSecurityState" },
+      "description": "Persistent account lockout and send quotas."
+    },
+    "/customerIpAttempts/{ipHash}": {
+      "schema": { "$ref": "#/entities/CustomerIpAttempt" },
+      "description": "IP rate-limit tracking."
     }
   }
 }

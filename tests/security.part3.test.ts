@@ -38,6 +38,7 @@ import {
 } from '../server/backupRecovery.js';
 import { CustomerVerificationService } from '../server/customerAuthSecurity.js';
 import type { VerifiedFirebaseUser } from '../server/aiProductAssistant.js';
+import { startMockFirestoreServer, type MockFirestoreServerHandle } from './helpers/mockFirestoreServer.js';
 import {
   BACKUP_RETENTION_DAYS,
   PRIMARY_ADMIN_EMAIL,
@@ -87,7 +88,9 @@ function makeMockCaller(overrides: Partial<VerifiedFirebaseUser> = {}): Verified
 
 test('Part 3 Security Suite — Monitoring, Alerts, Backups, Recovery & API Protection', async (t) => {
   await startTestServer();
+  const firestoreServer: MockFirestoreServerHandle = await startMockFirestoreServer();
   t.after(async () => {
+    await firestoreServer.close();
     await stopTestServer();
   });
 
@@ -196,19 +199,20 @@ test('Part 3 Security Suite — Monitoring, Alerts, Backups, Recovery & API Prot
     assert.ok(['in_memory_single_instance', 'upstash_redis_rest'].includes(storeStatus.mode));
   });
 
-  await t.test('A5. Brute-force OTP wrong attempts remain independent of generic request limits', () => {
+  await t.test('A5. Brute-force OTP wrong attempts remain independent of generic request limits', async () => {
     let nowMs = 1_750_000_000_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'part3_otp_lockout_verification_secret_32b',
+      store: firestoreServer.createStore(),
     });
     const caller = makeMockCaller({
-      uid: 'cust_otp_lock_test',
+      uid: 'cust_otp_lock_test_' + Math.random(),
       email: 'buyer@example.com',
       isMainAdmin: false,
       adminRole: undefined,
     });
-    const startRes = svc.startChallenge({
+    const startRes = await svc.startChallenge({
       caller,
       flowId: 'flow_lockout_p3',
       flowType: 'login',
@@ -218,10 +222,10 @@ test('Part 3 Security Suite — Monitoring, Alerts, Backups, Recovery & API Prot
     if (!startRes.ok) return;
 
     for (let i = 0; i < 2; i++) {
-      const fail = svc.recordFailedVerificationAttempt({ caller, challengeId: startRes.challengeId });
+      const fail = await svc.recordFailedVerificationAttempt({ caller, challengeId: startRes.challengeId });
       assert.equal(fail.status, 400);
     }
-    const third = svc.recordFailedVerificationAttempt({ caller, challengeId: startRes.challengeId });
+    const third = await svc.recordFailedVerificationAttempt({ caller, challengeId: startRes.challengeId });
     assert.equal(third.status, 423);
     assert.equal(third.code, 'CUSTOMER_LOCKED_OUT');
     assert.ok((third.lockedUntilMs || 0) > nowMs);

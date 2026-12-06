@@ -1458,5 +1458,20 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
+
+    // Customer OTP Challenges (Restricted server-side access only; denied to direct client readers/writers)
+    match /customerChallenges/{challengeId} {
+      allow read, write: if false;
+    }
+
+    // Customer Account Security States & Lockouts (Restricted server-side access only)
+    match /customerSecurityStates/{uid} {
+      allow read, write: if false;
+    }
+
+    // Customer IP Rate-Limit Tracking (Restricted server-side access only)
+    match /customerIpAttempts/{ipHash} {
+      allow read, write: if false;
+    }
   }
 }

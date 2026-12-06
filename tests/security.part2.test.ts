@@ -8,6 +8,7 @@ import {
   CustomerVerificationService,
   evaluateFirebaseSecondFactorProof,
 } from '../server/customerAuthSecurity.js';
+import { startMockFirestoreServer, type MockFirestoreServerHandle } from './helpers/mockFirestoreServer.js';
 import {
   validateCustomerOrderCancellation,
   validateCustomerOrderModification,
@@ -76,7 +77,9 @@ function makeMockCaller(overrides: Partial<VerifiedFirebaseUser> = {}): Verified
 
 test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit', async (t) => {
   await startTestServer();
+  const firestoreServer: MockFirestoreServerHandle = await startMockFirestoreServer();
   t.after(async () => {
+    await firestoreServer.close();
     await stopTestServer();
   });
 
@@ -109,11 +112,12 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     }
   });
 
-  await t.test('2. Customer Step-2 verification requires fresh proof on login, Google, signup & existing accounts', () => {
+  await t.test('2. Customer Step-2 verification requires fresh proof on login, Google, signup & existing accounts', async () => {
     let nowMs = 1_700_000_000_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
 
     const staleLoginCaller = makeMockCaller({
@@ -123,7 +127,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
       authTime: Math.floor(nowMs / 1000) - 600,
     });
 
-    const start = svc.startChallenge({
+    const start = await svc.startChallenge({
       caller: staleLoginCaller,
       flowId: 'google_flow_01',
       flowType: 'google',
@@ -132,12 +136,13 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(start.ok, true);
     if (!start.ok) return;
 
-    const challenge = svc.getChallenge(start.challengeId)!;
+    const challenge = await svc.getChallenge(start.challengeId);
+    assert.ok(challenge);
     // Prior Google login authTime is older than challenge issuance -> cannot bypass Step-2
     assert.equal(
       evaluateFirebaseSecondFactorProof({
         caller: staleLoginCaller,
-        challenge,
+        challenge: challenge!,
         channel: 'email',
       }),
       false
@@ -154,13 +159,13 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(
       evaluateFirebaseSecondFactorProof({
         caller: emailLinkCaller,
-        challenge,
+        challenge: challenge!,
         channel: 'email',
       }),
       true
     );
 
-    const verified = svc.verifyChallenge({
+    const verified = await svc.verifyChallenge({
       caller: emailLinkCaller,
       challengeId: start.challengeId,
       proofValid: true,
@@ -168,14 +173,15 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(verified.ok, true);
   });
 
-  await t.test('3. Customer verification challenge expires after 30 seconds (HTTP 410 CHALLENGE_EXPIRED)', () => {
+  await t.test('3. Customer verification challenge expires after 30 seconds (HTTP 410 CHALLENGE_EXPIRED)', async () => {
     let nowMs = 1_700_000_100_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
     const caller = makeMockCaller({ uid: 'expiry_uid' });
-    const start = svc.startChallenge({
+    const start = await svc.startChallenge({
       caller,
       flowId: 'flow_expiry_1',
       flowType: 'login',
@@ -186,7 +192,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
 
     // Advance past 30s TTL
     nowMs += OTP_CHALLENGE_TTL_MS + 1;
-    const expiredRes = svc.verifyChallenge({
+    const expiredRes = await svc.verifyChallenge({
       caller,
       challengeId: start.challengeId,
       proofValid: true,
@@ -198,16 +204,17 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     }
   });
 
-  await t.test('4. Customer challenge send limit strictly capped at 3 per flow', () => {
+  await t.test('4. Customer challenge send limit strictly capped at 3 per flow', async () => {
     const nowMs = 1_700_000_200_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
     const caller = makeMockCaller({ uid: 'send_limit_uid' });
 
     for (let i = 1; i <= 3; i++) {
-      const res = svc.startChallenge({
+      const res = await svc.startChallenge({
         caller,
         flowId: 'same_flow_abc',
         flowType: 'login',
@@ -217,7 +224,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
       if (res.ok) assert.equal(res.sendsUsed, i);
     }
 
-    const fourth = svc.startChallenge({
+    const fourth = await svc.startChallenge({
       caller,
       flowId: 'same_flow_abc',
       flowType: 'login',
@@ -230,15 +237,16 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     }
   });
 
-  await t.test('5. Customer 3 wrong attempts lock account for 1 hour, then escalate to 24 hours', () => {
+  await t.test('5. Customer 3 wrong attempts lock account for 1 hour, then escalate to 24 hours', async () => {
     let nowMs = 1_700_000_300_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
     const caller = makeMockCaller({ uid: 'lockout_uid' });
 
-    const c1 = svc.startChallenge({
+    const c1 = await svc.startChallenge({
       caller,
       flowId: 'lock_flow_1',
       flowType: 'login',
@@ -247,21 +255,21 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(c1.ok, true);
 
     // First 2 failed attempts allow retry; 3rd triggers 1-hour lock
-    const f1 = svc.recordFailedVerificationAttempt({ caller });
+    const f1 = await svc.recordFailedVerificationAttempt({ caller });
     assert.equal(f1.status, 400);
     assert.equal(f1.attemptsRemaining, 2);
 
-    const f2 = svc.recordFailedVerificationAttempt({ caller });
+    const f2 = await svc.recordFailedVerificationAttempt({ caller });
     assert.equal(f2.status, 400);
     assert.equal(f2.attemptsRemaining, 1);
 
-    const f3 = svc.recordFailedVerificationAttempt({ caller });
+    const f3 = await svc.recordFailedVerificationAttempt({ caller });
     assert.equal(f3.status, 423);
     assert.equal(f3.code, 'CUSTOMER_LOCKED_OUT');
     assert.equal(f3.lockoutDurationMs, CUSTOMER_LOCKOUT_FIRST_MS);
 
     // Blocked while inside 1-hour lockout
-    const blockedStart = svc.startChallenge({
+    const blockedStart = await svc.startChallenge({
       caller,
       flowId: 'lock_flow_2',
       flowType: 'login',
@@ -272,7 +280,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
 
     // Advance past 1-hour lockout, then trigger 3 more wrong attempts -> 24-hour escalation
     nowMs += CUSTOMER_LOCKOUT_FIRST_MS + 1000;
-    const c2 = svc.startChallenge({
+    const c2 = await svc.startChallenge({
       caller,
       flowId: 'lock_flow_3',
       flowType: 'login',
@@ -280,23 +288,24 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     });
     assert.equal(c2.ok, true);
 
-    svc.recordFailedVerificationAttempt({ caller });
-    svc.recordFailedVerificationAttempt({ caller });
-    const escalated = svc.recordFailedVerificationAttempt({ caller });
+    await svc.recordFailedVerificationAttempt({ caller });
+    await svc.recordFailedVerificationAttempt({ caller });
+    const escalated = await svc.recordFailedVerificationAttempt({ caller });
     assert.equal(escalated.status, 423);
     assert.equal(escalated.code, 'CUSTOMER_LOCKED_OUT');
     assert.equal(escalated.lockoutDurationMs, CUSTOMER_LOCKOUT_SECOND_MS);
   });
 
-  await t.test('6. OTP challenge replay and superseded challenge reuse are strictly rejected', () => {
+  await t.test('6. OTP challenge replay and superseded challenge reuse are strictly rejected', async () => {
     const nowMs = 1_700_000_400_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
     const caller = makeMockCaller({ uid: 'replay_uid' });
 
-    const first = svc.startChallenge({
+    const first = await svc.startChallenge({
       caller,
       flowId: 'replay_flow_1',
       flowType: 'login',
@@ -306,7 +315,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     if (!first.ok) return;
 
     // Issue second challenge -> supersedes first
-    const second = svc.startChallenge({
+    const second = await svc.startChallenge({
       caller,
       flowId: 'replay_flow_1',
       flowType: 'login',
@@ -315,7 +324,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(second.ok, true);
     if (!second.ok) return;
 
-    const useSuperseded = svc.verifyChallenge({
+    const useSuperseded = await svc.verifyChallenge({
       caller,
       challengeId: first.challengeId,
       proofValid: true,
@@ -323,7 +332,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(useSuperseded.ok, false);
     if (!useSuperseded.ok) assert.equal(useSuperseded.code, 'CHALLENGE_REPLAY_REJECTED');
 
-    const okVerify = svc.verifyChallenge({
+    const okVerify = await svc.verifyChallenge({
       caller,
       challengeId: second.challengeId,
       proofValid: true,
@@ -331,7 +340,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(okVerify.ok, true);
 
     // Replaying consumed second challenge is rejected
-    const replaySecond = svc.verifyChallenge({
+    const replaySecond = await svc.verifyChallenge({
       caller,
       challengeId: second.challengeId,
       proofValid: true,
@@ -340,14 +349,15 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     if (!replaySecond.ok) assert.equal(replaySecond.code, 'CHALLENGE_REPLAY_REJECTED');
   });
 
-  await t.test('7. 7-day customer verified session enforces expiry, UID binding & HMAC integrity', () => {
+  await t.test('7. 7-day customer verified session enforces expiry, UID binding & HMAC integrity', async () => {
     let nowMs = 1_700_000_500_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
     const caller = makeMockCaller({ uid: 'sess_uid_1' });
-    const start = svc.startChallenge({
+    const start = await svc.startChallenge({
       caller,
       flowId: 'sess_flow_1',
       flowType: 'login',
@@ -356,7 +366,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(start.ok, true);
     if (!start.ok) return;
 
-    const verified = svc.verifyChallenge({
+    const verified = await svc.verifyChallenge({
       caller,
       challengeId: start.challengeId,
       proofValid: true,
@@ -384,9 +394,10 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     if (!expired.ok) assert.equal(expired.code, 'CUSTOMER_SESSION_EXPIRED');
   });
 
-  await t.test('8. Admin accounts remain exempt from customer OTP & customer lockout paths', () => {
+  await t.test('8. Admin accounts remain exempt from customer OTP & customer lockout paths', async () => {
     const svc = new CustomerVerificationService({
       signingSecret: 'test_customer_session_secret_32_bytes_long',
+      store: firestoreServer.createStore(),
     });
     const adminCaller = makeMockCaller({
       uid: 'main_admin_uid',
@@ -394,7 +405,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
       emailVerified: true,
     });
 
-    const startRes = svc.startChallenge({
+    const startRes = await svc.startChallenge({
       caller: adminCaller,
       flowId: 'admin_sep_flow',
       flowType: 'login',
@@ -408,9 +419,10 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
 
     // Attempting customer failed verification calls never locks an Admin
     for (let i = 0; i < 5; i++) {
-      svc.recordFailedVerificationAttempt({ caller: adminCaller });
+      await svc.recordFailedVerificationAttempt({ caller: adminCaller });
     }
-    assert.equal(svc.getLockoutStatus('main_admin_uid').locked, false);
+    const lockStat = await svc.getLockoutStatus('main_admin_uid');
+    assert.equal(lockStat.locked, false);
   });
 
   await t.test('9. Customer order edit/cancel blocked across customers and after Processing starts', async () => {
