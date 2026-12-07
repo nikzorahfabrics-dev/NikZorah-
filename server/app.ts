@@ -108,6 +108,7 @@ import {
   handleCustomerSubmitDeletionRequest,
   handleMainAdminExecuteDeletionRequest,
 } from './accountGovernance.js';
+import { handleRobotsTxt, handleSitemapXml } from './seoSitemap.js';
 import {
   ADMIN_NOTIFICATION_EMAIL,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
@@ -326,6 +327,7 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 
 export function createApiApp(): Express {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(securityHeadersMiddleware);
   const rawVerify = (req: Request, _res: Response, buf: Buffer) => {
     (req as Request & { rawBody?: Buffer }).rawBody = buf;
@@ -1502,47 +1504,9 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
-  // Dynamic SEO Sitemap & Robots.txt
-  app.get('/robots.txt', (req: Request, res: Response) => {
-    const baseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
-    res.type('text/plain').send(
-      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /account\nSitemap: ${baseUrl}/sitemap.xml\n`
-    );
-  });
-
-  app.get('/sitemap.xml', (req: Request, res: Response) => {
-    const baseUrl = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
-    const routes = [
-      '/',
-      '/shop',
-      '/fabrics',
-      '/watches',
-      '/collections',
-      '/new-arrivals',
-      '/best-sellers',
-      '/sale',
-      '/about',
-      '/contact',
-      '/faq',
-      '/shipping-policy',
-      '/return-policy',
-      '/privacy-policy',
-      '/cancellation-policy',
-      '/terms',
-    ];
-    const urls = routes
-      .map(
-        (route) =>
-          `  <url>\n    <loc>${baseUrl}${route}</loc>\n    <changefreq>daily</changefreq>\n  </url>`
-      )
-      .join('\n');
-
-    res
-      .type('application/xml')
-      .send(
-        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`
-      );
-  });
+  // Dynamic SEO Sitemap & Robots.txt (canonical HTTPS URLs)
+  app.get('/robots.txt', handleRobotsTxt);
+  app.get('/sitemap.xml', handleSitemapXml);
 
   // Strict JSON 404 & Sanitized Error Boundary for all /api/* routes (prevents SPA HTML & stack/path leakage)
   app.use('/api', (_req: Request, res: Response) => {
