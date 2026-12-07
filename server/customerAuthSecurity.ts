@@ -4,6 +4,10 @@ import type { Request, Response } from 'express';
 import {
   CUSTOMER_LOCKOUT_FIRST_MS,
   CUSTOMER_LOCKOUT_SECOND_MS,
+  CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS,
+  CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS,
+  CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS,
+  CUSTOMER_PASSWORD_MIN_LENGTH,
   CUSTOMER_VERIFIED_SESSION_TTL_MS,
   OTP_CHALLENGE_TTL_MS,
   OTP_MAX_SEND_ATTEMPTS,
@@ -49,6 +53,7 @@ export interface CustomerSecurityState {
   wrongAttempts: number;
   lockoutCount: number;
   lockedUntilMs: number;
+  lastLockoutDurationMs?: number;
   flowSendCounts: Record<string, CustomerFlowSendRecord>;
   activeChallengeId: string | null;
 }
@@ -59,6 +64,7 @@ export interface CustomerVerifiedSessionPayload {
   email: string;
   phoneNumber: string | null;
   channel: CustomerVerificationChannel;
+  provider?: 'password' | 'google';
   verifiedAtMs: number;
   expiresAtMs: number;
   nonce: string;
@@ -612,11 +618,16 @@ function resolveSessionSigningSecret(explicitSecret?: string): string {
   return 'nikzorah_default_secure_customer_session_secret_32bytes_min';
 }
 
-function toSafeSecurityStateDocId(uid: string): string {
-  if (SAFE_DOC_ID_RE.test(uid)) {
-    return uid;
+export function toSafeSecurityStateDocId(identifier: string): string {
+  const clean = String(identifier || '').trim();
+  if (clean.includes('@')) {
+    const norm = normalizeEmail(clean);
+    return `em_${crypto.createHash('sha256').update(norm).digest('hex').slice(0, 48)}`;
   }
-  return `u_${crypto.createHash('sha256').update(uid).digest('hex').slice(0, 48)}`;
+  if (SAFE_DOC_ID_RE.test(clean)) {
+    return clean;
+  }
+  return `u_${crypto.createHash('sha256').update(clean).digest('hex').slice(0, 48)}`;
 }
 
 function toSafeIpAttemptDocId(ip: string): string {
@@ -643,6 +654,7 @@ function normalizeSecurityStateDoc(doc: Record<string, unknown> | null): Custome
     wrongAttempts: doc ? Math.max(0, Number(doc.wrongAttempts || 0)) : 0,
     lockoutCount: doc ? Math.max(0, Number(doc.lockoutCount || 0)) : 0,
     lockedUntilMs: doc ? Math.max(0, Number(doc.lockedUntilMs || 0)) : 0,
+    lastLockoutDurationMs: doc ? Math.max(0, Number(doc.lastLockoutDurationMs || 0)) : 0,
     flowSendCounts,
     activeChallengeId: rawActive ? rawActive : null,
   };
@@ -654,12 +666,14 @@ function serializeSecurityStateDoc(
   nowMs: number
 ): Record<string, unknown> {
   const cleanFlows: Record<string, CustomerFlowSendRecord> = {};
-  for (const [k, v] of Object.entries(state.flowSendCounts)) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    cleanFlows[k] = {
-      count: Number(v.count || 0),
-      updatedAtMs: Number(v.updatedAtMs || 0),
-    };
+  if (state.flowSendCounts) {
+    for (const [k, v] of Object.entries(state.flowSendCounts)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      cleanFlows[k] = {
+        count: Number(v.count || 0),
+        updatedAtMs: Number(v.updatedAtMs || 0),
+      };
+    }
   }
   const doc: Record<string, unknown> = {
     uid,
@@ -669,6 +683,9 @@ function serializeSecurityStateDoc(
     flowSendCounts: cleanFlows,
     updatedAt: new Date(nowMs).toISOString(),
   };
+  if (state.lastLockoutDurationMs) {
+    doc.lastLockoutDurationMs = state.lastLockoutDurationMs;
+  }
   if (state.activeChallengeId) {
     doc.activeChallengeId = state.activeChallengeId;
   }
@@ -773,12 +790,12 @@ export class CustomerVerificationService {
   }
 
   private isExemptAdminCaller(caller: Pick<VerifiedFirebaseUser, 'email' | 'emailVerified'>): boolean {
-    if (!caller.emailVerified || !caller.email) return false;
+    if (!caller.email) return false;
     const envAdmins = (process.env.ADDITIONAL_ADMIN_EMAILS || '')
       .split(/[,;\n]+/)
       .map((s) => normalizeEmail(s))
       .filter(Boolean);
-    return isMainAdminEmail(caller.email) || isAuthorizedAdminEmail(caller.email, envAdmins);
+    return isMainAdminEmail(caller.email) || (Boolean(caller.emailVerified) && isAuthorizedAdminEmail(caller.email, envAdmins));
   }
 
   public async getLockoutStatus(uid: string): Promise<{
@@ -1009,11 +1026,14 @@ export class CustomerVerificationService {
 
     state.wrongAttempts += 1;
 
-    if (state.wrongAttempts >= OTP_MAX_WRONG_ATTEMPTS) {
+    if (state.wrongAttempts >= CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS) {
       state.lockoutCount += 1;
       const durationMs =
-        state.lockoutCount <= 1 ? CUSTOMER_LOCKOUT_FIRST_MS : CUSTOMER_LOCKOUT_SECOND_MS;
+        state.lockoutCount <= 1
+          ? CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS
+          : CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS;
       state.lockedUntilMs = now + durationMs;
+      state.lastLockoutDurationMs = durationMs;
 
       if (state.activeChallengeId && SAFE_DOC_ID_RE.test(state.activeChallengeId)) {
         const activeId = state.activeChallengeId;
@@ -1390,6 +1410,265 @@ export class CustomerVerificationService {
     };
   }
 
+  public async checkPasswordLockout(identifier: string): Promise<{
+    locked: boolean;
+    remainingSeconds: number;
+    remainingMs: number;
+    lockedUntilMs: number;
+    lockoutCount: number;
+    wrongAttempts: number;
+    error?: string;
+  }> {
+    const clean = String(identifier || '').trim();
+    if (!clean) {
+      return {
+        locked: false,
+        remainingSeconds: 0,
+        remainingMs: 0,
+        lockedUntilMs: 0,
+        lockoutCount: 0,
+        wrongAttempts: 0,
+      };
+    }
+    if (clean.includes('@') && (isMainAdminEmail(clean) || isAuthorizedAdminEmail(clean))) {
+      return {
+        locked: false,
+        remainingSeconds: 0,
+        remainingMs: 0,
+        lockedUntilMs: 0,
+        lockoutCount: 0,
+        wrongAttempts: 0,
+      };
+    }
+
+    const now = this.nowMs();
+    const docId = toSafeSecurityStateDocId(clean);
+
+    return this.store.runTransaction(async (tx) => {
+      const doc = await tx.get('customerSecurityStates', docId);
+      if (!doc) {
+        return {
+          locked: false,
+          remainingSeconds: 0,
+          remainingMs: 0,
+          lockedUntilMs: 0,
+          lockoutCount: 0,
+          wrongAttempts: 0,
+        };
+      }
+
+      const state = normalizeSecurityStateDoc(doc);
+      if (state.lockedUntilMs > now) {
+        const remainingMs = state.lockedUntilMs - now;
+        const remainingSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+        const remainingMins = Math.max(1, Math.ceil(remainingSeconds / 60));
+        return {
+          locked: true,
+          lockedUntilMs: state.lockedUntilMs,
+          remainingSeconds,
+          remainingMs,
+          lockoutCount: state.lockoutCount,
+          wrongAttempts: state.wrongAttempts,
+          error: `Account is temporarily locked due to consecutive wrong password attempts. Try again in ${remainingMins} minute(s).`,
+        };
+      }
+
+      if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
+        state.lockedUntilMs = 0;
+        state.wrongAttempts = 0;
+        tx.set('customerSecurityStates', docId, serializeSecurityStateDoc(clean, state, now));
+      }
+
+      return {
+        locked: false,
+        remainingSeconds: 0,
+        remainingMs: 0,
+        lockedUntilMs: 0,
+        lockoutCount: state.lockoutCount,
+        wrongAttempts: state.wrongAttempts,
+      };
+    });
+  }
+
+  public async recordFailedPasswordAttempt(params: {
+    identifier: string;
+    email?: string;
+    clientIp?: string;
+    isAdminAccount?: boolean;
+  }): Promise<{
+    ok: false;
+    status: 401 | 423;
+    code: string;
+    error: string;
+    attemptsRemaining: number;
+    locked: boolean;
+    remainingSeconds?: number;
+    lockedUntilMs?: number;
+    lockoutDurationMs?: number;
+  }> {
+    const effectiveEmail = params.email || (params.identifier.includes('@') ? params.identifier : '');
+    if (params.isAdminAccount || (effectiveEmail && (isMainAdminEmail(effectiveEmail) || isAuthorizedAdminEmail(effectiveEmail)))) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_CREDENTIALS',
+        error: 'Invalid email or password.',
+        attemptsRemaining: CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS,
+        locked: false,
+      };
+    }
+
+    if (params.clientIp) {
+      await this.checkAndRecordIpQuota(params.clientIp);
+    }
+
+    const now = this.nowMs();
+    const docId = toSafeSecurityStateDocId(params.identifier);
+
+    return this.store.runTransaction(async (tx) => {
+      const existingDoc = await tx.get('customerSecurityStates', docId);
+      const state = normalizeSecurityStateDoc(existingDoc);
+
+      // If already locked out, do not increment attempts or extend lockout time
+      if (state.lockedUntilMs > now) {
+        const remainingMs = state.lockedUntilMs - now;
+        const remainingSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+        const remainingMins = Math.max(1, Math.ceil(remainingSeconds / 60));
+        return {
+          ok: false,
+          status: 423,
+          code: 'CUSTOMER_LOCKED_OUT',
+          locked: true,
+          lockedUntilMs: state.lockedUntilMs,
+          remainingSeconds,
+          lockoutDurationMs: state.lastLockoutDurationMs || CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS,
+          attemptsRemaining: 0,
+          error: `Too many incorrect password attempts. Your account is temporarily locked. Try again in ${remainingMins} minute(s).`,
+        };
+      }
+
+      // If prior lockout expired, clear lockedUntilMs and reset wrongAttempts
+      if (state.lockedUntilMs > 0 && state.lockedUntilMs <= now) {
+        state.lockedUntilMs = 0;
+        state.wrongAttempts = 0;
+      }
+
+      state.wrongAttempts += 1;
+
+      // 3 consecutive failed attempts trigger lockout
+      if (state.wrongAttempts >= CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS) {
+        state.lockoutCount += 1;
+        // First lockout: 15 minutes; Repeated lockout: 1 hour
+        const durationMs =
+          state.lockoutCount <= 1
+            ? CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS
+            : CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS;
+        state.lockedUntilMs = now + durationMs;
+        state.lastLockoutDurationMs = durationMs;
+        state.wrongAttempts = 0;
+
+        tx.set('customerSecurityStates', docId, serializeSecurityStateDoc(params.identifier, state, now));
+
+        const durationMins = Math.round(durationMs / 60000);
+        return {
+          ok: false,
+          status: 423,
+          code: 'CUSTOMER_LOCKED_OUT',
+          locked: true,
+          lockedUntilMs: state.lockedUntilMs,
+          remainingSeconds: Math.ceil(durationMs / 1000),
+          lockoutDurationMs: durationMs,
+          attemptsRemaining: 0,
+          error: `Too many incorrect password attempts. Your account is temporarily locked for ${durationMins} minutes.`,
+        };
+      }
+
+      const attemptsRemaining = CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS - state.wrongAttempts;
+      tx.set('customerSecurityStates', docId, serializeSecurityStateDoc(params.identifier, state, now));
+
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_CREDENTIALS',
+        locked: false,
+        attemptsRemaining,
+        error: `Incorrect password. ${attemptsRemaining} attempt(s) remaining before temporary lockout.`,
+      };
+    });
+  }
+
+  public async recordSuccessfulPasswordLogin(params: {
+    identifier: string;
+    email?: string;
+    uid?: string;
+  }): Promise<{ ok: true; reset: boolean }> {
+    const ids = new Set<string>();
+    if (params.identifier) ids.add(params.identifier);
+    if (params.email) ids.add(params.email);
+    if (params.uid) ids.add(params.uid);
+
+    const now = this.nowMs();
+    for (const id of ids) {
+      const docId = toSafeSecurityStateDocId(id);
+      await this.store.runTransaction(async (tx) => {
+        const doc = await tx.get('customerSecurityStates', docId);
+        if (!doc) return;
+        const state = normalizeSecurityStateDoc(doc);
+        state.wrongAttempts = 0;
+        state.lockedUntilMs = 0;
+        state.lockoutCount = 0; // Successful login resets sequence per Part 4
+        tx.set('customerSecurityStates', docId, serializeSecurityStateDoc(id, state, now));
+      });
+    }
+
+    return { ok: true, reset: true };
+  }
+
+  public async resetPasswordLockout(
+    identifier: string,
+    email?: string
+  ): Promise<{ ok: true; reset: boolean }> {
+    const ids = new Set<string>();
+    if (identifier) ids.add(identifier);
+    if (email) ids.add(email);
+
+    const now = this.nowMs();
+    for (const id of ids) {
+      const docId = toSafeSecurityStateDocId(id);
+      await this.store.runTransaction(async (tx) => {
+        const doc = await tx.get('customerSecurityStates', docId);
+        if (!doc) return;
+        const state = normalizeSecurityStateDoc(doc);
+        state.wrongAttempts = 0;
+        state.lockedUntilMs = 0;
+        state.lockoutCount = 0;
+        tx.set('customerSecurityStates', docId, serializeSecurityStateDoc(id, state, now));
+      });
+    }
+
+    return { ok: true, reset: true };
+  }
+
+  public createCustomerSessionToken(params: {
+    uid: string;
+    email?: string;
+    provider?: 'password' | 'google';
+  }): string {
+    const now = this.nowMs();
+    const payload: CustomerVerifiedSessionPayload = {
+      v: 1,
+      uid: params.uid,
+      email: params.email || '',
+      phoneNumber: null,
+      channel: 'email',
+      provider: params.provider || 'password',
+      verifiedAtMs: now,
+      expiresAtMs: now + CUSTOMER_VERIFIED_SESSION_TTL_MS,
+      nonce: crypto.randomBytes(16).toString('hex'),
+    };
+    return this.signCustomerSession(payload);
+  }
+
   public signCustomerSession(payload: CustomerVerifiedSessionPayload): string {
     const bodyB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
     const sigB64 = crypto
@@ -1544,6 +1823,25 @@ export async function authenticateVerifiedCustomerSession(
     return base;
   }
   const caller = base.caller;
+
+  if (caller.isMainAdmin || (caller.email && isMainAdminEmail(caller.email))) {
+    const now = Date.now();
+    return {
+      ok: true,
+      caller,
+      verifiedSession: {
+        v: 1,
+        uid: caller.uid,
+        email: caller.email || '',
+        phoneNumber: null,
+        channel: 'email',
+        provider: 'password',
+        verifiedAtMs: now,
+        expiresAtMs: now + CUSTOMER_VERIFIED_SESSION_TTL_MS,
+        nonce: 'admin_bearer_verified',
+      },
+    };
+  }
 
   const deleted = await isCustomerAccountDeletedInFirestore(caller.uid, caller.idToken);
   if (deleted) {
@@ -1898,4 +2196,212 @@ export async function handleGetCustomerVerificationSession(
 export function handleCustomerVerificationLogout(req: Request, res: Response): void {
   clearCustomerSessionCookie(req, res);
   res.json({ ok: true, verified: false });
+}
+
+export const handleCustomerLogout = handleCustomerVerificationLogout;
+export const handleCustomerGetSession = handleGetCustomerVerificationSession;
+
+export async function handleCustomerCheckPasswordLockout(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as { email?: string; uid?: string };
+  const target = String(body.email || body.uid || '').trim();
+  if (!target) {
+    res.json({ ok: true, locked: false, remainingSeconds: 0 });
+    return;
+  }
+
+  try {
+    const svc = getDefaultCustomerVerificationService();
+    const result = await svc.checkPasswordLockout(target);
+    res.json({
+      ok: true,
+      locked: result.locked,
+      remainingSeconds: result.remainingSeconds,
+      lockedUntilMs: result.lockedUntilMs,
+      lockoutCount: result.lockoutCount,
+      error: result.error,
+    });
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
+  }
+}
+
+export async function handleCustomerRecordPasswordFailure(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as {
+    email?: string;
+    uid?: string;
+    captchaToken?: string;
+  };
+  const target = String(body.email || body.uid || '').trim();
+  if (!target) {
+    res.status(400).json({ ok: false, error: 'Email or identifier is required.' });
+    return;
+  }
+
+  const clientIp = extractClientIp(req);
+  try {
+    const svc = getDefaultCustomerVerificationService();
+    const outcome = await svc.recordFailedPasswordAttempt({
+      identifier: target,
+      email: body.email,
+      clientIp,
+    });
+
+    if (outcome.locked) {
+      void defaultSecurityMonitoring.raiseAlert({
+        triggerType: 'auth_failure_burst',
+        severity: 'high',
+        actorEmail: body.email,
+        targetPath: 'customer/auth/password/record-failure',
+        clientIp,
+        summary: `Customer account locked out after consecutive failed password attempts for ${body.email || target}.`,
+      });
+    }
+
+    res.status(outcome.status).json({
+      ok: false,
+      code: outcome.code,
+      error: outcome.error,
+      attemptsRemaining: outcome.attemptsRemaining,
+      locked: outcome.locked,
+      remainingSeconds: outcome.remainingSeconds || 0,
+      lockedUntilMs: outcome.lockedUntilMs || 0,
+      lockoutDurationMs: outcome.lockoutDurationMs || 0,
+    });
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
+  }
+}
+
+export async function handleCustomerResetLockout(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const body = (req.body || {}) as { email?: string; uid?: string };
+  const target = String(body.email || body.uid || '').trim();
+  if (!target) {
+    res.status(400).json({ ok: false, error: 'Target email or identifier is required.' });
+    return;
+  }
+
+  try {
+    const svc = getDefaultCustomerVerificationService();
+    await svc.resetPasswordLockout(target, body.email);
+    res.json({ ok: true, reset: true });
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
+  }
+}
+
+export async function handleCustomerEstablishSession(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const base = await authenticateFirebaseBearer(req);
+  if ('status' in base) {
+    res.status(base.status).json({ ok: false, code: base.code, error: base.details });
+    return;
+  }
+  const caller = base.caller;
+
+  // 1. Deleted account check
+  const deleted = await isCustomerAccountDeletedInFirestore(caller.uid, caller.idToken);
+  if (deleted) {
+    clearCustomerSessionCookie(req, res);
+    res.status(403).json({
+      ok: false,
+      code: 'ACCOUNT_DELETED',
+      error: 'This account has been deactivated.',
+    });
+    return;
+  }
+
+  // 2. Admin account bypass (Admin auth is separate and unrestricted)
+  if (caller.isMainAdmin || (caller.email && isMainAdminEmail(caller.email))) {
+    res.json({
+      ok: true,
+      verified: true,
+      isAdmin: true,
+      uid: caller.uid,
+      email: caller.email,
+    });
+    return;
+  }
+
+  try {
+    const svc = getDefaultCustomerVerificationService();
+
+    // 3. Lockout check
+    const lock = await svc.checkPasswordLockout(caller.uid);
+    if (lock.locked) {
+      clearCustomerSessionCookie(req, res);
+      res.status(423).json({
+        ok: false,
+        verified: false,
+        code: 'CUSTOMER_LOCKED_OUT',
+        error: lock.error || 'Your account is temporarily locked. Please try again later.',
+        remainingSeconds: lock.remainingSeconds,
+        lockedUntilMs: lock.lockedUntilMs,
+      });
+      return;
+    }
+
+    // 4. Email verification check for password users
+    const isGoogle = caller.signInProvider === 'google.com';
+    if (!isGoogle && !caller.emailVerified) {
+      res.status(403).json({
+        ok: false,
+        verified: false,
+        code: 'EMAIL_NOT_VERIFIED',
+        error: 'Please verify your email address to access your customer account.',
+        requiresEmailVerification: true,
+      });
+      return;
+    }
+
+    // 5. Successful login resets consecutive failed password attempts in Firestore
+    await svc.recordSuccessfulPasswordLogin({
+      identifier: caller.uid,
+      email: caller.email,
+      uid: caller.uid,
+    });
+
+    // 6. Issue 7-day session token and Set-Cookie
+    const token = svc.createCustomerSessionToken({
+      uid: caller.uid,
+      email: caller.email,
+      provider: isGoogle ? 'google' : 'password',
+    });
+    setCustomerSessionCookie(req, res, token);
+
+    // 7. Security audit event
+    void defaultSecurityMonitoring.raiseAlert({
+      triggerType: 'suspicious_login',
+      severity: 'low',
+      actorUid: caller.uid,
+      actorEmail: caller.email,
+      targetPath: 'customer/auth/session/establish',
+      clientIp: extractClientIp(req),
+      summary: `Customer verified 7-day session established (${isGoogle ? 'Google' : 'Email+Password'}).`,
+    });
+
+    const now = Date.now();
+    res.json({
+      ok: true,
+      verified: true,
+      uid: caller.uid,
+      email: caller.email,
+      provider: isGoogle ? 'google' : 'password',
+      verifiedAtMs: now,
+      expiresAtMs: now + CUSTOMER_VERIFIED_SESSION_TTL_MS,
+      ttlDays: 7,
+    });
+  } catch (err) {
+    handleCustomerPersistenceRouteError(res, err);
+  }
 }

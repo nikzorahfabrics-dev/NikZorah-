@@ -256,18 +256,18 @@ export const AccountPortalPage: React.FC<{
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <h1 className="font-display text-3xl font-semibold">
-          {isUr ? 'دوسرا تصدیقی مرحلہ درکار ہے' : 'Complete Two-Step Verification'}
+          {isUr ? 'ای میل تصدیق درکار ہے' : 'Email Verification Required'}
         </h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
           {isUr
-            ? 'اپنے آرڈرز، محفوظ پتوں اور اکاؤنٹ کی ترتیبات تک رسائی کے لیے اپنا دوسرا تصدیقی مرحلہ مکمل کریں۔'
-            : 'Please complete the second verification step before viewing orders, saved addresses, or account settings.'}
+            ? 'اپنے آرڈرز، محفوظ پتوں اور اکاؤنٹ کی ترتیبات تک رسائی کے لیے اپنے ای میل ایڈریس کی تصدیق کریں۔'
+            : 'Please verify your email address to access your orders, saved addresses, and account settings.'}
         </p>
         <Link
           to="/login?redirect=/account"
           className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
         >
-          {isUr ? 'تصدیق مکمل کریں' : 'Complete Verification'}
+          {isUr ? 'ای میل تصدیق کریں' : 'Verify Email'}
         </Link>
       </div>
     );

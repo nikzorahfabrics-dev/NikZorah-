@@ -15,7 +15,7 @@ service firebase.storage {
     }
 
     function isMainAdmin() {
-      return isVerified()
+      return isSignedIn()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }

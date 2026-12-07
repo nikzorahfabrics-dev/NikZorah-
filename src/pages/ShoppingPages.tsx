@@ -459,36 +459,36 @@ export const CheckoutPage: React.FC = () => {
   };
 
   if (!user || (customerVerifiedSession.checked && !customerVerifiedSession.verified)) {
-    const needsStep2 = Boolean(user && !customerVerifiedSession.verified);
+    const needsEmailVerification = Boolean(user && !user.emailVerified);
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <h1 className="font-display text-3xl font-semibold">
-          {needsStep2
+          {needsEmailVerification
             ? isUr
-              ? 'چیک آؤٹ سے پہلے دوسرا تصدیقی مرحلہ مکمل کریں'
-              : 'Second-Step Verification Required for Checkout'
+              ? 'چیک آؤٹ سے پہلے ای میل تصدیق ضروری ہے'
+              : 'Email Verification Required for Checkout'
             : isUr
             ? 'چیک آؤٹ کے لیے تصدیق شدہ سائن ان ضروری ہے'
             : 'Verified Sign-In Required for Checkout'}
         </h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          {needsStep2
+          {needsEmailVerification
             ? isUr
-              ? 'آپ سائن ان ہیں، لیکن آرڈر دینے کے لیے کسٹمر سیکیورٹی کا دوسرا مرحلہ مکمل کرنا ضروری ہے۔ آپ کے کارٹ کے آئٹمز محفوظ ہیں۔'
-              : 'You are signed in, but must complete second-step customer verification before placing an order. Your cart items remain saved.'
+              ? 'آپ سائن ان ہیں، لیکن آرڈر دینے کے لیے اپنے ای میل کی تصدیق مکمل کرنا ضروری ہے۔ آپ کے کارٹ کے آئٹمز محفوظ ہیں۔'
+              : 'You are signed in, but must verify your email address before placing an order. Your cart items remain saved.'
             : isUr
             ? 'محفوظ آرڈر دینے کے لیے برائے مہربانی تصدیق شدہ نک زورا کسٹمر اکاؤنٹ میں سائن ان کریں۔ گیسٹ چیک آؤٹ دستیاب نہیں، لیکن آپ کا کارٹ محفوظ رہے گا۔'
-            : 'Please sign in and verify your NikZorah customer account to place your order securely. Guest checkout is disabled, and your cart remains saved.'}
+            : 'Please sign in to your NikZorah customer account to place your order securely. Guest checkout is disabled, and your cart remains saved.'}
         </p>
         <div className="flex flex-wrap justify-center gap-3">
           <Link
             to="/login?redirect=/checkout"
             className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
           >
-            {needsStep2
+            {needsEmailVerification
               ? isUr
-                ? 'تصدیق مکمل کریں'
-                : 'Complete Verification'
+                ? 'ای میل تصدیق کریں'
+                : 'Verify Email'
               : isUr
               ? 'سائن ان / رجسٹر کریں'
               : 'Sign In / Register'}

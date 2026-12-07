@@ -77,6 +77,12 @@ import {
 } from './adminProducts.js';
 import {
   authenticateVerifiedCustomerSession,
+  handleCustomerCheckPasswordLockout,
+  handleCustomerEstablishSession,
+  handleCustomerGetSession,
+  handleCustomerLogout,
+  handleCustomerRecordPasswordFailure,
+  handleCustomerResetLockout,
   handleCustomerVerificationLogout,
   handleGetCustomerVerificationSession,
   handleStartCustomerVerificationChallenge,
@@ -1103,11 +1109,18 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/admin/deletion-requests/:requestId/execute', handleMainAdminExecuteDeletionRequest);
   app.post('/api/admin/customers/export', handleAdminExportCustomers);
 
-  // Customer Second-Step Verification & 7-Day Verified Session Routes (Never applied to Admin Login)
+  // Customer Password Lockout, Session Establishment & Session Management
+  app.post('/api/customer/auth/password/check-lockout', authLimiter, handleCustomerCheckPasswordLockout);
+  app.post('/api/customer/auth/password/record-failure', authLimiter, handleCustomerRecordPasswordFailure);
+  app.post('/api/customer/auth/password/reset-lockout', authLimiter, handleCustomerResetLockout);
+  app.post('/api/customer/auth/session/establish', authLimiter, handleCustomerEstablishSession);
+  app.get('/api/customer/auth/session', authLimiter, handleCustomerGetSession);
+  app.post('/api/customer/auth/logout', handleCustomerLogout);
+  app.post('/api/customer/auth/session/logout', handleCustomerLogout);
+
+  // Backward compatibility shims for customer challenge verification
   app.post('/api/customer/auth/challenge/start', otpLimiter, handleStartCustomerVerificationChallenge);
   app.post('/api/customer/auth/challenge/verify', otpLimiter, handleVerifyCustomerChallenge);
-  app.get('/api/customer/auth/session', authLimiter, handleGetCustomerVerificationSession);
-  app.post('/api/customer/auth/logout', handleCustomerVerificationLogout);
 
   // Customer Account Deletion Request Routes
   app.post('/api/account/deletion-request', recoveryLimiter, handleCustomerSubmitDeletionRequest);
