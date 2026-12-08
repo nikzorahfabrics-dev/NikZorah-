@@ -28,10 +28,11 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && (
-        request.auth.token.email_verified == true ||
-        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 7)
-      );
+      return isSignedIn()
+        && request.auth.uid is string
+        && (!('firebase' in request.auth.token)
+            || !('sign_in_provider' in request.auth.token.firebase)
+            || request.auth.token.firebase.sign_in_provider != 'anonymous');
     }
 
     function isAccountNotDeleted() {

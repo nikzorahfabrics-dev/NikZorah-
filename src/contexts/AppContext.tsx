@@ -372,7 +372,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setLanguage = (lang: Language) => {
     setStoredLanguage(lang);
-    if (user && (user.emailVerified || Boolean(user.phoneNumber))) {
+    if (user) {
       setDoc(
         doc(db, 'users', user.uid, 'private', 'profile'),
         {
@@ -426,15 +426,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         return false;
       }
+
+      let resolvedData = data;
+      let resolvedVerified = resp.ok && data.verified === true;
+
+      // For authenticated Email+Password / Google customers who do not yet have a session cookie
+      // (e.g., fresh signup, reload, or existing account), establish the 7-day session without
+      // requiring email verification, unless locked out or deleted.
+      if (
+        !resolvedVerified &&
+        !data.locked &&
+        data.code !== 'ACCOUNT_DELETED' &&
+        !isMainAdminEmail(current.email)
+      ) {
+        const estResp = await fetch('/api/customer/auth/session/establish', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          credentials: 'same-origin',
+        }).catch(() => null);
+
+        if (estResp) {
+          const estData = (await estResp.json().catch(() => ({}))) as typeof data;
+          if (estResp.status === 403 && estData.code === 'ACCOUNT_DELETED') {
+            await signOut(auth).catch(() => {});
+            setUser(null);
+            setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
+            showToast(
+              language === 'ur'
+                ? 'یہ اکاؤنٹ مستقل طور پر حذف اور غیر فعال کر دیا گیا ہے۔'
+                : 'This account has been permanently deactivated.',
+              'error'
+            );
+            return false;
+          }
+          if (estResp.ok && estData.verified === true) {
+            resolvedData = estData;
+            resolvedVerified = true;
+          } else if (estResp.status === 423 || estData.locked) {
+            resolvedData = { ...estData, locked: true };
+            resolvedVerified = false;
+          }
+        }
+      }
+
       const nextState: CustomerVerifiedSessionState = {
         checked: true,
-        verified: resp.ok && data.verified === true,
-        channel: data.channel,
-        verifiedAtMs: data.verifiedAtMs,
-        expiresAtMs: data.expiresAtMs,
-        locked: Boolean(data.locked),
-        lockedUntilMs: data.lockedUntilMs,
-        remainingSeconds: data.remainingSeconds,
+        verified: resolvedVerified,
+        channel: resolvedData.channel,
+        verifiedAtMs: resolvedData.verifiedAtMs,
+        expiresAtMs: resolvedData.expiresAtMs,
+        locked: Boolean(resolvedData.locked),
+        lockedUntilMs: resolvedData.lockedUntilMs,
+        remainingSeconds: resolvedData.remainingSeconds,
       };
       setCustomerVerifiedSession(nextState);
       return nextState.verified;
@@ -487,7 +533,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       let activeUser: User | null = firebaseUser;
       try {
-        if (!firebaseUser.emailVerified || isMainAdminEmail(firebaseUser.email)) {
+        if (isMainAdminEmail(firebaseUser.email)) {
           await firebaseUser.reload();
           await firebaseUser.getIdToken(true);
           activeUser = auth.currentUser || firebaseUser;
@@ -517,7 +563,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthReady(true);
       setAuthRevision((r) => r + 1);
 
-      if (activeUser.emailVerified || Boolean(activeUser.phoneNumber)) {
+      if (activeUser) {
         const userRef = doc(db, 'users', activeUser.uid);
         try {
           const snap = await getDoc(userRef);
@@ -909,7 +955,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // Ignore storage quota or restricted storage environments
     }
-    if (user && (user.emailVerified || Boolean(user.phoneNumber))) {
+    if (user) {
       void (async () => {
         try {
           await setDoc(
@@ -1030,7 +1076,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : [...wishlistIds, productId];
     setWishlistIds(next);
     localStorage.setItem('nz_wishlist', JSON.stringify(next));
-    if (user && (user.emailVerified || Boolean(user.phoneNumber))) {
+    if (user) {
       try {
         await setDoc(doc(db, 'wishlists', user.uid), {
           userId: user.uid,

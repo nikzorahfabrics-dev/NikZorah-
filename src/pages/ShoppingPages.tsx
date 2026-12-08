@@ -12,10 +12,7 @@ import {
   Banknote,
   ArrowLeft,
   Check,
-  AlertCircle,
-  RefreshCw,
 } from 'lucide-react';
-import { sendEmailVerification } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -28,7 +25,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { SafeImage } from '../components/SafeImage';
@@ -300,11 +297,11 @@ export const CartPage: React.FC = () => {
             >
               {t('checkout')}
             </Link>
-            {(!user || !customerVerifiedSession.verified) && (
+            {!user && (
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] text-center leading-relaxed">
                 {isUr
-                  ? 'آرڈر مکمل کرنے کے لیے تصدیق شدہ کسٹمر سائن ان ضروری ہے (گیسٹ چیک آؤٹ دستیاب نہیں) — آپ کا کارٹ محفوظ رہے گا۔'
-                  : 'Verified customer sign-in required at checkout (guest checkout is disabled). Your cart stays saved.'}
+                  ? 'آرڈر مکمل کرنے کے لیے کسٹمر سائن ان ضروری ہے (گیسٹ چیک آؤٹ دستیاب نہیں) — آپ کا کارٹ محفوظ رہے گا۔'
+                  : 'Customer sign-in required at checkout (guest checkout is disabled). Your cart stays saved.'}
               </p>
             )}
           </div>
@@ -370,6 +367,7 @@ export const CheckoutPage: React.FC = () => {
     clearCart,
     user,
     customerVerifiedSession,
+    refreshCustomerVerificationSession,
     userAccount,
     privateProfile,
     products,
@@ -411,7 +409,6 @@ export const CheckoutPage: React.FC = () => {
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [resendingEmail, setResendingEmail] = useState(false);
   const [idempotencyKey] = useState(() => `nz_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
 
   useEffect(() => {
@@ -458,26 +455,25 @@ export const CheckoutPage: React.FC = () => {
     setPostalCode(found.postalCode || '');
   };
 
-  if (!user || (customerVerifiedSession.checked && !customerVerifiedSession.verified)) {
-    const needsEmailVerification = Boolean(user && !user.emailVerified);
+  if (!user || customerVerifiedSession.locked) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <h1 className="font-display text-3xl font-semibold">
-          {needsEmailVerification
+          {customerVerifiedSession.locked
             ? isUr
-              ? 'چیک آؤٹ سے پہلے ای میل تصدیق ضروری ہے'
-              : 'Email Verification Required for Checkout'
+              ? 'اکاؤنٹ عارضی طور پر لاک ہے'
+              : 'Account Temporarily Locked'
             : isUr
-            ? 'چیک آؤٹ کے لیے تصدیق شدہ سائن ان ضروری ہے'
-            : 'Verified Sign-In Required for Checkout'}
+            ? 'چیک آؤٹ کے لیے سائن ان ضروری ہے'
+            : 'Sign-In Required for Checkout'}
         </h1>
         <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          {needsEmailVerification
+          {customerVerifiedSession.locked
             ? isUr
-              ? 'آپ سائن ان ہیں، لیکن آرڈر دینے کے لیے اپنے ای میل کی تصدیق مکمل کرنا ضروری ہے۔ آپ کے کارٹ کے آئٹمز محفوظ ہیں۔'
-              : 'You are signed in, but must verify your email address before placing an order. Your cart items remain saved.'
+              ? 'غلط پاس ورڈ کی کوششوں کی وجہ سے آپ کا اکاؤنٹ عارضی طور پر لاک ہے۔ لاک ختم ہونے کے بعد یا پاس ورڈ ری سیٹ کر کے آرڈر مکمل کریں۔'
+              : 'Your account is temporarily locked due to repeated incorrect password attempts. Please sign in after the lockout expires or reset your password.'
             : isUr
-            ? 'محفوظ آرڈر دینے کے لیے برائے مہربانی تصدیق شدہ نک زورا کسٹمر اکاؤنٹ میں سائن ان کریں۔ گیسٹ چیک آؤٹ دستیاب نہیں، لیکن آپ کا کارٹ محفوظ رہے گا۔'
+            ? 'محفوظ آرڈر دینے کے لیے برائے مہربانی اپنے نک زورا کسٹمر اکاؤنٹ میں سائن ان کریں۔ گیسٹ چیک آؤٹ دستیاب نہیں، لیکن آپ کا کارٹ محفوظ رہے گا۔'
             : 'Please sign in to your NikZorah customer account to place your order securely. Guest checkout is disabled, and your cart remains saved.'}
         </p>
         <div className="flex flex-wrap justify-center gap-3">
@@ -485,13 +481,7 @@ export const CheckoutPage: React.FC = () => {
             to="/login?redirect=/checkout"
             className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white"
           >
-            {needsEmailVerification
-              ? isUr
-                ? 'ای میل تصدیق کریں'
-                : 'Verify Email'
-              : isUr
-              ? 'سائن ان / رجسٹر کریں'
-              : 'Sign In / Register'}
+            {isUr ? 'سائن ان / رجسٹر کریں' : 'Sign In / Register'}
           </Link>
           <Link
             to="/cart"
@@ -599,23 +589,13 @@ export const CheckoutPage: React.FC = () => {
       setShowNewAddressForm(false);
       showToast(isUr ? 'پتہ آپ کے نک زورا پروفائل میں محفوظ ہو گیا۔' : 'Address saved to your NikZorah profile.', 'success');
     } catch {
-      showToast(isUr ? 'پتہ محفوظ کرنے کے لیے پہلے ای میل کی تصدیق کریں۔' : 'Verify your email first to save addresses.', 'error');
+      showToast(isUr ? 'پتہ محفوظ نہیں ہو سکا۔ برائے مہربانی دوبارہ کوشش کریں۔' : 'Unable to save address right now.', 'error');
     }
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
-    if (!customerVerifiedSession.verified) {
-      showToast(
-        isUr
-          ? 'آرڈر دینے سے پہلے کسٹمر سیکیورٹی کا دوسرا تصدیقی مرحلہ مکمل کریں۔'
-          : 'Please complete second-step customer verification before placing your order.',
-        'error'
-      );
-      navigate('/login?redirect=/checkout');
-      return;
-    }
     if (!acceptedTerms) {
       showToast(
         isUr
@@ -644,6 +624,21 @@ export const CheckoutPage: React.FC = () => {
       }
 
       const idToken = await user.getIdToken();
+      if (!customerVerifiedSession.verified) {
+        const estResp = await fetch('/api/customer/auth/session/establish', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          credentials: 'same-origin',
+        });
+        const estData = (await estResp.json().catch(() => ({}))) as { verified?: boolean; error?: string };
+        if (!estResp.ok || !estData.verified) {
+          throw new Error(estData.error || (isUr ? 'آپ کا سیشن مکمل نہیں ہو سکا۔ برائے مہربانی دوبارہ سائن ان کریں۔' : 'Customer session could not be verified. Please sign in again.'));
+        }
+        await refreshCustomerVerificationSession();
+      }
       const valRes = await fetch('/api/orders/validate-checkout', {
         method: 'POST',
         headers: {
@@ -778,64 +773,6 @@ export const CheckoutPage: React.FC = () => {
             {isUr ? 'چیک آؤٹ' : 'Checkout'}
           </h1>
         </div>
-
-        {user.email && !user.emailVerified && (
-          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-200">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold">
-                  {isUr ? 'آرڈر دینے سے پہلے ای میل تصدیق کریں' : 'Verify Your Email Before Placing Order'}
-                </p>
-                <p>
-                  {isUr
-                    ? `${user.email} پر بھیجے گئے تصدیقی لنک پر کلک کریں اور پھر ریفریش دبائیں۔`
-                    : `Click the verification link sent to ${user.email}, then click Refresh.`}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={resendingEmail}
-                onClick={async () => {
-                  setResendingEmail(true);
-                  try {
-                    await sendEmailVerification(user);
-                    showToast(isUr ? 'تصدیقی لنک دوبارہ بھیج دیا گیا۔' : 'Verification link resent.', 'success');
-                  } catch {
-                    showToast(isUr ? 'دوبارہ بھیجنے سے پہلے کچھ دیر انتظار کریں۔' : 'Please wait a moment before resending.', 'error');
-                  } finally {
-                    setResendingEmail(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[#F06A28] text-white font-semibold"
-              >
-                {resendingEmail
-                  ? isUr
-                    ? 'بھیجا جا رہا ہے...'
-                    : 'Sending...'
-                  : isUr
-                  ? 'ای میل دوبارہ بھیجیں'
-                  : 'Resend Email'}
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await user.reload();
-                  if (auth.currentUser?.emailVerified) {
-                    showToast(isUr ? 'ای میل تصدیق ہو گیا! اب آپ آرڈر دے سکتے ہیں۔' : 'Email verified! You can place your order now.', 'success');
-                  } else {
-                    showToast(isUr ? 'ابھی تصدیق نہیں ہوئی — اپنا ان باکس چیک کریں۔' : 'Still unverified — please check your inbox.', 'info');
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white dark:bg-[#161D24] inline-flex items-center gap-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> {isUr ? 'ریفریش' : 'Refresh'}
-              </button>
-            </div>
-          </div>
-        )}
 
         <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column */}

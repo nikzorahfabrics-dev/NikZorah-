@@ -544,14 +544,12 @@ export async function authenticateVerifiedUser(
     return base;
   }
   const caller = base.caller;
-  const hasVerifiedEmail = caller.emailVerified && Boolean(caller.email);
-  const hasVerifiedPhone = Boolean(caller.phoneNumber);
-  if (!hasVerifiedEmail && !hasVerifiedPhone) {
+  if (!caller.uid || (!caller.email && !caller.phoneNumber)) {
     return {
       ok: false,
       status: 403,
-      code: 'EMAIL_NOT_VERIFIED',
-      details: 'Verified email or phone authentication is required before continuing.',
+      code: 'CUSTOMER_AUTH_REQUIRED',
+      details: 'Customer authentication is required before continuing.',
     };
   }
   return { ok: true, caller };

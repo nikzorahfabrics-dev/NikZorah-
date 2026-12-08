@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { createApiApp } from '../server/app.js';
+import { firebaseConfig, getFirestoreTargetConfig } from '../server/aiProductAssistant.js';
 import {
   CustomerVerificationService,
   CUSTOMER_SESSION_COOKIE_NAME,
@@ -60,7 +66,11 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     assert.equal('SecurePass99!@#'.length >= CUSTOMER_PASSWORD_MIN_LENGTH, true);
   });
 
-  await t.test('2. Email verification policy: unverified password account cannot obtain verified 7-day session', () => {
+  await t.test('2. Customer Email+Password works without email verification and receives a 7-day session', () => {
+    const svc = new CustomerVerificationService({
+      signingSecret: testSecret,
+      store: firestoreServer.createStore(),
+    });
     const unverifiedUser = makeUser({
       uid: 'cust_unverified_1',
       email: 'buyer_unverified@example.com',
@@ -68,9 +78,18 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
       signInProvider: 'password',
     });
     assert.equal(unverifiedUser.emailVerified, false);
-    // Customer policy requires emailVerified for password login
-    const isAllowed = unverifiedUser.signInProvider === 'google.com' || unverifiedUser.emailVerified;
-    assert.equal(isAllowed, false);
+
+    const token = svc.createCustomerSessionToken({
+      uid: unverifiedUser.uid,
+      email: unverifiedUser.email,
+      provider: 'password',
+    });
+    const verified = svc.verifyCustomerSessionToken(token, unverifiedUser.uid);
+    assert.equal(verified.ok, true);
+    if (verified.ok) {
+      assert.equal(verified.session.uid, unverifiedUser.uid);
+      assert.equal(verified.session.provider, 'password');
+    }
   });
 
   await t.test('3. Email + Password login check: pre-check reports account not locked for fresh customer', async () => {
@@ -106,14 +125,14 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     assert.equal(attempt2.status, 401);
   });
 
-  await t.test('5. Three consecutive wrong passwords trigger 15-minute first lockout (900,000 ms)', async () => {
+  await t.test('5. Three consecutive wrong passwords trigger 1-hour first lockout (3,600,000 ms)', async () => {
     let nowMs = 1_700_000_000_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
       signingSecret: testSecret,
       store: firestoreServer.createStore(),
     });
-    const email = 'buyer_lockout_15m@example.com';
+    const email = 'buyer_lockout_1h@example.com';
 
     await svc.recordFailedPasswordAttempt({ identifier: email, email });
     await svc.recordFailedPasswordAttempt({ identifier: email, email });
@@ -123,17 +142,17 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     assert.equal(attempt3.status, 423);
     assert.equal(attempt3.code, 'CUSTOMER_LOCKED_OUT');
     assert.equal(attempt3.lockoutDurationMs, CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS);
-    assert.equal(CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS, 15 * 60 * 1000); // exactly 15 minutes
-    assert.equal(attempt3.lockedUntilMs, nowMs + 15 * 60 * 1000);
-    assert.equal(attempt3.remainingSeconds, 900);
+    assert.equal(CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS, 60 * 60 * 1000); // exactly 1 hour
+    assert.equal(attempt3.lockedUntilMs, nowMs + 60 * 60 * 1000);
+    assert.equal(attempt3.remainingSeconds, 3600);
 
     // Active lockout persists on check
     const check = await svc.checkPasswordLockout(email);
     assert.equal(check.locked, true);
-    assert.equal(check.remainingSeconds, 900);
+    assert.equal(check.remainingSeconds, 3600);
   });
 
-  await t.test('6. Repeated threshold after first lockout expired triggers 1-hour lockout (3,600,000 ms)', async () => {
+  await t.test('6. Repeated threshold after first lockout expired triggers 24-hour lockout (86,400,000 ms)', async () => {
     let nowMs = 1_700_000_000_000;
     const svc = new CustomerVerificationService({
       nowFn: () => nowMs,
@@ -142,19 +161,19 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     });
     const email = 'buyer_repeated_lockout@example.com';
 
-    // Cycle 1: 3 wrong attempts -> 15m lockout
+    // Cycle 1: 3 wrong attempts -> 1h lockout
     await svc.recordFailedPasswordAttempt({ identifier: email, email });
     await svc.recordFailedPasswordAttempt({ identifier: email, email });
     const lock1 = await svc.recordFailedPasswordAttempt({ identifier: email, email });
     assert.equal(lock1.locked, true);
-    assert.equal(lock1.lockoutDurationMs, 15 * 60 * 1000);
+    assert.equal(lock1.lockoutDurationMs, 60 * 60 * 1000);
 
-    // Time advances past 15 minutes (lockout expires)
-    nowMs += 15 * 60 * 1000 + 1;
+    // Time advances past 1 hour (lockout expires)
+    nowMs += 60 * 60 * 1000 + 1;
     const checkExpired = await svc.checkPasswordLockout(email);
     assert.equal(checkExpired.locked, false);
 
-    // Cycle 2: 3 wrong attempts again -> triggers 1-hour repeated lockout
+    // Cycle 2: 3 wrong attempts again -> triggers 24-hour repeated lockout
     await svc.recordFailedPasswordAttempt({ identifier: email, email });
     await svc.recordFailedPasswordAttempt({ identifier: email, email });
     const lock2 = await svc.recordFailedPasswordAttempt({ identifier: email, email });
@@ -162,9 +181,9 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     assert.equal(lock2.locked, true);
     assert.equal(lock2.status, 423);
     assert.equal(lock2.lockoutDurationMs, CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS);
-    assert.equal(CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS, 60 * 60 * 1000); // exactly 1 hour
-    assert.equal(lock2.lockedUntilMs, nowMs + 60 * 60 * 1000);
-    assert.equal(lock2.remainingSeconds, 3600);
+    assert.equal(CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS, 24 * 60 * 60 * 1000); // exactly 24 hours
+    assert.equal(lock2.lockedUntilMs, nowMs + 24 * 60 * 60 * 1000);
+    assert.equal(lock2.remainingSeconds, 86400);
   });
 
   await t.test('7. Successful login resets consecutive failed-attempt counter and clears lockout status', async () => {
@@ -217,7 +236,7 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     });
     const check2 = await instance2.checkPasswordLockout(email);
     assert.equal(check2.locked, true);
-    assert.equal(check2.remainingSeconds, 900);
+    assert.equal(check2.remainingSeconds, 3600);
   });
 
   await t.test('9. Concurrent failed attempts do not bypass attempt limits via Firestore atomic transactions', async () => {
@@ -455,5 +474,279 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     assert.equal(adminMaxAge, 120);
     // Customer 7-day session duration is 604,800,000 ms
     assert.equal(CUSTOMER_VERIFIED_SESSION_TTL_MS, 7 * 24 * 60 * 60 * 1000);
+  });
+
+  // ==========================================
+  // PART C: END-TO-END HTTP ROUTES & NO EMAIL VERIFICATION VERIFICATION
+  // ==========================================
+
+  await t.test('21-25. E2E customer Email+Password flow without email verification, checkout, 1h lockout enforcement & Admin invariance', async () => {
+    const testKid = 'e2e-cust-no-verify-kid';
+    const { publicKey: tokenPublicKey, privateKey: tokenPrivateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const { privateKey: saPrivateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+    const targetCfg = getFirestoreTargetConfig();
+    const projectId = targetCfg.projectId || firebaseConfig.projectId || 'test-project';
+    const dbId = targetCfg.databaseId || firebaseConfig.firestoreDatabaseId || '(default)';
+    const e2eFirestore = await startMockFirestoreServer(projectId, dbId);
+
+    // Seed a product document in mock Firestore for checkout validation
+    const seedStore = e2eFirestore.createStore();
+    await seedStore.runTransaction(async (tx) => {
+      tx.set('products', 'prod_lawn_1', {
+        id: 'prod_lawn_1',
+        nameEn: 'NikZorah Signature Lawn',
+        retailPrice: 4500,
+        stockQuantity: 10,
+        published: true,
+        isPreOrder: false,
+      });
+    });
+
+    const signJwt = (claims: {
+      uid: string;
+      email: string;
+      emailVerified: boolean;
+      signInProvider?: string;
+    }): string => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: testKid, typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          aud: projectId,
+          iss: `https://securetoken.google.com/${projectId}`,
+          sub: claims.uid,
+          email: claims.email,
+          email_verified: claims.emailVerified,
+          iat: nowSec - 10,
+          auth_time: nowSec - 5,
+          exp: nowSec + 3600,
+          firebase: { sign_in_provider: claims.signInProvider || 'password' },
+        })
+      ).toString('base64url');
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${header}.${payload}`);
+      signer.end();
+      return `${header}.${payload}.${signer.sign(tokenPrivateKey).toString('base64url')}`;
+    };
+
+    const origFetch = globalThis.fetch;
+    const origSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({
+      project_id: projectId,
+      client_email: 'test-sa@test-project.iam.gserviceaccount.com',
+      private_key: saPrivateKey,
+    });
+
+    const app = createApiApp();
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const apiBaseUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (rawUrl.startsWith('https://www.googleapis.com/robot/v1/metadata/x509/')) {
+        return new Response(JSON.stringify({ [testKid]: tokenPublicKey }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=3600' },
+        });
+      }
+      if (rawUrl.startsWith('https://oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'mock-sa-token', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (rawUrl.startsWith('https://firestore.googleapis.com/v1/')) {
+        const suffix = rawUrl.slice('https://firestore.googleapis.com'.length);
+        const mockOrigin = new URL(e2eFirestore.baseUrl).origin;
+        return origFetch(`${mockOrigin}${suffix}`, init);
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      // 21 & 22: Unverified Email+Password customer registers/logs in -> gets session cookie -> accesses account API & completes checkout
+      const unverifiedCustomerToken = signJwt({
+        uid: 'cust_ep_no_verify_1',
+        email: 'unverified.shopper@example.com',
+        emailVerified: false,
+        signInProvider: 'password',
+      });
+
+      const estResp = await origFetch(`${apiBaseUrl}/api/customer/auth/session/establish`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${unverifiedCustomerToken}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      assert.equal(estResp.status, 200);
+      const estBody = (await estResp.json()) as {
+        ok?: boolean;
+        verified?: boolean;
+        requiresEmailVerification?: boolean;
+      };
+      assert.equal(estBody.ok, true);
+      assert.equal(estBody.verified, true);
+      assert.equal(estBody.requiresEmailVerification, undefined);
+
+      const setCookie = estResp.headers.get('set-cookie') || '';
+      assert.equal(setCookie.includes(`${CUSTOMER_SESSION_COOKIE_NAME}=`), true);
+      const cookieHeader = setCookie.split(';')[0];
+
+      // Session GET succeeds without email verification
+      const sessResp = await origFetch(`${apiBaseUrl}/api/customer/auth/session`, {
+        headers: {
+          Authorization: `Bearer ${unverifiedCustomerToken}`,
+          Cookie: cookieHeader,
+        },
+      });
+      assert.equal(sessResp.status, 200);
+      const sessBody = (await sessResp.json()) as { verified?: boolean; locked?: boolean };
+      assert.equal(sessBody.verified, true);
+      assert.equal(sessBody.locked, false);
+
+      // Account API access succeeds without email verification
+      const acctResp = await origFetch(`${apiBaseUrl}/api/account/deletion-request`, {
+        headers: {
+          Authorization: `Bearer ${unverifiedCustomerToken}`,
+          Cookie: cookieHeader,
+        },
+      });
+      assert.equal(acctResp.status, 200);
+
+      // Checkout validation succeeds without email verification
+      const checkoutResp = await origFetch(`${apiBaseUrl}/api/orders/validate-checkout`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${unverifiedCustomerToken}`,
+          Cookie: cookieHeader,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          idempotencyKey: 'idem_no_verify_1',
+          items: [{ productId: 'prod_lawn_1', quantity: 2 }],
+          deliveryCharges: 300,
+        }),
+      });
+      assert.equal(checkoutResp.status, 200);
+      const checkoutBody = (await checkoutResp.json()) as { verified?: boolean; total?: number };
+      assert.equal(checkoutBody.verified, true);
+      assert.equal(checkoutBody.total, 9300);
+
+      // 23: 3 wrong password attempts trigger 1h lockout AND block subsequent establish even with valid token
+      const lockedEmail = 'locked.shopper@example.com';
+      for (let i = 1; i <= 2; i++) {
+        const failResp = await origFetch(`${apiBaseUrl}/api/customer/auth/password/record-failure`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: lockedEmail }),
+        });
+        assert.equal(failResp.status, 401);
+      }
+      const lock3Resp = await origFetch(`${apiBaseUrl}/api/customer/auth/password/record-failure`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: lockedEmail }),
+      });
+      assert.equal(lock3Resp.status, 423);
+      const lock3Body = (await lock3Resp.json()) as {
+        locked?: boolean;
+        code?: string;
+        remainingSeconds?: number;
+      };
+      assert.equal(lock3Body.locked, true);
+      assert.equal(lock3Body.code, 'CUSTOMER_LOCKED_OUT');
+      assert.equal(lock3Body.remainingSeconds, 3600);
+
+      // Correct login attempt while email is locked MUST be blocked (HTTP 423)
+      const lockedUserToken = signJwt({
+        uid: 'cust_locked_uid_1',
+        email: lockedEmail,
+        emailVerified: false,
+        signInProvider: 'password',
+      });
+      const bypassAttempt = await origFetch(`${apiBaseUrl}/api/customer/auth/session/establish`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${lockedUserToken}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      assert.equal(bypassAttempt.status, 423);
+      const bypassBody = (await bypassAttempt.json()) as { code?: string; locked?: boolean };
+      assert.equal(bypassBody.code, 'CUSTOMER_LOCKED_OUT');
+
+      // 24: Static source audit ensures customer flows contain zero verification links/screens & rules allow unverified customers
+      for (const relPath of [
+        'src/pages/AuthPages.tsx',
+        'src/pages/ShoppingPages.tsx',
+        'src/pages/AccountPortalPage.tsx',
+        'src/contexts/AppContext.tsx',
+      ]) {
+        const contents = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+        assert.equal(contents.includes('sendEmailVerification'), false, `${relPath} must not call sendEmailVerification`);
+        assert.equal(
+          contents.includes('We sent a verification link to'),
+          false,
+          `${relPath} must not contain verification link banner`
+        );
+        assert.equal(
+          contents.includes('Verify Your Email Address'),
+          false,
+          `${relPath} must not contain Verify Your Email gate`
+        );
+      }
+      const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+      const isVerifiedMatch = rulesText.match(/function isVerified\(\)\s*\{[\s\S]*?\}/);
+      assert.ok(isVerifiedMatch);
+      assert.equal(isVerifiedMatch[0].includes('email_verified'), false);
+
+      // 25: Admin authentication remains strict (unverified Admin still rejected 403; verified Main Admin allowed)
+      const unverifiedAdminToken = signJwt({
+        uid: 'admin_unverified_uid',
+        email: PRIMARY_ADMIN_EMAIL,
+        emailVerified: false,
+      });
+      const adminUnverifiedResp = await origFetch(`${apiBaseUrl}/api/admin/products`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${unverifiedAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ product: { nameEn: 'Blocked' } }),
+      });
+      assert.equal(adminUnverifiedResp.status, 403);
+      const adminUnverifiedBody = (await adminUnverifiedResp.json()) as { code?: string };
+      assert.equal(adminUnverifiedBody.code, 'EMAIL_NOT_VERIFIED');
+
+      const verifiedAdminToken = signJwt({
+        uid: 'admin_verified_uid',
+        email: PRIMARY_ADMIN_EMAIL,
+        emailVerified: true,
+      });
+      const adminVerifyResp = await origFetch(`${apiBaseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${verifiedAdminToken}` },
+      });
+      assert.equal(adminVerifyResp.status, 200);
+      const adminVerifyBody = (await adminVerifyResp.json()) as { authorized?: boolean; isMainAdmin?: boolean };
+      assert.equal(adminVerifyBody.authorized, true);
+      assert.equal(adminVerifyBody.isMainAdmin, true);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origSaJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = origSaJson;
+      await new Promise<void>((resolve, reject) => srv.close((err) => (err ? reject(err) : resolve())));
+      await e2eFirestore.close();
+    }
   });
 });

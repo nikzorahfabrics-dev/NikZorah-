@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
-  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -14,8 +13,6 @@ import {
 import {
   AlertCircle,
   Check,
-  CheckCircle2,
-  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -23,7 +20,6 @@ import {
   Loader2,
   Lock,
   Mail,
-  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   User as UserIcon,
@@ -217,8 +213,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     isSuperAdmin,
     customerVerifiedSession,
     refreshCustomerVerificationSession,
-    refreshAuthUser,
-    logout,
     showToast,
     language,
   } = useApp();
@@ -236,9 +230,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [resendingEmail, setResendingEmail] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const [checkingEmailStatus, setCheckingEmailStatus] = useState(false);
   const [resetSending, setResetSending] = useState(false);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -291,15 +282,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     return () => window.clearInterval(timer);
   }, [lockoutSeconds]);
 
-  // Resend email verification countdown tick
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = window.setInterval(() => {
-      setResendCooldown((s) => (s > 1 ? s - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [resendCooldown]);
-
   // Check customer session locked status on load
   useEffect(() => {
     if (customerVerifiedSession.locked && customerVerifiedSession.remainingSeconds) {
@@ -321,10 +303,10 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     }
   }, [authReady, user, isAdminRedirect, isSuperAdmin, customerVerifiedSession, navigate, redirectPath]);
 
-  // Try establishing session automatically if user has verified email but session cookie is missing
+  // Try establishing session automatically for signed-in non-admin customers when cookie is missing
   useEffect(() => {
     if (!authReady || !user || isAdminRedirect) return;
-    if (customerVerifiedSession.checked && !customerVerifiedSession.verified && user.emailVerified) {
+    if (customerVerifiedSession.checked && !customerVerifiedSession.verified && !customerVerifiedSession.locked) {
       (async () => {
         try {
           const idToken = await user.getIdToken();
@@ -344,7 +326,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         }
       })();
     }
-  }, [authReady, user, isAdminRedirect, customerVerifiedSession.checked, customerVerifiedSession.verified, refreshCustomerVerificationSession]);
+  }, [authReady, user, isAdminRedirect, customerVerifiedSession.checked, customerVerifiedSession.verified, customerVerifiedSession.locked, refreshCustomerVerificationSession]);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);
@@ -478,12 +460,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             error?: string;
           };
           if (lockData.locked) {
-            setLockoutSeconds(lockData.remainingSeconds || 900);
+            setLockoutSeconds(lockData.remainingSeconds || 3600);
             throw new Error(
               lockData.error ||
                 (isUr
-                  ? `آپ کا اکاؤنٹ عارضی طور پر لاک ہے۔ باقی وقت: ${formatCountdownSeconds(lockData.remainingSeconds || 900)}`
-                  : `Account temporarily locked. Try again in ${formatCountdownSeconds(lockData.remainingSeconds || 900)}.`)
+                  ? `آپ کا اکاؤنٹ عارضی طور پر لاک ہے۔ باقی وقت: ${formatCountdownSeconds(lockData.remainingSeconds || 3600)}`
+                  : `Account temporarily locked. Try again in ${formatCountdownSeconds(lockData.remainingSeconds || 3600)}.`)
             );
           }
         }
@@ -507,7 +489,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               error?: string;
             };
             if (failData.locked) {
-              setLockoutSeconds(failData.remainingSeconds || 900);
+              setLockoutSeconds(failData.remainingSeconds || 3600);
               setErrorMsg(failData.error || 'Account locked out after repeated failed password attempts.');
               showToast(failData.error || 'Account locked out.', 'error');
               return;
@@ -542,7 +524,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           return;
         }
 
-        // Customer flow: establish verified 7-day session
+        // Customer flow: establish 7-day session (no email verification required)
         const idToken = await cred.user.getIdToken();
         const estResp = await fetch('/api/customer/auth/session/establish', {
           method: 'POST',
@@ -555,19 +537,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         const estData = (await estResp.json().catch(() => ({}))) as {
           ok?: boolean;
           verified?: boolean;
-          requiresEmailVerification?: boolean;
+          locked?: boolean;
+          remainingSeconds?: number;
           error?: string;
         };
 
-        if (estData.requiresEmailVerification || !cred.user.emailVerified) {
-          showToast(
-            isUr
-              ? 'اکاؤنٹ تک رسائی کے لیے براہ کرم پہلے اپنا ای میل تصدیق کریں۔'
-              : 'Please verify your email address to access your customer account.',
-            'info'
-          );
-          await refreshCustomerVerificationSession();
-          return;
+        if (estResp.status === 423 || estData.locked) {
+          setLockoutSeconds(estData.remainingSeconds || 3600);
+          throw new Error(estData.error || 'Account temporarily locked. Please try again later.');
         }
 
         if (!estResp.ok || !estData.verified) {
@@ -612,24 +589,38 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           );
         }
 
-        // Firebase registration with Email and Password
+        // Firebase registration with Email and Password (NO email verification required)
         const cred = await createUserWithEmailAndPassword(auth, targetEmail, password);
         if (name.trim()) {
           await updateProfile(cred.user, { displayName: name.trim() });
         }
 
-        // Send official Firebase email verification link (NO OTP!)
-        await sendEmailVerification(cred.user);
-        setResendCooldown(60);
-
-        showToast(
-          isUr
-            ? 'اکاؤنٹ بن گیا! تصدیقی لنک آپ کے ای میل پر بھیج دیا گیا ہے۔'
-            : 'Account created! Verification link sent to your email.',
-          'success'
-        );
+        const idToken = await cred.user.getIdToken();
+        const estResp = await fetch('/api/customer/auth/session/establish', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          credentials: 'same-origin',
+        });
+        const estData = (await estResp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          verified?: boolean;
+          error?: string;
+        };
+        if (!estResp.ok || !estData.verified) {
+          throw new Error(estData.error || 'Failed to activate customer session.');
+        }
 
         await refreshCustomerVerificationSession();
+        showToast(
+          isUr
+            ? 'اکاؤنٹ بن گیا! نک زورا میں خوش آمدید۔'
+            : 'Account created! Welcome to NikZorah.',
+          'success'
+        );
+        navigate(redirectPath, { replace: true });
       }
     } catch (err) {
       const { message, isOperationNotAllowed, isUnauthorizedDomain } = formatAuthError(err, isUr);
@@ -684,149 +675,6 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       setResetSending(false);
     }
   };
-
-  const handleResendEmailVerification = async () => {
-    if (!user || resendingEmail || resendCooldown > 0) return;
-    setResendingEmail(true);
-    setErrorMsg(null);
-    try {
-      await sendEmailVerification(user);
-      setResendCooldown(60);
-      showToast(
-        isUr
-          ? 'تصدیقی ای میل دوبارہ بھیج دی گئی ہے۔'
-          : 'Verification email resent. Please check your inbox.',
-        'success'
-      );
-    } catch (err) {
-      const { message } = formatAuthError(err, isUr);
-      showToast(message, 'error');
-    } finally {
-      setResendingEmail(false);
-    }
-  };
-
-  const handleCheckEmailVerifiedStatus = async () => {
-    if (!user || checkingEmailStatus) return;
-    setCheckingEmailStatus(true);
-    setErrorMsg(null);
-    try {
-      await user.reload();
-      const reloadedUser = auth.currentUser;
-      if (reloadedUser && reloadedUser.emailVerified) {
-        const idToken = await reloadedUser.getIdToken(true);
-        const estResp = await fetch('/api/customer/auth/session/establish', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          credentials: 'same-origin',
-        });
-        if (estResp.ok) {
-          await refreshCustomerVerificationSession();
-          showToast(
-            isUr ? 'ای میل کامیابی سے تصدیق ہو گئی!' : 'Email verified successfully!',
-            'success'
-          );
-          navigate(redirectPath, { replace: true });
-          return;
-        }
-      }
-      showToast(
-        isUr
-          ? 'ای میل ابھی تصدیق نہیں ہوئی۔ برائے مہربانی ای میل کے اندر موجود لنک پر کلک کریں۔'
-          : 'Email is not yet verified. Please click the link sent to your inbox.',
-        'info'
-      );
-    } catch (err) {
-      showToast(isUr ? 'اسٹیٹس چیک نہیں ہو سکا۔' : 'Could not check verification status.', 'error');
-    } finally {
-      setCheckingEmailStatus(false);
-    }
-  };
-
-  // EMAIL VERIFICATION GATE FOR LOGGED-IN UNVERIFIED CUSTOMERS (NO OTP!)
-  if (!isAdminRedirect && user && !user.emailVerified) {
-    return (
-      <div className="min-h-[80vh] bg-[#F8F9FB] dark:bg-[#0F1419] py-10 sm:py-14 px-4 flex items-center justify-center">
-        <div className="max-w-md w-full p-7 sm:p-8 rounded-2xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] shadow-sm space-y-6 text-center">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FFF4EE] dark:bg-[#F06A28]/15 text-[#F06A28] flex items-center justify-center">
-            <Mail className="w-7 h-7" />
-          </div>
-
-          <div className="space-y-2">
-            <h1 className="font-display text-2xl font-semibold text-[#1E242B] dark:text-white">
-              {isUr ? 'اپنا ای میل ایڈریس تصدیق کریں' : 'Verify Your Email Address'}
-            </h1>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-              {isUr
-                ? `ہم نے تصدیقی لنک (${user.email}) پر بھیج دیا ہے۔ اپنے کسٹمر اکاؤنٹ، محفوظ آرڈرز اور چیک آؤٹ تک رسائی کے لیے ای میل میں موجود لنک پر کلک کریں۔`
-                : `We sent a verification link to ${user.email}. Click the link in your email to activate your account, access orders, and complete checkout.`}
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[#F8F9FB] dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E] text-xs text-[#64748B] dark:text-[#94A3B8] space-y-1">
-            <p className="font-semibold text-[#1E242B] dark:text-white">
-              {isUr ? 'ان باکس نہیں ملا؟' : 'Can\'t find the email?'}
-            </p>
-            <p>{isUr ? 'برائے مہربانی اپنا اسپیم / جنک فولڈر بھی چیک کریں۔' : 'Please check your spam or junk folder.'}</p>
-          </div>
-
-          <div className="space-y-3 pt-2">
-            <button
-              type="button"
-              disabled={checkingEmailStatus}
-              onClick={handleCheckEmailVerifiedStatus}
-              className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {checkingEmailStatus ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{isUr ? 'چیک کیا جا رہا ہے...' : 'Checking Status...'}</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{isUr ? 'میں نے تصدیق کر لی ہے / ریفریش کریں' : 'I\'ve Verified My Email / Refresh'}</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              disabled={resendingEmail || resendCooldown > 0}
-              onClick={handleResendEmailVerification}
-              className="w-full py-2.5 px-4 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28] text-[#1E242B] dark:text-white transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {resendingEmail ? (
-                <span>{isUr ? 'بھیجا جا رہا ہے...' : 'Sending...'}</span>
-              ) : resendCooldown > 0 ? (
-                <span>
-                  {isUr
-                    ? `دوبارہ بھیجیں (${resendCooldown} سیکنڈ)`
-                    : `Resend Email (${resendCooldown}s)`}
-                </span>
-              ) : (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{isUr ? 'تصدیقی ای میل دوبارہ بھیجیں' : 'Resend Verification Email'}</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="w-full py-2.5 text-xs text-[#64748B] hover:text-[#1E242B] dark:hover:text-white"
-            >
-              {isUr ? 'سائن آؤٹ کریں / دوسرا اکاؤنٹ استعمال کریں' : 'Sign Out & Switch Account'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-[80vh] bg-[#F8F9FB] dark:bg-[#0F1419] py-10 sm:py-14 px-4 flex items-center justify-center">
@@ -989,8 +837,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
               {attemptsRemaining !== null && attemptsRemaining > 0 && (
                 <p className="font-semibold text-[11px]">
                   {isUr
-                    ? `باقی کوششیں: ${attemptsRemaining} (3 غلط کوششوں پر 15 منٹ کا لاک آؤٹ ہوگا)`
-                    : `${attemptsRemaining} attempt(s) remaining before a 15-minute temporary lockout.`}
+                    ? `باقی کوششیں: ${attemptsRemaining} (3 غلط کوششوں پر 1 گھنٹے کا لاک آؤٹ ہوگا)`
+                    : `${attemptsRemaining} attempt(s) remaining before a 1-hour temporary lockout.`}
                 </p>
               )}
             </div>

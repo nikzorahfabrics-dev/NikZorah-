@@ -630,7 +630,7 @@ export function createApiApp(): Express {
       if (bearerMatch) {
         try {
           const verifiedUser = await verifyFirebaseIdToken(bearerMatch[1].trim());
-          verifiedCustomerAuth = verifiedUser.emailVerified === true;
+          verifiedCustomerAuth = Boolean(verifiedUser.uid);
         } catch {
           verifiedCustomerAuth = false;
         }

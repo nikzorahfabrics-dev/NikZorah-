@@ -1462,6 +1462,10 @@ export class CustomerVerificationService {
         const remainingMs = state.lockedUntilMs - now;
         const remainingSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
         const remainingMins = Math.max(1, Math.ceil(remainingSeconds / 60));
+        const remainingText =
+          remainingMins >= 60
+            ? `${Math.floor(remainingMins / 60)} hour(s)${remainingMins % 60 > 0 ? ` ${remainingMins % 60} minute(s)` : ''}`
+            : `${remainingMins} minute(s)`;
         return {
           locked: true,
           lockedUntilMs: state.lockedUntilMs,
@@ -1469,7 +1473,7 @@ export class CustomerVerificationService {
           remainingMs,
           lockoutCount: state.lockoutCount,
           wrongAttempts: state.wrongAttempts,
-          error: `Account is temporarily locked due to consecutive wrong password attempts. Try again in ${remainingMins} minute(s).`,
+          error: `Account is temporarily locked due to consecutive wrong password attempts. Try again in ${remainingText}.`,
         };
       }
 
@@ -1534,6 +1538,10 @@ export class CustomerVerificationService {
         const remainingMs = state.lockedUntilMs - now;
         const remainingSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
         const remainingMins = Math.max(1, Math.ceil(remainingSeconds / 60));
+        const remainingText =
+          remainingMins >= 60
+            ? `${Math.floor(remainingMins / 60)} hour(s)${remainingMins % 60 > 0 ? ` ${remainingMins % 60} minute(s)` : ''}`
+            : `${remainingMins} minute(s)`;
         return {
           ok: false,
           status: 423,
@@ -1543,7 +1551,7 @@ export class CustomerVerificationService {
           remainingSeconds,
           lockoutDurationMs: state.lastLockoutDurationMs || CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS,
           attemptsRemaining: 0,
-          error: `Too many incorrect password attempts. Your account is temporarily locked. Try again in ${remainingMins} minute(s).`,
+          error: `Too many incorrect password attempts. Your account is temporarily locked. Try again in ${remainingText}.`,
         };
       }
 
@@ -1558,7 +1566,7 @@ export class CustomerVerificationService {
       // 3 consecutive failed attempts trigger lockout
       if (state.wrongAttempts >= CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS) {
         state.lockoutCount += 1;
-        // First lockout: 15 minutes; Repeated lockout: 1 hour
+        // First lockout: 1 hour; Subsequent lockouts: 24 hours
         const durationMs =
           state.lockoutCount <= 1
             ? CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS
@@ -1569,7 +1577,11 @@ export class CustomerVerificationService {
 
         tx.set('customerSecurityStates', docId, serializeSecurityStateDoc(params.identifier, state, now));
 
-        const durationMins = Math.round(durationMs / 60000);
+        const durationHours = Math.round(durationMs / (60 * 60 * 1000));
+        const durationText =
+          durationHours >= 1 && durationMs % (60 * 60 * 1000) === 0
+            ? `${durationHours} ${durationHours === 1 ? 'hour' : 'hours'}`
+            : `${Math.round(durationMs / 60000)} minutes`;
         return {
           ok: false,
           status: 423,
@@ -1579,7 +1591,7 @@ export class CustomerVerificationService {
           remainingSeconds: Math.ceil(durationMs / 1000),
           lockoutDurationMs: durationMs,
           attemptsRemaining: 0,
-          error: `Too many incorrect password attempts. Your account is temporarily locked for ${durationMins} minutes.`,
+          error: `Too many incorrect password attempts. Your account is temporarily locked for ${durationText}.`,
         };
       }
 
@@ -2165,17 +2177,31 @@ export async function handleGetCustomerVerificationSession(
 
   try {
     const svc = getDefaultCustomerVerificationService();
-    const lock = await svc.getLockoutStatus(caller.uid);
+    const lockByUid = await svc.getLockoutStatus(caller.uid);
+    const lockByEmail = caller.email ? await svc.checkPasswordLockout(caller.email) : null;
+    const lock = lockByUid.locked ? lockByUid : (lockByEmail?.locked ? lockByEmail : lockByUid);
+    if (lock.locked) {
+      clearCustomerSessionCookie(req, res);
+      res.json({
+        verified: false,
+        code: 'CUSTOMER_LOCKED_OUT',
+        locked: true,
+        lockedUntilMs: lock.lockedUntilMs,
+        remainingSeconds: Math.max(1, Math.ceil(lock.remainingMs / 1000)),
+      });
+      return;
+    }
+
     const token = extractCustomerSessionTokenFromRequest(req);
     const sessionCheck = svc.verifyCustomerSessionToken(token, caller.uid);
 
     if (sessionCheck.ok === false) {
       res.json({
         verified: false,
-        code: lock.locked ? 'CUSTOMER_LOCKED_OUT' : sessionCheck.code,
-        locked: lock.locked,
-        lockedUntilMs: lock.lockedUntilMs,
-        remainingSeconds: lock.locked ? Math.max(1, Math.ceil(lock.remainingMs / 1000)) : 0,
+        code: sessionCheck.code,
+        locked: false,
+        lockedUntilMs: 0,
+        remainingSeconds: 0,
       });
       return;
     }
@@ -2336,8 +2362,10 @@ export async function handleCustomerEstablishSession(
   try {
     const svc = getDefaultCustomerVerificationService();
 
-    // 3. Lockout check
-    const lock = await svc.checkPasswordLockout(caller.uid);
+    // 3. Lockout check across both UID and Email so active lockouts cannot be bypassed
+    const lockByUid = await svc.checkPasswordLockout(caller.uid);
+    const lockByEmail = caller.email ? await svc.checkPasswordLockout(caller.email) : null;
+    const lock = lockByUid.locked ? lockByUid : (lockByEmail?.locked ? lockByEmail : lockByUid);
     if (lock.locked) {
       clearCustomerSessionCookie(req, res);
       res.status(423).json({
@@ -2345,24 +2373,15 @@ export async function handleCustomerEstablishSession(
         verified: false,
         code: 'CUSTOMER_LOCKED_OUT',
         error: lock.error || 'Your account is temporarily locked. Please try again later.',
+        locked: true,
         remainingSeconds: lock.remainingSeconds,
         lockedUntilMs: lock.lockedUntilMs,
       });
       return;
     }
 
-    // 4. Email verification check for password users
+    // 4. Customer Email + Password & Google Sign-In do NOT require email verification
     const isGoogle = caller.signInProvider === 'google.com';
-    if (!isGoogle && !caller.emailVerified) {
-      res.status(403).json({
-        ok: false,
-        verified: false,
-        code: 'EMAIL_NOT_VERIFIED',
-        error: 'Please verify your email address to access your customer account.',
-        requiresEmailVerification: true,
-      });
-      return;
-    }
 
     // 5. Successful login resets consecutive failed password attempts in Firestore
     await svc.recordSuccessfulPasswordLogin({

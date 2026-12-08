@@ -13,10 +13,7 @@ import {
   RotateCcw,
   Star,
   Trash2,
-  AlertCircle,
-  RefreshCw,
 } from 'lucide-react';
-import { sendEmailVerification } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -31,7 +28,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { SafeImage } from '../components/SafeImage';
@@ -60,8 +57,6 @@ export const AccountPortalPage: React.FC<{
 }> = ({ initialSection = 'profile' }) => {
   const {
     user,
-    customerVerifiedSession,
-    isSuperAdmin,
     userAccount,
     privateProfile,
     products,
@@ -132,7 +127,6 @@ export const AccountPortalPage: React.FC<{
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketOrderNum, setTicketOrderNum] = useState('');
   const [ticketReply, setTicketReply] = useState('');
-  const [resendingVerification, setResendingVerification] = useState(false);
 
   useEffect(() => {
     setSection(initialSection);
@@ -247,27 +241,6 @@ export const AccountPortalPage: React.FC<{
           className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
         >
           {isUr ? 'سائن ان / رجسٹر کریں' : 'Sign In / Register'}
-        </Link>
-      </div>
-    );
-  }
-
-  if (customerVerifiedSession.checked && !customerVerifiedSession.verified && !isSuperAdmin) {
-    return (
-      <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
-        <h1 className="font-display text-3xl font-semibold">
-          {isUr ? 'ای میل تصدیق درکار ہے' : 'Email Verification Required'}
-        </h1>
-        <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-          {isUr
-            ? 'اپنے آرڈرز، محفوظ پتوں اور اکاؤنٹ کی ترتیبات تک رسائی کے لیے اپنے ای میل ایڈریس کی تصدیق کریں۔'
-            : 'Please verify your email address to access your orders, saved addresses, and account settings.'}
-        </p>
-        <Link
-          to="/login?redirect=/account"
-          className="inline-block px-6 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
-        >
-          {isUr ? 'ای میل تصدیق کریں' : 'Verify Email'}
         </Link>
       </div>
     );
@@ -666,57 +639,6 @@ export const AccountPortalPage: React.FC<{
         </aside>
 
         <main className="lg:col-span-9 space-y-6">
-          {user.email && !user.emailVerified && (
-            <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-200">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold">
-                    {isUr ? 'چیک آؤٹ کے لیے ای میل کی تصدیق ضروری ہے' : 'Email Verification Needed for Checkout'}
-                  </p>
-                  <p>
-                    {isUr
-                      ? <>اپنا ان باکس (<span dir="ltr">{user.email}</span>) چیک کریں اور آرڈر دینے سے پہلے اپنے اکاؤنٹ کی تصدیق کریں۔</>
-                      : <>Check your inbox (<span dir="ltr">{user.email}</span>) and verify your account before placing an order.</>}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={resendingVerification}
-                  onClick={async () => {
-                    setResendingVerification(true);
-                    try {
-                      await sendEmailVerification(user);
-                      showToast(isUr ? 'تصدیقی لنک بھیج دیا گیا۔' : 'Verification link sent.', 'success');
-                    } catch {
-                      showToast(isUr ? 'دوبارہ بھیجنے سے پہلے تھوڑا انتظار کریں۔' : 'Wait a moment before resending.', 'error');
-                    } finally {
-                      setResendingVerification(false);
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#F06A28] text-white font-medium"
-                >
-                  {resendingVerification ? (isUr ? 'بھیجا جا رہا ہے...' : 'Sending...') : isUr ? 'لنک دوبارہ بھیجیں' : 'Resend Link'}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await user.reload();
-                    if (auth.currentUser?.emailVerified) {
-                      showToast(isUr ? 'ای میل کی تصدیق ہو گئی!' : 'Email verified!', 'success');
-                    } else {
-                      showToast(isUr ? 'ابھی تصدیق نہیں ہوئی — اپنا ای میل ان باکس چیک کریں۔' : 'Still unverified — check your email inbox.', 'info');
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white dark:bg-[#161D24] inline-flex items-center gap-1"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> {isUr ? 'تازہ کریں' : 'Refresh'}
-                </button>
-              </div>
-            </div>
-          )}
 
           {section === 'profile' && (
             <form
