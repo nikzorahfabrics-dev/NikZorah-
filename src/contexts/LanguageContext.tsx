@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { TRANSLATIONS } from '../i18n/translations';
+import { applyDefaultSeoMetadata, hasActiveRouteSeo } from '../lib/seoHead';
 import type { Language } from '../types/nikzorah';
 
 export interface LanguageContextValue {
@@ -47,22 +48,9 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       // Ignore storage errors
     }
 
-    const localizedTitle =
-      language === 'ur'
-        ? 'نک زورا — لگژری پاکستانی فیبرکس اور معیاری گھڑیاں'
-        : 'NikZorah — Luxury Pakistani Fabrics & Timeless Watches';
-    const localizedDesc =
-      language === 'ur'
-        ? 'نک زورا کے ساتھ خالص پاکستانی ان سٹچڈ فیبرکس اور معیاری گھڑیاں ملک بھر میں کیش آن ڈلیوری کے ساتھ حاصل کریں۔'
-        : 'Shop official NikZorah Pakistani fabrics, unstitched suits, and curated wristwatches in PKR with Cash on Delivery nationwide across Pakistan.';
-
-    document.title = localizedTitle;
-    const metaDesc = document.querySelector('meta[name="description"]');
-    if (metaDesc) metaDesc.setAttribute('content', localizedDesc);
-    const ogTitle = document.querySelector('meta[property="og:title"]');
-    if (ogTitle) ogTitle.setAttribute('content', localizedTitle);
-    const ogDesc = document.querySelector('meta[property="og:description"]');
-    if (ogDesc) ogDesc.setAttribute('content', localizedDesc);
+    if (!hasActiveRouteSeo()) {
+      applyDefaultSeoMetadata(language);
+    }
   }, [language]);
 
   const setLanguage = (lang: Language) => {

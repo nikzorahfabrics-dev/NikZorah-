@@ -21,6 +21,7 @@ import {
   verifyRecentAdminReauth,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
+import { FieldValue, Timestamp, getAdminFirebaseServices } from './firebaseAdmin.js';
 import { readAdminRegistry } from './adminTeam.js';
 import { extractClientIp, getSecurityPostureConfigStatus } from './securityMiddleware.js';
 
@@ -316,41 +317,71 @@ export class SecurityMonitoringStore {
       this.logs.shift();
     }
 
-    if (firebaseConfig.projectId && params.idToken) {
-      const fields: Record<string, unknown> = {
-        logId: toFirestoreValue(fullEntry.logId),
-        eventType: toFirestoreValue(fullEntry.eventType),
-        severity: toFirestoreValue(fullEntry.severity),
-        actorUid: toFirestoreValue(fullEntry.actorUid),
-        actorEmail: toFirestoreValue(fullEntry.actorEmail),
-        targetPath: toFirestoreValue(fullEntry.targetPath),
-        ipHint: toFirestoreValue(fullEntry.ipHint),
-        summary: toFirestoreValue(fullEntry.summary),
-        outcome: toFirestoreValue(fullEntry.outcome),
-        retentionDays: toFirestoreValue(fullEntry.retentionDays),
-        retainUntil: { timestampValue: fullEntry.retainUntilIso },
-        prevHash: toFirestoreValue(fullEntry.prevHash),
-        entryHash: toFirestoreValue(fullEntry.entryHash),
-      };
-      void fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${params.idToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          writes: [
-            {
-              update: {
-                name: getDocName('securityLogs', fullEntry.logId),
-                fields,
+    if (firebaseConfig.projectId) {
+      let wroteViaAdminSdk = false;
+      if (!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
+        const services = getAdminFirebaseServices();
+        if (services.ok) {
+          wroteViaAdminSdk = true;
+          void services.firestore
+            .collection('securityLogs')
+            .doc(fullEntry.logId)
+            .create({
+              logId: fullEntry.logId,
+              eventType: fullEntry.eventType,
+              severity: fullEntry.severity,
+              actorUid: fullEntry.actorUid,
+              actorEmail: fullEntry.actorEmail,
+              targetPath: fullEntry.targetPath,
+              ipHint: fullEntry.ipHint,
+              summary: fullEntry.summary,
+              outcome: fullEntry.outcome,
+              retentionDays: fullEntry.retentionDays,
+              retainUntil: Timestamp.fromDate(new Date(fullEntry.retainUntilIso)),
+              prevHash: fullEntry.prevHash,
+              entryHash: fullEntry.entryHash,
+              createdAt: FieldValue.serverTimestamp(),
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      if (!wroteViaAdminSdk && params.idToken) {
+        const fields: Record<string, unknown> = {
+          logId: toFirestoreValue(fullEntry.logId),
+          eventType: toFirestoreValue(fullEntry.eventType),
+          severity: toFirestoreValue(fullEntry.severity),
+          actorUid: toFirestoreValue(fullEntry.actorUid),
+          actorEmail: toFirestoreValue(fullEntry.actorEmail),
+          targetPath: toFirestoreValue(fullEntry.targetPath),
+          ipHint: toFirestoreValue(fullEntry.ipHint),
+          summary: toFirestoreValue(fullEntry.summary),
+          outcome: toFirestoreValue(fullEntry.outcome),
+          retentionDays: toFirestoreValue(fullEntry.retentionDays),
+          retainUntil: { timestampValue: fullEntry.retainUntilIso },
+          prevHash: toFirestoreValue(fullEntry.prevHash),
+          entryHash: toFirestoreValue(fullEntry.entryHash),
+        };
+        void fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${params.idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: getDocName('securityLogs', fullEntry.logId),
+                  fields,
+                },
+                currentDocument: { exists: false },
+                updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
               },
-              currentDocument: { exists: false },
-              updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-            },
-          ],
-        }),
-      }).catch(() => undefined);
+            ],
+          }),
+        }).catch(() => undefined);
+      }
     }
 
     return fullEntry;

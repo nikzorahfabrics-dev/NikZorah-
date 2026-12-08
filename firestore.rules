@@ -47,13 +47,13 @@ service cloud.firestore {
 
     // --- Four-Admin Governance Helpers (1 Immutable Main Admin + up to 3 Secondary Admins) ---
     function isMainAdmin() {
-      return isSignedIn()
+      return isEmailVerified()
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'nikzorahgroupofcompanies@gmail.com';
     }
 
     function isApprovedSecondaryAdmin() {
-      return isSignedIn()
+      return isEmailVerified()
         && request.auth.token.email is string
         && exists(/databases/$(database)/documents/adminConfig/registry)
         && get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails is list

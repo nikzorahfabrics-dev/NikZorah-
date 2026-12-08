@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Layers, Pin } from 'lucide-react';
 import { productMatchesCategory, useApp } from '../contexts/AppContext';
-import { getProductVariantUrl } from '../lib/i18nHelpers';
+import { getAvailableFabricCollections } from '../../shared/fabricsSeo';
+import { getLocalizedProductTitle, getProductVariantUrl } from '../lib/i18nHelpers';
 import type { CategoryDoc, ProductDoc } from '../types/nikzorah';
 
 export function cleanStaticAssetUrl(url?: string): string {
@@ -99,7 +100,7 @@ const FABRICS_GALLERY: GalleryHighlight[] = [
     key: 'embroidered',
     labelEn: '3 Piece & Embroidered',
     labelUr: 'تھری پیس و کڑھائی',
-    to: '/fabrics?sub=embroidered-suits',
+    to: '/fabrics/embroidered-suits',
     media: {
       webp: '/assets/aistudio/01_2dfc95ec-400.webp',
       src: '/assets/aistudio/01_2dfc95ec.jpeg',
@@ -109,17 +110,17 @@ const FABRICS_GALLERY: GalleryHighlight[] = [
     key: 'velvet-khaddar',
     labelEn: 'Velvet & Khaddar',
     labelUr: 'ویلوٹ و کھدر',
-    to: '/fabrics?sub=velvet',
+    to: '/fabrics/velvet',
     media: {
       webp: '/assets/aistudio/03_877d4597-400.webp',
       src: '/assets/aistudio/03_877d4597.jpeg',
     },
   },
   {
-    key: 'lawn-printed',
-    labelEn: 'Lawn & Prints',
-    labelUr: 'لان اور پرنٹڈ',
-    to: '/fabrics?sub=lawn',
+    key: 'khaddar-printed',
+    labelEn: 'Khaddar & Prints',
+    labelUr: 'کھدر اور پرنٹڈ',
+    to: '/fabrics/khaddar',
     media: {
       webp: '/assets/aistudio/04_ddd9125e-400.webp',
       src: '/assets/aistudio/04_ddd9125e.jpeg',
@@ -167,12 +168,12 @@ const WATCHES_GALLERY: GalleryHighlight[] = [
 ];
 
 const FABRICS_COLLECTIONS: SubLinkItem[] = [
-  { labelEn: '3 Piece Unstitched Suits', labelUr: '3 پیس ان سٹچڈ سوٹس', to: '/fabrics?sub=3-piece-suits' },
-  { labelEn: 'Luxury Embroidered Suits', labelUr: 'لگژری ایمبرائیڈڈ سوٹس', to: '/fabrics?sub=embroidered-suits' },
-  { labelEn: 'Velvet Collections', labelUr: 'ویلوٹ کلیکشنز', to: '/fabrics?sub=velvet' },
-  { labelEn: 'Khaddar Winter Suits', labelUr: 'کھدر ونٹر سوٹس', to: '/fabrics?sub=khaddar' },
-  { labelEn: 'Lawn Collections', labelUr: 'لان کلیکشنز', to: '/fabrics?sub=lawn' },
-  { labelEn: 'Premium Printed Fabrics', labelUr: 'پریمیم پرنٹڈ فیبرکس', to: '/fabrics?sub=digital-printed-suits' },
+  { labelEn: '3 Piece Unstitched Suits', labelUr: '3 پیس ان سٹچڈ سوٹس', to: '/fabrics/3-piece-suits' },
+  { labelEn: 'Luxury Embroidered Suits', labelUr: 'لگژری ایمبرائیڈڈ سوٹس', to: '/fabrics/embroidered-suits' },
+  { labelEn: 'Velvet Collections', labelUr: 'ویلوٹ کلیکشنز', to: '/fabrics/velvet' },
+  { labelEn: 'Khaddar Winter Suits', labelUr: 'کھدر ونٹر سوٹس', to: '/fabrics/khaddar' },
+  { labelEn: 'Dhank Suits', labelUr: 'دھنک سوٹس', to: '/fabrics/dhank' },
+  { labelEn: 'Premium Printed Fabrics', labelUr: 'پریمیم پرنٹڈ فیبرکس', to: '/fabrics/digital-printed-suits' },
 ];
 
 const WATCHES_COLLECTIONS: SubLinkItem[] = [
@@ -308,6 +309,16 @@ export const FeaturedPicks: React.FC = () => {
       const liveWithImages = matchingProducts.filter((p) => Array.isArray(p.images) && p.images[0]).slice(0, 3);
 
       if (isFlagshipFabrics) {
+        const availableCollections = getAvailableFabricCollections(matchingProducts);
+        const dynamicHighlights: SubLinkItem[] =
+          availableCollections.length > 0
+            ? availableCollections.slice(0, 6).map(({ meta }) => ({
+                labelEn: meta.nameEn,
+                labelUr: meta.nameUr,
+                to: `/fabrics/${meta.slug}`,
+              }))
+            : FABRICS_COLLECTIONS;
+
         return {
           category: cat,
           isFlagshipFabrics: true,
@@ -317,7 +328,7 @@ export const FeaturedPicks: React.FC = () => {
           ctaLabel: t('exploreFabrics'),
           primaryMedia: resolveMediaSource(cat),
           gallery: FABRICS_GALLERY,
-          highlights: FABRICS_COLLECTIONS,
+          highlights: dynamicHighlights,
           liveProducts: liveWithImages,
           productCount: matchingProducts.length,
           to: resolveCategoryPath(cat.slug),
@@ -558,7 +569,7 @@ export const FeaturedPicks: React.FC = () => {
                       </p>
                       <div className="grid grid-cols-3 gap-2">
                         {item.liveProducts.map((prod) => {
-                          const prodName = language === 'ur' && prod.nameUr ? prod.nameUr : prod.nameEn;
+                          const prodName = getLocalizedProductTitle(prod, language);
                           const { price } = getEffectivePrice(prod);
                           return (
                             <Link

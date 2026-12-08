@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApiApp } from './server/app.js';
+import { injectFabricsRouteSeoIntoHtml, resolveCanonicalSiteBaseUrl } from './server/seoSitemap.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,7 +48,19 @@ async function startServer() {
       } else {
         res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
       }
-      res.sendFile(path.join(distPath, 'index.html'));
+      const indexHtmlPath = path.join(distPath, 'index.html');
+      const lowerPath = req.path.toLowerCase();
+      if (lowerPath === '/fabrics' || lowerPath.startsWith('/fabrics/') || lowerPath === '/categories/fabrics') {
+        try {
+          const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+          const enhanced = injectFabricsRouteSeoIntoHtml(rawHtml, req.path, resolveCanonicalSiteBaseUrl(req));
+          res.type('text/html').send(enhanced);
+          return;
+        } catch {
+          // Fallback to static file if read fails
+        }
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 

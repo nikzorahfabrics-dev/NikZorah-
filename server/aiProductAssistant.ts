@@ -1,7 +1,4 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import type { Request, Response } from 'express';
 import {
   analyzeProductImagesAndSupplierText,
@@ -34,174 +31,25 @@ import {
   parseAdditionalAdminEmailsFromEnv,
 } from '../shared/businessPolicy.js';
 
-const __filename =
-  typeof import.meta !== 'undefined' && import.meta.url
-    ? fileURLToPath(import.meta.url)
-    : path.join(process.cwd(), 'server', 'aiProductAssistant.ts');
-const __dirname = path.dirname(__filename);
 
-interface FirebaseClientConfig {
-  projectId: string;
-  firestoreDatabaseId?: string;
-}
+import {
+  firebaseConfig,
+  getAdminAuthForProject,
+  getAdminFirebaseServices,
+  getFirestoreTargetConfig,
+  hasConfiguredServerServiceAccount,
+  parseAdminServiceAccountFromEnv,
+  type FirebaseClientConfig,
+  type FirestoreTargetConfig,
+} from './firebaseAdmin.js';
 
-function loadFirebaseConfig(): FirebaseClientConfig {
-  const candidatePaths = [
-    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-  ];
-  for (const cfgPath of candidatePaths) {
-    try {
-      if (fs.existsSync(cfgPath)) {
-        const raw = fs.readFileSync(cfgPath, 'utf-8');
-        return JSON.parse(raw) as FirebaseClientConfig;
-      }
-    } catch {
-      // try next candidate path
-    }
-  }
-  return {
-    projectId: process.env.FIREBASE_PROJECT_ID || '',
-    firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
-  };
-}
-
-export const firebaseConfig = loadFirebaseConfig();
-
-export interface FirestoreTargetConfig {
-  valid: boolean;
-  projectId: string;
-  databaseId: string;
-  dbPath: string;
-  restBaseUrl: string;
-  configError?: string;
-}
-
-export function getFirestoreTargetConfig(): FirestoreTargetConfig {
-  const projectId = (firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
-  const rawDbId = (firebaseConfig.firestoreDatabaseId || process.env.FIRESTORE_DATABASE_ID || '(default)').trim();
-  const databaseId = rawDbId || '(default)';
-
-  if (!projectId) {
-    return {
-      valid: false,
-      projectId: '',
-      databaseId,
-      dbPath: '',
-      restBaseUrl: '',
-      configError: 'Firebase projectId is not configured on the server.',
-    };
-  }
-
-  if (databaseId === projectId) {
-    return {
-      valid: false,
-      projectId,
-      databaseId,
-      dbPath: `projects/${projectId}/databases/${databaseId}`,
-      restBaseUrl: '',
-      configError: `Misconfigured Firestore target: firestoreDatabaseId ("${databaseId}") matches projectId ("${projectId}").`,
-    };
-  }
-
-  const dbPath = `projects/${projectId}/databases/${databaseId}`;
-  const restBaseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(databaseId)}`;
-
-  return {
-    valid: true,
-    projectId,
-    databaseId,
-    dbPath,
-    restBaseUrl,
-  };
-}
-
-interface ParsedServerServiceAccount {
-  clientEmail: string;
-  privateKey: string;
-  tokenUri: string;
-  fingerprint: string;
-}
-
-function parseServerServiceAccountFromEnv(): {
-  account: ParsedServerServiceAccount | null;
-  error?: string;
-} {
-  const inlineJson = (
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON ||
-    ''
-  ).trim();
-  if (inlineJson) {
-    try {
-      const parsed = JSON.parse(inlineJson) as {
-        client_email?: string;
-        private_key?: string;
-        token_uri?: string;
-      };
-      if (parsed.client_email && parsed.private_key) {
-        const clientEmail = parsed.client_email.trim();
-        const privateKey = parsed.private_key.replace(/\\n/g, '\n');
-        const tokenUri = (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim();
-        const fingerprint = crypto
-          .createHash('sha256')
-          .update(`${clientEmail}|${tokenUri}|${privateKey.slice(0, 64)}|${privateKey.length}`)
-          .digest('hex');
-        return { account: { clientEmail, privateKey, tokenUri, fingerprint } };
-      }
-      return { account: null, error: 'FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.' };
-    } catch {
-      return { account: null, error: 'FIREBASE_SERVICE_ACCOUNT_JSON contains invalid JSON.' };
-    }
-  }
-
-  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
-  const privateKeyRaw = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
-  if (clientEmail && privateKeyRaw) {
-    const privateKey = privateKeyRaw.replace(/\\n/g, '\n');
-    const tokenUri = 'https://oauth2.googleapis.com/token';
-    const fingerprint = crypto
-      .createHash('sha256')
-      .update(`${clientEmail}|${tokenUri}|${privateKey.slice(0, 64)}|${privateKey.length}`)
-      .digest('hex');
-    return { account: { clientEmail, privateKey, tokenUri, fingerprint } };
-  }
-
-  const credPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
-  if (credPath) {
-    try {
-      if (fs.existsSync(credPath)) {
-        const parsed = JSON.parse(fs.readFileSync(credPath, 'utf8')) as {
-          client_email?: string;
-          private_key?: string;
-          token_uri?: string;
-        };
-        if (parsed.client_email && parsed.private_key) {
-          const saEmail = parsed.client_email.trim();
-          const privateKey = parsed.private_key.replace(/\\n/g, '\n');
-          const tokenUri = (parsed.token_uri || 'https://oauth2.googleapis.com/token').trim();
-          const fingerprint = crypto
-            .createHash('sha256')
-            .update(`${saEmail}|${tokenUri}|${privateKey.slice(0, 64)}|${privateKey.length}`)
-            .digest('hex');
-          return { account: { clientEmail: saEmail, privateKey, tokenUri, fingerprint } };
-        }
-        return { account: null, error: 'GOOGLE_APPLICATION_CREDENTIALS file missing client_email or private_key.' };
-      }
-      return { account: null, error: 'GOOGLE_APPLICATION_CREDENTIALS file path not found.' };
-    } catch {
-      return { account: null, error: 'GOOGLE_APPLICATION_CREDENTIALS file could not be read or parsed.' };
-    }
-  }
-
-  return { account: null };
-}
-
-export function hasConfiguredServerServiceAccount(): boolean {
-  return Boolean(parseServerServiceAccountFromEnv().account);
-}
+export {
+  firebaseConfig,
+  getFirestoreTargetConfig,
+  hasConfiguredServerServiceAccount,
+  type FirebaseClientConfig,
+  type FirestoreTargetConfig,
+};
 
 let cachedSaToken: string | null = null;
 let cachedSaTokenFingerprint = '';
@@ -212,10 +60,15 @@ export async function getOptionalServerFirestoreAccessToken(): Promise<{
   token: string | null;
   error?: string;
 }> {
-  const { account, error } = parseServerServiceAccountFromEnv();
-  if (!account) {
-    return { configured: Boolean(error), token: null, error };
+  const saResult = parseAdminServiceAccountFromEnv();
+  if (saResult.configured === false) {
+    return {
+      configured: saResult.hasRawInput,
+      token: null,
+      ...(saResult.hasRawInput ? { error: saResult.error } : {}),
+    };
   }
+  const account = saResult.account;
 
   const nowMs = Date.now();
   if (
@@ -357,7 +210,57 @@ export function toSafeTokenDiagnostics(user: VerifiedFirebaseUser): SafeTokenCla
   };
 }
 
+function isNodeTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT) || process.env.NODE_ENV === 'test';
+}
+
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
+  const projectId = (firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (!projectId) {
+    throw new Error('Firebase projectId is not configured on the server.');
+  }
+
+  // Production runtime uses official Firebase Admin Auth SDK verification.
+  // Automated Node test suites use deterministic x509 cert mocks via globalThis.fetch.
+  if (!isNodeTestRuntime()) {
+    const adminAuth = getAdminAuthForProject(projectId);
+    const decoded = await adminAuth.verifyIdToken(idToken, false);
+    const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+    if (decoded.aud !== projectId) {
+      throw new Error('Invalid Firebase session audience.');
+    }
+    if (decoded.iss !== expectedIssuer) {
+      throw new Error('Invalid Firebase session issuer.');
+    }
+    if (!decoded.sub || typeof decoded.sub !== 'string' || decoded.sub.length > 128) {
+      throw new Error('Invalid token subject.');
+    }
+    const resolvedAuthTime =
+      typeof decoded.auth_time === 'number' && Number.isFinite(decoded.auth_time)
+        ? decoded.auth_time
+        : typeof decoded.iat === 'number'
+        ? decoded.iat
+        : Math.floor(Date.now() / 1000);
+
+    return {
+      uid: decoded.uid || decoded.sub,
+      email: normalizeEmail(decoded.email),
+      emailVerified: decoded.email_verified === true,
+      phoneNumber:
+        typeof decoded.phone_number === 'string' && decoded.phone_number.trim()
+          ? decoded.phone_number.trim()
+          : null,
+      authTime: resolvedAuthTime,
+      signInProvider:
+        typeof decoded.firebase?.sign_in_provider === 'string'
+          ? decoded.firebase.sign_in_provider
+          : null,
+      aud: String(decoded.aud || projectId),
+      iss: String(decoded.iss || expectedIssuer),
+      idToken,
+    };
+  }
+
   const parts = idToken.split('.');
   if (parts.length !== 3) {
     throw new Error('Malformed Firebase ID token.');
@@ -403,8 +306,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const projectId = firebaseConfig.projectId;
-  if (!projectId || payload.aud !== projectId) {
+  if (payload.aud !== projectId) {
     throw new Error('Invalid Firebase session audience.');
   }
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
@@ -479,6 +381,27 @@ async function fetchSecondaryAdminsFromRegistryForCaller(
   if (!firebaseConfig.projectId) {
     return { readable: false, emails: [] };
   }
+
+  if (!isNodeTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const snap = await services.firestore.collection('adminConfig').doc('registry').get();
+        if (!snap.exists) {
+          return { readable: true, emails: [] };
+        }
+        const data = (snap.data() || {}) as { secondaryAdminEmails?: unknown };
+        const rawList = Array.isArray(data.secondaryAdminEmails) ? data.secondaryAdminEmails : [];
+        const emails = normalizeSecondaryAdminList(
+          rawList.filter((v): v is string => typeof v === 'string')
+        );
+        return { readable: true, emails };
+      } catch {
+        // Fall back to caller-authenticated REST lookup below
+      }
+    }
+  }
+
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId

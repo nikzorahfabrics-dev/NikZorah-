@@ -6,6 +6,18 @@ import { productMatchesCategory } from '../contexts/AppContext';
 import { ProductCard } from '../components/ProductCard';
 import { ProductCardSkeleton } from '../components/ProductCardSkeleton';
 import { fuzzySearchProducts } from '../lib/fuzzySearch';
+import { applyRouteSeoMetadata, clearRouteSeoMetadata } from '../lib/seoHead';
+import {
+  FABRIC_COLLECTION_BY_SLUG,
+  PRIMARY_MATERIAL_SLUGS,
+  buildFabricsCategoryJsonLd,
+  extractFabricProductFacts,
+  getAvailableFabricCollections,
+  getFabricCollectionSeo,
+  getFabricsFaqs,
+  isFabricProduct,
+  productMatchesFabricCollection,
+} from '../../shared/fabricsSeo';
 import type { ProductDoc } from '../types/nikzorah';
 
 const QuickViewModal = lazy(() =>
@@ -21,7 +33,7 @@ export const ShopPage: React.FC<{
   mode?: ShopMode;
   forcedCategory?: string;
 }> = ({ mode = 'all', forcedCategory }) => {
-  const { slug } = useParams();
+  const { slug, materialSlug } = useParams();
   const { search } = useLocation();
   const urlParams = new URLSearchParams(search);
   const urlQuery = urlParams.get('q') || '';
@@ -36,9 +48,17 @@ export const ShopPage: React.FC<{
     t,
   } = useApp();
 
-  const initialCat = forcedCategory || slug || 'all';
+  const normalizedMaterialParam = materialSlug?.trim().toLowerCase() || '';
+  const normalizedSlugParam = slug?.trim().toLowerCase() || '';
+  const isSlugFabricCollection = Boolean(
+    normalizedSlugParam && FABRIC_COLLECTION_BY_SLUG.has(normalizedSlugParam)
+  );
+  const initialCat = forcedCategory || (isSlugFabricCollection ? 'fabrics' : slug) || 'all';
+  const initialSub =
+    normalizedMaterialParam || (isSlugFabricCollection ? normalizedSlugParam : urlSub);
+
   const [selectedCategory, setSelectedCategory] = useState(initialCat);
-  const [selectedSubcategory, setSelectedSubcategory] = useState(urlSub);
+  const [selectedSubcategory, setSelectedSubcategory] = useState(initialSub);
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in' | 'low' | 'out'>('all');
   const [selectedBrandOrFabric, setSelectedBrandOrFabric] = useState<string>('all');
   const [brandSearch, setBrandSearch] = useState('');
@@ -53,27 +73,51 @@ export const ShopPage: React.FC<{
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
-    setSelectedCategory(forcedCategory || slug || 'all');
-    setSelectedSubcategory(urlSub);
-  }, [forcedCategory, slug, urlSub]);
+    setSelectedCategory(forcedCategory || (isSlugFabricCollection ? 'fabrics' : slug) || 'all');
+    setSelectedSubcategory(
+      normalizedMaterialParam || (isSlugFabricCollection ? normalizedSlugParam : urlSub)
+    );
+  }, [forcedCategory, slug, urlSub, normalizedMaterialParam, normalizedSlugParam, isSlugFabricCollection]);
 
   React.useEffect(() => {
     setSearchInput(urlQuery);
   }, [urlQuery]);
+
+  const isFabricsRoute = mode === 'all' && selectedCategory === 'fabrics';
+  const activeFabricCollectionSlug =
+    isFabricsRoute && selectedSubcategory !== 'all' ? selectedSubcategory.toLowerCase() : 'all';
+
+  const fabricProductsAll = useMemo(
+    () => products.filter(isFabricProduct),
+    [products]
+  );
+
+  const availableFabricCollections = useMemo(
+    () => getAvailableFabricCollections(fabricProductsAll),
+    [fabricProductsAll]
+  );
+
+  const availableMaterialCollections = useMemo(
+    () => availableFabricCollections.filter((c) => PRIMARY_MATERIAL_SLUGS.has(c.meta.slug)),
+    [availableFabricCollections]
+  );
 
   const activeCategoryObj = activeCategories.find((c) => c.slug === selectedCategory);
   const subcategoryOptions = (activeCategoryObj?.subcategories || []).filter((s) => s.active);
 
   const brandFabricOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of products) {
-      const label = (p.watchBrand || p.fabric || '').trim();
+    const sourceProducts = isFabricsRoute ? fabricProductsAll : products;
+    for (const p of sourceProducts) {
+      const label = isFabricsRoute
+        ? (extractFabricProductFacts(p).primaryFabric || p.fabric || '').trim()
+        : (p.watchBrand || p.fabric || '').trim();
       if (label) counts.set(label, (counts.get(label) || 0) + 1);
     }
     return Array.from(counts.entries()).filter(([name]) =>
       name.toLowerCase().includes(brandSearch.trim().toLowerCase())
     );
-  }, [products, brandSearch]);
+  }, [products, fabricProductsAll, isFabricsRoute, brandSearch]);
 
   const availabilityCounts = useMemo(() => {
     return {
@@ -119,7 +163,12 @@ export const ShopPage: React.FC<{
     }
 
     if (selectedSubcategory !== 'all') {
-      list = list.filter((p) => p.subcategorySlug === selectedSubcategory || p.categorySlug === selectedSubcategory);
+      list = list.filter((p) => {
+        if (selectedCategory === 'fabrics' || isFabricProduct(p)) {
+          return productMatchesFabricCollection(p, selectedSubcategory);
+        }
+        return p.subcategorySlug === selectedSubcategory || p.categorySlug === selectedSubcategory;
+      });
     }
 
     if (availabilityFilter === 'in') {
@@ -143,9 +192,13 @@ export const ShopPage: React.FC<{
     }
 
     if (selectedBrandOrFabric !== 'all') {
-      list = list.filter(
-        (p) => (p.watchBrand || p.fabric || '').trim().toLowerCase() === selectedBrandOrFabric.toLowerCase()
-      );
+      list = list.filter((p) => {
+        const label =
+          isFabricsRoute || isFabricProduct(p)
+            ? extractFabricProductFacts(p).primaryFabric || p.fabric || ''
+            : p.watchBrand || p.fabric || '';
+        return label.trim().toLowerCase() === selectedBrandOrFabric.toLowerCase();
+      });
     }
 
     const minVal = minPrice ? Number(minPrice) : 0;
@@ -238,6 +291,74 @@ export const ShopPage: React.FC<{
 
   const isUr = language === 'ur';
 
+  const fabricCollectionProducts = useMemo(() => {
+    if (!isFabricsRoute) return [];
+    if (activeFabricCollectionSlug === 'all') return fabricProductsAll;
+    return fabricProductsAll.filter((p) =>
+      productMatchesFabricCollection(p, activeFabricCollectionSlug)
+    );
+  }, [isFabricsRoute, fabricProductsAll, activeFabricCollectionSlug]);
+
+  const fabricsSeo = useMemo(() => {
+    if (!isFabricsRoute) return null;
+    return getFabricCollectionSeo({
+      collectionSlug: activeFabricCollectionSlug === 'all' ? 'fabrics' : activeFabricCollectionSlug,
+      language,
+      productCount: fabricCollectionProducts.length,
+    });
+  }, [isFabricsRoute, activeFabricCollectionSlug, language, fabricCollectionProducts.length]);
+
+  const fabricsFaqs = useMemo(
+    () => (isFabricsRoute ? getFabricsFaqs(availableMaterialCollections, language) : []),
+    [isFabricsRoute, availableMaterialCollections, language]
+  );
+
+  useEffect(() => {
+    if (!isFabricsRoute || !fabricsSeo) return;
+    const isFilteredSearch = Boolean(searchInput.trim() || minPrice || maxPrice);
+    const shouldNoindex = (!catalogLoading && fabricsSeo.noindex) || isFilteredSearch;
+    const jsonLd = buildFabricsCategoryJsonLd({
+      canonicalUrl: fabricsSeo.canonicalUrl,
+      title: fabricsSeo.h1,
+      description: fabricsSeo.description,
+      collectionName: fabricsSeo.collectionMeta
+        ? isUr
+          ? fabricsSeo.collectionMeta.nameUr
+          : fabricsSeo.collectionMeta.nameEn
+        : undefined,
+      collectionSlug: fabricsSeo.collectionMeta?.slug,
+      products: fabricCollectionProducts,
+      faqs: fabricsFaqs,
+    });
+
+    const token = applyRouteSeoMetadata({
+      title: fabricsSeo.title,
+      description: fabricsSeo.description,
+      canonicalUrl: fabricsSeo.canonicalUrl,
+      keywords: fabricsSeo.collectionMeta
+        ? ['unstitched fabric online Pakistan', fabricsSeo.collectionMeta.targetKeyword]
+        : ['unstitched fabric online Pakistan', 'buy unstitched fabric online Pakistan'],
+      robots: shouldNoindex ? 'noindex, follow' : 'index, follow',
+      ogType: 'website',
+      jsonLd,
+    });
+
+    return () => {
+      clearRouteSeoMetadata(token, language);
+    };
+  }, [
+    isFabricsRoute,
+    fabricsSeo,
+    fabricsFaqs,
+    fabricCollectionProducts,
+    catalogLoading,
+    searchInput,
+    minPrice,
+    maxPrice,
+    language,
+    isUr,
+  ]);
+
   const pageTitle =
     mode === 'new-arrivals'
       ? t('newArrivals')
@@ -245,6 +366,8 @@ export const ShopPage: React.FC<{
       ? t('bestSellers')
       : mode === 'sale'
       ? t('flashSales')
+      : isFabricsRoute && fabricsSeo
+      ? fabricsSeo.h1
       : activeCategoryObj
       ? isUr && activeCategoryObj.nameUr
         ? activeCategoryObj.nameUr
@@ -256,6 +379,30 @@ export const ShopPage: React.FC<{
   return (
     <div className="bg-[#F8F9FB] dark:bg-[#0F1419] min-h-[80vh]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {isFabricsRoute && fabricsSeo && (
+          <nav aria-label="Breadcrumb" className="text-xs text-[#64748B] flex flex-wrap items-center gap-1.5">
+            <Link to="/" className="hover:text-[#1E242B] dark:hover:text-white">
+              {isUr ? 'ہوم' : 'Home'}
+            </Link>
+            <span>/</span>
+            {fabricsSeo.collectionMeta ? (
+              <>
+                <Link to="/fabrics" className="hover:text-[#1E242B] dark:hover:text-white">
+                  {isUr ? 'ان سٹچڈ فیبرکس' : 'Fabrics'}
+                </Link>
+                <span>/</span>
+                <span className="text-[#1E242B] dark:text-white font-medium">
+                  {isUr ? fabricsSeo.collectionMeta.nameUr : fabricsSeo.collectionMeta.nameEn}
+                </span>
+              </>
+            ) : (
+              <span className="text-[#1E242B] dark:text-white font-medium">
+                {isUr ? 'ان سٹچڈ فیبرکس' : 'Fabrics'}
+              </span>
+            )}
+          </nav>
+        )}
+
         {/* Top Title Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-4">
@@ -305,6 +452,44 @@ export const ShopPage: React.FC<{
             )}
           </div>
         </div>
+
+        {isFabricsRoute && fabricsSeo && (
+          <div className="space-y-3 border-b border-[#E5E7EB] dark:border-[#26313E] pb-5">
+            <p className="text-sm text-[#475569] dark:text-[#94A3B8] max-w-3xl leading-relaxed">
+              {fabricsSeo.intro}
+            </p>
+            {availableFabricCollections.length > 0 && (
+              <div aria-label={isUr ? 'دستیاب فیبرک کلیکشنز' : 'Available fabric collections'} className="flex flex-wrap items-center gap-2">
+                <Link
+                  to="/fabrics"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    activeFabricCollectionSlug === 'all'
+                      ? 'bg-[#1E242B] text-white border-[#1E242B] dark:bg-white dark:text-[#0F1419]'
+                      : 'bg-white dark:bg-[#161D24] text-[#475569] dark:text-[#94A3B8] border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28]'
+                  }`}
+                >
+                  {isUr ? `تمام فیبرکس (${fabricProductsAll.length})` : `All Fabrics (${fabricProductsAll.length})`}
+                </Link>
+                {availableFabricCollections.map(({ meta, count }) => {
+                  const isActiveCol = activeFabricCollectionSlug === meta.slug;
+                  return (
+                    <Link
+                      key={meta.slug}
+                      to={`/fabrics/${meta.slug}`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                        isActiveCol
+                          ? 'bg-[#F06A28] text-white border-[#F06A28]'
+                          : 'bg-white dark:bg-[#161D24] text-[#475569] dark:text-[#94A3B8] border-[#E5E7EB] dark:border-[#26313E] hover:border-[#F06A28]'
+                      }`}
+                    >
+                      {isUr ? `${meta.nameUr} (${count})` : `${meta.nameEn} (${count})`}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Main 2-Column Sidebar + Product Grid (Screenshot 2) */}
         <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6 items-start">
@@ -598,6 +783,14 @@ export const ShopPage: React.FC<{
                     {t('openAdminCatalog')}
                   </Link>
                 )}
+                {products.length > 0 && isFabricsRoute && activeFabricCollectionSlug !== 'all' && (
+                  <Link
+                    to="/fabrics"
+                    className="inline-block px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] transition-colors"
+                  >
+                    {isUr ? 'تمام دستیاب فیبرکس دیکھیں' : 'Browse All Available Fabrics'}
+                  </Link>
+                )}
               </div>
             ) : viewMode === 'list' ? (
               <div className="space-y-3">
@@ -636,6 +829,45 @@ export const ShopPage: React.FC<{
             )}
           </div>
         </div>
+
+        {isFabricsRoute && fabricsFaqs.length > 0 && (
+          <section
+            aria-labelledby="fabrics-faq-heading"
+            className="pt-8 mt-6 border-t border-[#E5E7EB] dark:border-[#26313E] space-y-4"
+          >
+            <div className="space-y-1">
+              <h2
+                id="fabrics-faq-heading"
+                className="font-display text-xl sm:text-2xl font-semibold text-[#1E242B] dark:text-white"
+              >
+                {isUr
+                  ? 'ان سٹچڈ فیبرکس خریداری گائیڈ اور عام سوالات'
+                  : 'Unstitched Fabric Shopping Guide & FAQs'}
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                {isUr
+                  ? 'دستیاب کپڑوں، 2 پیس اور 3 پیس تفصیلات، ٹی سی ایس کیش آن ڈلیوری اور ریٹرن پالیسی سے متعلق اہم معلومات۔'
+                  : 'Answers about available unstitched fabrics, suit pieces, TCS Cash on Delivery, and returns in Pakistan.'}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {fabricsFaqs.map((faq) => (
+                <details
+                  key={faq.question}
+                  className="rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] p-4 group"
+                >
+                  <summary className="text-xs sm:text-sm font-semibold text-[#1E242B] dark:text-white cursor-pointer list-none flex items-center justify-between gap-2">
+                    <span>{faq.question}</span>
+                    <span className="text-[#F06A28] text-base leading-none">+</span>
+                  </summary>
+                  <p className="mt-2.5 text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed">
+                    {faq.answer}
+                  </p>
+                </details>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
       {quickViewProduct && (

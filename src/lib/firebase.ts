@@ -170,16 +170,25 @@ export function formatFirestoreErrorMessage(error: unknown): string {
     normalizedTag === 'admin-email-required' ||
     normalizedTag === 'permission-denied' ||
     normalizedTag === 'product-not-found' ||
+    normalizedTag === 'product-already-exists' ||
     normalizedTag === 'reauth-required' ||
     normalizedTag === 'firestore-write-rejected' ||
+    normalizedTag === 'firestore-admin-write-failed' ||
+    normalizedTag === 'firestore-database-not-found' ||
     normalizedTag === 'firestore-preread-failed' ||
     normalizedTag === 'firestore-read-failed' ||
     normalizedTag === 'firestore-delete-rejected' ||
     normalizedTag === 'read-after-write-failed' ||
     normalizedTag === 'firebase-config-invalid' ||
     normalizedTag === 'firebase-config-missing' ||
+    normalizedTag === 'firebase-admin-not-configured' ||
+    normalizedTag === 'firebase-admin-invalid-config' ||
+    normalizedTag === 'firebase-admin-project-mismatch' ||
+    normalizedTag === 'firebase-admin-iam-permission-denied' ||
     normalizedTag === 'product-create-failed' ||
     normalizedTag === 'product-update-failed' ||
+    normalizedTag === 'product-delete-failed' ||
+    normalizedTag === 'api-network-error' ||
     normalizedTag.startsWith('http-')
   ) {
     return raw;

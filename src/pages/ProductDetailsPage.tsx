@@ -24,6 +24,15 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  CANONICAL_SITE_ORIGIN,
+  FABRIC_COLLECTION_BY_SLUG,
+  buildFabricProductJsonLd,
+  extractFabricProductFacts,
+  getFabricImageAlt,
+  isFabricProduct,
+} from '../../shared/fabricsSeo';
+import { applyRouteSeoMetadata, clearRouteSeoMetadata } from '../lib/seoHead';
+import {
   getLocalizedCategoryName,
   getLocalizedProductFullDesc,
   getLocalizedProductMarketingDesc,
@@ -134,8 +143,53 @@ export const ProductDetailsPage: React.FC = () => {
       .catch(() => setCanReviewOrderId(null));
   }, [user, product?.id]);
 
+  const isFabric = Boolean(product && isFabricProduct(product));
+  const fabricFacts = useMemo(
+    () => (product && isFabric ? extractFabricProductFacts(product) : null),
+    [product, isFabric]
+  );
+
+  const productReviews = useMemo(
+    () => (product ? reviews.filter((r) => r.productId === product.id) : []),
+    [reviews, product]
+  );
+
+  const avgRating =
+    productReviews.length > 0
+      ? productReviews.reduce((s, r) => s + Number(r.rating || 0), 0) / productReviews.length
+      : 0;
+
   useEffect(() => {
     if (!product) return;
+    if (isFabric) {
+      const seo = getLocalizedProductSeo(product, language, products);
+      const pricingForSchema = getEffectivePrice(product);
+      const canonicalUrl = `${CANONICAL_SITE_ORIGIN}/product/${encodeURIComponent(product.id)}`;
+      const jsonLd = buildFabricProductJsonLd({
+        product,
+        canonicalUrl,
+        effectivePrice: pricingForSchema.price,
+        seoDescription: seo.description,
+        cleanTitle: seo.cleanTitle || getLocalizedProductTitle(product, language),
+        reviews: productReviews,
+      });
+
+      const token = applyRouteSeoMetadata({
+        title: seo.title,
+        description: seo.description,
+        canonicalUrl,
+        keywords: seo.keywords,
+        robots: 'index, follow',
+        ogType: 'product',
+        ogImage: product.images?.[0],
+        jsonLd,
+      });
+
+      return () => {
+        clearRouteSeoMetadata(token, language);
+      };
+    }
+
     const seo = getLocalizedProductSeo(product, language);
     const prevTitle = document.title;
     const metaDesc = document.querySelector('meta[name="description"]');
@@ -154,17 +208,7 @@ export const ProductDetailsPage: React.FC = () => {
       if (ogTitle) ogTitle.setAttribute('content', prevTitle);
       if (ogDesc && prevDesc) ogDesc.setAttribute('content', prevDesc);
     };
-  }, [product, language]);
-
-  const productReviews = useMemo(
-    () => (product ? reviews.filter((r) => r.productId === product.id) : []),
-    [reviews, product]
-  );
-
-  const avgRating =
-    productReviews.length > 0
-      ? productReviews.reduce((s, r) => s + Number(r.rating || 0), 0) / productReviews.length
-      : 0;
+  }, [product, isFabric, language, products, productReviews, getEffectivePrice]);
 
   if (!product && catalogLoading) {
     return (
@@ -201,6 +245,18 @@ export const ProductDetailsPage: React.FC = () => {
   const categoryLabel = product.categorySlug
     ? getLocalizedCategoryName(categoryObj, language, product.categorySlug)
     : '';
+  const primaryMaterialSlug = isFabric ? fabricFacts?.materialSlugs[0] : undefined;
+  const primaryMaterialMeta = primaryMaterialSlug
+    ? FABRIC_COLLECTION_BY_SLUG.get(primaryMaterialSlug)
+    : undefined;
+  const imageRoleAt = (imgUrl: string | undefined) =>
+    product.organizedImages?.find((img) => img.url === imgUrl)?.role;
+  const getAltForImage = (imgUrl: string | undefined, idx: number) =>
+    isFabric
+      ? getFabricImageAlt(product, idx, imageRoleAt(imgUrl))
+      : idx === 0
+      ? title
+      : `${title} ${idx + 1}`;
   const images = product.images && product.images.length > 0 ? product.images : [];
   const videos =
     product.productVideos && product.productVideos.length > 0
@@ -324,22 +380,35 @@ export const ProductDetailsPage: React.FC = () => {
     <div className="bg-white dark:bg-[#0F1419]">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-14">
         {/* Breadcrumb */}
-        <nav className="text-xs text-[#64748B] flex items-center gap-2">
-          <Link to="/shop" className="hover:text-[#1E242B] dark:hover:text-white">
-            {isUr ? 'دکان' : 'Shop'}
+        <nav aria-label="Breadcrumb" className="text-xs text-[#64748B] flex flex-wrap items-center gap-2">
+          <Link to={isFabric ? '/' : '/shop'} className="hover:text-[#1E242B] dark:hover:text-white">
+            {isFabric ? (isUr ? 'ہوم' : 'Home') : isUr ? 'دکان' : 'Shop'}
           </Link>
-          {product.categorySlug && categoryLabel && (
+          {(isFabric || (product.categorySlug && categoryLabel)) && (
             <>
               <span>/</span>
               <Link
                 to={
-                  product.categorySlug === 'fabrics' || product.categorySlug === 'watches'
+                  isFabric
+                    ? '/fabrics'
+                    : product.categorySlug === 'fabrics' || product.categorySlug === 'watches'
                     ? `/${product.categorySlug}`
                     : `/categories/${product.categorySlug}`
                 }
                 className="capitalize hover:text-[#1E242B] dark:hover:text-white"
               >
-                {categoryLabel}
+                {isFabric ? (isUr ? 'ان سٹچڈ فیبرکس' : 'Fabrics') : categoryLabel}
+              </Link>
+            </>
+          )}
+          {isFabric && primaryMaterialMeta && (
+            <>
+              <span>/</span>
+              <Link
+                to={`/fabrics/${primaryMaterialMeta.slug}`}
+                className="hover:text-[#1E242B] dark:hover:text-white"
+              >
+                {isUr ? primaryMaterialMeta.nameUr : primaryMaterialMeta.nameEn}
               </Link>
             </>
           )}
@@ -386,7 +455,7 @@ export const ProductDetailsPage: React.FC = () => {
                         src={getProductVariantUrl(product, img, 'large')}
                         srcSet={getProductImageSrcSet(product, img)}
                         sizes="(max-width: 640px) 46vw, 340px"
-                        alt={`${title} ${i + 1}`}
+                        alt={getAltForImage(img, i)}
                         eager={i === 0}
                         fetchPriority={i === 0 ? 'high' : undefined}
                         className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B] transition-transform duration-500 group-hover:scale-105"
@@ -405,7 +474,7 @@ export const ProductDetailsPage: React.FC = () => {
                       >
                         <SafeImage
                           src={getProductVariantUrl(product, img, 'thumb')}
-                          alt={`${title} ${extraIdx + 5}`}
+                          alt={getAltForImage(img, extraIdx + 4)}
                           width={64}
                           height={80}
                           className="w-full h-full object-cover"
@@ -425,7 +494,7 @@ export const ProductDetailsPage: React.FC = () => {
                   src={getProductVariantUrl(product, images[0], 'large')}
                   srcSet={getProductImageSrcSet(product, images[0])}
                   sizes="(max-width: 1024px) 94vw, 660px"
-                  alt={title}
+                  alt={getAltForImage(images[0], 0)}
                   eager
                   fetchPriority="high"
                   className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]"
@@ -513,9 +582,16 @@ export const ProductDetailsPage: React.FC = () => {
                 )}
               </div>
 
-              {(product.brand || product.collectionName) && (
+              {((isFabric && (fabricFacts?.brand || fabricFacts?.collectionTitle)) ||
+                product.brand ||
+                product.collectionName) && (
                 <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
-                  {[product.brand, product.collectionName].filter(Boolean).join(' · ')}
+                  {[
+                    product.brand || fabricFacts?.brand,
+                    product.collectionName || fabricFacts?.collectionTitle,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               )}
 
@@ -826,13 +902,21 @@ export const ProductDetailsPage: React.FC = () => {
               (!isWatch &&
                 Boolean(
                   product.brand ||
+                    fabricFacts?.brand ||
                     product.collectionName ||
+                    fabricFacts?.collectionTitle ||
                     product.fabric ||
+                    fabricFacts?.primaryFabric ||
                     product.pieceType ||
+                    fabricFacts?.pieceType ||
                     product.season ||
+                    fabricFacts?.season ||
                     product.shirtFabric ||
+                    fabricFacts?.shirtFabric ||
                     product.dupattaFabric ||
+                    fabricFacts?.dupattaFabric ||
                     product.trouserFabric ||
+                    fabricFacts?.trouserFabric ||
                     product.fabricQuality ||
                     product.fabricMeasurements ||
                     product.neckDesign ||
@@ -847,48 +931,75 @@ export const ProductDetailsPage: React.FC = () => {
                     product.trouserDetails ||
                     product.dupattaDetails ||
                     product.fabricDetails ||
+                    (fabricFacts?.craftDetails && fabricFacts.craftDetails.length > 0) ||
                     (product.tags && product.tags.length > 0)
                 ))) && (
-              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] grid grid-cols-2 gap-3 text-xs">
-                {isWatch ? (
-                  <>
-                    {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.watchBrand || product.brand}</strong></div>}
-                    {product.watchGender && <div><span className="text-[#64748B]">{isUr ? 'صنف:' : 'Gender:'}</span> <strong>{product.watchGender}</strong></div>}
-                    {product.movementType && <div><span className="text-[#64748B]">{isUr ? 'موومنٹ:' : 'Movement:'}</span> <strong>{product.movementType}</strong></div>}
-                    {product.strapMaterial && <div><span className="text-[#64748B]">{isUr ? 'اسٹریپ:' : 'Strap:'}</span> <strong>{product.strapMaterial}</strong></div>}
-                    {product.dialColor && <div><span className="text-[#64748B]">{isUr ? 'ڈائل رنگ:' : 'Dial:'}</span> <strong>{product.dialColor}</strong></div>}
-                    {product.waterResistance && <div><span className="text-[#64748B]">{isUr ? 'واٹر ریزسٹنس:' : 'Water Resistance:'}</span> <strong>{product.waterResistance}</strong></div>}
-                    {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'وارنٹی:' : 'Warranty:'}</span> <strong>{product.warranty}</strong></div>}
-                  </>
-                ) : (
-                  <>
-                    {product.brand && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.brand}</strong></div>}
-                    {product.collectionName && <div><span className="text-[#64748B]">{isUr ? 'کلیکشن:' : 'Collection:'}</span> <strong>{product.collectionName}</strong></div>}
-                    {product.fabric && <div><span className="text-[#64748B]">{isUr ? 'فیبرک:' : 'Fabric:'}</span> <strong>{product.fabric}</strong></div>}
-                    {product.pieceType && <div><span className="text-[#64748B]">{isUr ? 'قسم:' : 'Type:'}</span> <strong>{product.pieceType}</strong></div>}
-                    {product.season && <div><span className="text-[#64748B]">{isUr ? 'موسم:' : 'Season:'}</span> <strong>{product.season}</strong></div>}
-                    {product.shirtFabric && <div><span className="text-[#64748B]">{isUr ? 'قمیض کا کپڑا:' : 'Shirt Fabric:'}</span> <strong>{product.shirtFabric}</strong></div>}
-                    {product.dupattaFabric && <div><span className="text-[#64748B]">{isUr ? 'دوپٹہ کا کپڑا:' : 'Dupatta Fabric:'}</span> <strong>{product.dupattaFabric}</strong></div>}
-                    {product.trouserFabric && <div><span className="text-[#64748B]">{isUr ? 'شلوار / ٹراؤزر:' : 'Trouser Fabric:'}</span> <strong>{product.trouserFabric}</strong></div>}
-                    {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کپڑے کا معیار:' : 'Fabric Quality:'}</span> <strong>{product.fabricQuality}</strong></div>}
-                    {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'پیمائش / کٹنگ:' : 'Measurements:'}</span> <span dir="ltr" className="inline-block">{product.fabricMeasurements}</span></div>}
-                    {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'گلے کا ڈیزائن:' : 'Neck Design:'}</span> {product.neckDesign}</div>}
-                    {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کڑھائی:' : 'Embroidery:'}</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
-                    {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'آستین:' : 'Sleeves:'}</span> {product.sleevesDetails}</div>}
-                    {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فرنٹ ڈیزائن:' : 'Front Design:'}</span> {product.frontDesign}</div>}
-                    {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'بیک ڈیزائن:' : 'Back Design:'}</span> {product.backDesign}</div>}
-                    {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ ڈیزائن:' : 'Dupatta Design:'}</span> {product.dupattaDesign}</div>}
-                    {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر ڈیزائن:' : 'Trouser Design:'}</span> {product.trouserDesign}</div>}
-                    {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'قمیض کی تفصیل:' : 'Shirt:'}</span> {product.shirtDetails}</div>}
-                    {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر کی تفصیل:' : 'Trouser:'}</span> {product.trouserDetails}</div>}
-                    {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ کی تفصیل:' : 'Dupatta:'}</span> {product.dupattaDetails}</div>}
-                    {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فیبرک تفصیلات:' : 'Fabric Details:'}</span> {product.fabricDetails}</div>}
-                    {product.tags && product.tags.length > 0 && (
-                      <div className="col-span-2 text-[11px] text-[#64748B]">
-                        {product.tags.join(' · ')}
-                      </div>
-                    )}
-                  </>
+              <div className="p-4 rounded-xl bg-[#F8F9FB] dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  {isWatch ? (
+                    <>
+                      {(product.watchBrand || product.brand) && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.watchBrand || product.brand}</strong></div>}
+                      {product.watchGender && <div><span className="text-[#64748B]">{isUr ? 'صنف:' : 'Gender:'}</span> <strong>{product.watchGender}</strong></div>}
+                      {product.movementType && <div><span className="text-[#64748B]">{isUr ? 'موومنٹ:' : 'Movement:'}</span> <strong>{product.movementType}</strong></div>}
+                      {product.strapMaterial && <div><span className="text-[#64748B]">{isUr ? 'اسٹریپ:' : 'Strap:'}</span> <strong>{product.strapMaterial}</strong></div>}
+                      {product.dialColor && <div><span className="text-[#64748B]">{isUr ? 'ڈائل رنگ:' : 'Dial:'}</span> <strong>{product.dialColor}</strong></div>}
+                      {product.waterResistance && <div><span className="text-[#64748B]">{isUr ? 'واٹر ریزسٹنس:' : 'Water Resistance:'}</span> <strong>{product.waterResistance}</strong></div>}
+                      {product.warranty && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'وارنٹی:' : 'Warranty:'}</span> <strong>{product.warranty}</strong></div>}
+                    </>
+                  ) : (
+                    <>
+                      {(product.brand || fabricFacts?.brand) && <div><span className="text-[#64748B]">{isUr ? 'برانڈ:' : 'Brand:'}</span> <strong>{product.brand || fabricFacts?.brand}</strong></div>}
+                      {(product.collectionName || fabricFacts?.collectionTitle) && <div><span className="text-[#64748B]">{isUr ? 'کلیکشن:' : 'Collection:'}</span> <strong>{product.collectionName || fabricFacts?.collectionTitle}</strong></div>}
+                      {(product.fabric || fabricFacts?.primaryFabric) && <div><span className="text-[#64748B]">{isUr ? 'فیبرک:' : 'Fabric:'}</span> <strong>{product.fabric || fabricFacts?.primaryFabric}</strong></div>}
+                      {(product.pieceType || fabricFacts?.pieceType) && <div><span className="text-[#64748B]">{isUr ? 'قسم:' : 'Type:'}</span> <strong>{product.pieceType || fabricFacts?.pieceType}</strong></div>}
+                      {(product.season || fabricFacts?.season) && <div><span className="text-[#64748B]">{isUr ? 'موسم:' : 'Season:'}</span> <strong>{product.season || fabricFacts?.season}</strong></div>}
+                      {(product.shirtFabric || fabricFacts?.shirtFabric) && <div className="col-span-2 sm:col-span-1"><span className="text-[#64748B]">{isUr ? 'قمیض کا کپڑا:' : 'Shirt Fabric:'}</span> <strong>{product.shirtFabric || fabricFacts?.shirtFabric}</strong></div>}
+                      {(product.dupattaFabric || fabricFacts?.dupattaFabric) && <div className="col-span-2 sm:col-span-1"><span className="text-[#64748B]">{isUr ? 'دوپٹہ / شال:' : 'Dupatta / Shawl:'}</span> <strong>{product.dupattaFabric || fabricFacts?.dupattaFabric}</strong></div>}
+                      {(product.trouserFabric || fabricFacts?.trouserFabric) && <div className="col-span-2 sm:col-span-1"><span className="text-[#64748B]">{isUr ? 'شلوار / ٹراؤزر:' : 'Trouser Fabric:'}</span> <strong>{product.trouserFabric || fabricFacts?.trouserFabric}</strong></div>}
+                      {product.fabricQuality && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کپڑے کا معیار:' : 'Fabric Quality:'}</span> <strong>{product.fabricQuality}</strong></div>}
+                      {product.fabricMeasurements && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'پیمائش / کٹنگ:' : 'Measurements:'}</span> <span dir="ltr" className="inline-block">{product.fabricMeasurements}</span></div>}
+                      {product.neckDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'گلے کا ڈیزائن:' : 'Neck Design:'}</span> {product.neckDesign}</div>}
+                      {(product.embroideryDetails || product.embroidery) && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'کڑھائی:' : 'Embroidery:'}</span> <strong>{product.embroideryDetails || product.embroidery}</strong></div>}
+                      {product.sleevesDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'آستین:' : 'Sleeves:'}</span> {product.sleevesDetails}</div>}
+                      {product.frontDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فرنٹ ڈیزائن:' : 'Front Design:'}</span> {product.frontDesign}</div>}
+                      {product.backDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'بیک ڈیزائن:' : 'Back Design:'}</span> {product.backDesign}</div>}
+                      {product.dupattaDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ ڈیزائن:' : 'Dupatta Design:'}</span> {product.dupattaDesign}</div>}
+                      {product.trouserDesign && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر ڈیزائن:' : 'Trouser Design:'}</span> {product.trouserDesign}</div>}
+                      {product.shirtDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'قمیض کی تفصیل:' : 'Shirt:'}</span> {product.shirtDetails}</div>}
+                      {product.trouserDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ٹراؤزر کی تفصیل:' : 'Trouser:'}</span> {product.trouserDetails}</div>}
+                      {product.dupattaDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'دوپٹہ کی تفصیل:' : 'Dupatta:'}</span> {product.dupattaDetails}</div>}
+                      {product.fabricDetails && <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'فیبرک تفصیلات:' : 'Fabric Details:'}</span> {product.fabricDetails}</div>}
+                      {fabricFacts?.craftDetails && fabricFacts.craftDetails.length > 0 && !product.embroideryDetails && (
+                        <div className="col-span-2"><span className="text-[#64748B]">{isUr ? 'ڈیزائن کی تفصیلات:' : 'Craft Details:'}</span> {fabricFacts.craftDetails.join(' · ')}</div>
+                      )}
+                      {product.tags && product.tags.length > 0 && (
+                        <div className="col-span-2 text-[11px] text-[#64748B]">
+                          {product.tags.join(' · ')}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {isFabric && fabricFacts && fabricFacts.collectionSlugs.length > 0 && (
+                  <div className="pt-2.5 border-t border-[#E5E7EB] dark:border-[#26313E] flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#64748B] me-1">
+                      {isUr ? 'مزید دیکھیں:' : 'Explore:'}
+                    </span>
+                    {fabricFacts.collectionSlugs.slice(0, 5).map((colSlug) => {
+                      const colMeta = FABRIC_COLLECTION_BY_SLUG.get(colSlug);
+                      if (!colMeta) return null;
+                      return (
+                        <Link
+                          key={colSlug}
+                          to={`/fabrics/${colSlug}`}
+                          className="text-[11px] font-medium text-[#1E242B] dark:text-slate-200 underline underline-offset-4 hover:text-[#F06A28]"
+                        >
+                          {isUr ? colMeta.nameUr : colMeta.nameEn}
+                        </Link>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
@@ -1153,7 +1264,7 @@ export const ProductDetailsPage: React.FC = () => {
           >
             <X className="w-5 h-5" />
           </button>
-          <img src={lightboxImage} alt={title} className="max-h-[90vh] max-w-[90vw] object-contain rounded-lg" />
+          <img src={lightboxImage} alt={getAltForImage(lightboxImage, 0)} className="max-h-[90vh] max-w-[90vw] object-contain rounded-lg" />
         </div>
       )}
     </div>

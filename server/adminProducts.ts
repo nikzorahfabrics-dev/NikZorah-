@@ -2,15 +2,21 @@ import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import {
   authenticateProductAdmin,
-  fromFirestoreValue,
   getFirestoreTargetConfig,
-  getOptionalServerFirestoreAccessToken,
   hasConfiguredServerServiceAccount,
-  toFirestoreValue,
   toSafeTokenDiagnostics,
   verifyRecentAdminReauth,
+  type FirestoreTargetConfig,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
+import {
+  FieldValue,
+  classifyAdminFirestoreError,
+  getAdminFirebaseServices,
+  isTimestampLike,
+  parseAdminServiceAccountFromEnv,
+  serializeFirestoreDocSnapshot,
+} from './firebaseAdmin.js';
 import { recordServerAdminAudit } from './adminAuditService.js';
 import {
   defaultSecurityMonitoring,
@@ -64,67 +70,23 @@ function pruneIdempotencyCache() {
   }
 }
 
-function parseFirestoreRestError(rawText: string, status: number): string {
-  try {
-    const parsed = JSON.parse(rawText) as
-      | { error?: { message?: string; status?: string } }
-      | Array<{ error?: { message?: string; status?: string } }>;
-    const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
-    if (errObj?.message) {
-      return `${errObj.status ? `[${errObj.status}] ` : ''}${errObj.message}`;
-    }
-  } catch {
-    // Fall back to raw text snippet below
-  }
-  return rawText.slice(0, 320) || `HTTP ${status}`;
-}
-
-function parseFirestoreDetailedError(
-  rawText: string,
-  status: number
-): { httpStatus: number; status?: string; message: string } {
-  try {
-    const parsed = JSON.parse(rawText) as
-      | { error?: { code?: number; message?: string; status?: string } }
-      | Array<{ error?: { code?: number; message?: string; status?: string } }>;
-    const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
-    if (errObj?.message) {
-      return {
-        httpStatus: status,
-        status: errObj.status,
-        message: errObj.message,
-      };
-    }
-  } catch {
-    // Fall back to raw text snippet
-  }
-  return { httpStatus: status, message: rawText.slice(0, 320) || `HTTP ${status}` };
-}
-
-function summarizeFirestoreFields(fields: Record<string, unknown>): Record<string, string> {
+function summarizePlainFields(fields: Record<string, unknown>): Record<string, string> {
   const summary: Record<string, string> = {};
-  for (const [key, rawVal] of Object.entries(fields)) {
-    const v = (rawVal && typeof rawVal === 'object' ? rawVal : {}) as Record<string, unknown>;
-    if ('stringValue' in v) {
-      summary[key] = `string(${String(v.stringValue ?? '').length})`;
-    } else if ('integerValue' in v) {
-      summary[key] = 'integer';
-    } else if ('doubleValue' in v) {
-      summary[key] = 'double';
-    } else if ('booleanValue' in v) {
-      summary[key] = `bool(${String(v.booleanValue)})`;
-    } else if ('timestampValue' in v) {
-      summary[key] = 'timestamp';
-    } else if ('arrayValue' in v) {
-      const vals = (v.arrayValue as { values?: unknown[] } | undefined)?.values;
-      summary[key] = `list(${Array.isArray(vals) ? vals.length : 0})`;
-    } else if ('mapValue' in v) {
-      const mf = (v.mapValue as { fields?: Record<string, unknown> } | undefined)?.fields;
-      summary[key] = `map(${mf ? Object.keys(mf).length : 0})`;
-    } else if ('nullValue' in v) {
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === 'string') {
+      summary[key] = `string(${value.length})`;
+    } else if (typeof value === 'number') {
+      summary[key] = Number.isInteger(value) ? 'integer' : 'double';
+    } else if (typeof value === 'boolean') {
+      summary[key] = `bool(${String(value)})`;
+    } else if (Array.isArray(value)) {
+      summary[key] = `list(${value.length})`;
+    } else if (value === null) {
       summary[key] = 'null';
+    } else if (typeof value === 'object') {
+      summary[key] = `map(${Object.keys(value as Record<string, unknown>).length})`;
     } else {
-      summary[key] = 'unknown';
+      summary[key] = typeof value;
     }
   }
   return summary;
@@ -136,14 +98,13 @@ export interface SafeWriteDiagnostics {
   productId: string;
   projectId: string;
   databaseId: string;
-  restEndpoint: string;
   docPath: string;
+  adminSdkMode: 'firebase-admin-sdk';
   fieldCount: number;
   fieldSummary: Record<string, string>;
-  updateTransforms: Array<{ fieldPath: string; setToServerValue: string }>;
-  updateMaskFieldPaths?: string[];
-  backfillingCreatedAt?: boolean;
-  firestoreError: { httpStatus: number; status?: string; message: string };
+  errorCode: string;
+  firestoreStatus?: string;
+  errorMessage: string;
   tokenClaims: ReturnType<typeof toSafeTokenDiagnostics>;
 }
 
@@ -168,95 +129,552 @@ export interface ProductFirestoreErrorDetails {
   actorUid: string;
   emailVerified: boolean;
   adminRole: 'main_admin' | 'secondary_admin';
+  adminSdkMode: 'firebase-admin-sdk';
   serviceAccountConfigured: boolean;
-  serviceAccountError?: string;
-  fallbackEligible: boolean;
+  serviceAccountSource?: string;
+  fallbackEligible: false;
   hint: string;
 }
 
-function getFirestoreBaseUrl(): {
-  valid: boolean;
-  configError?: string;
-  baseUrl: string;
-  dbPath: string;
-  projectId: string;
-  dbId: string;
-} {
-  const target = getFirestoreTargetConfig();
-  return {
-    valid: target.valid,
-    configError: target.configError,
-    baseUrl: target.restBaseUrl,
-    dbPath: target.dbPath,
-    projectId: target.projectId,
-    dbId: target.databaseId,
-  };
+export type AdminStoreGetResult =
+  | {
+      ok: true;
+      product: Record<string, unknown>;
+      hasValidCreatedAtTimestamp: boolean;
+    }
+  | {
+      ok: false;
+      stage: 'config' | 'get';
+      status: number;
+      code: string;
+      firestoreStatus?: string;
+      error: string;
+      serviceAccountConfigured: boolean;
+      serviceAccountSource?: string;
+      serviceAccountEmail?: string;
+    };
+
+export type AdminStoreCreateResult =
+  | {
+      ok: true;
+      product: Record<string, unknown>;
+    }
+  | {
+      ok: false;
+      stage: 'config' | 'commit' | 'read_back';
+      status: number;
+      code: string;
+      firestoreStatus?: string;
+      error: string;
+      serviceAccountConfigured: boolean;
+      serviceAccountSource?: string;
+      serviceAccountEmail?: string;
+    };
+
+export type AdminStoreUpdateResult =
+  | {
+      ok: true;
+      previousProduct: Record<string, unknown>;
+      product: Record<string, unknown>;
+    }
+  | {
+      ok: false;
+      stage: 'config' | 'preread' | 'commit' | 'read_back';
+      status: number;
+      code: string;
+      failedField?: string;
+      firestoreStatus?: string;
+      error: string;
+      serviceAccountConfigured: boolean;
+      serviceAccountSource?: string;
+      serviceAccountEmail?: string;
+    };
+
+export type AdminStoreDeleteResult =
+  | { ok: true }
+  | {
+      ok: false;
+      stage: 'config' | 'preread' | 'delete';
+      status: number;
+      code: string;
+      firestoreStatus?: string;
+      error: string;
+      serviceAccountConfigured: boolean;
+      serviceAccountSource?: string;
+      serviceAccountEmail?: string;
+    };
+
+export interface AdminProductStore {
+  getProduct(params: {
+    productId: string;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreGetResult>;
+  createProduct(params: {
+    productId: string;
+    cleanPayload: Record<string, unknown>;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreCreateResult>;
+  updateProduct(params: {
+    productId: string;
+    callerUid: string;
+    patch: Record<string, unknown>;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreUpdateResult>;
+  deleteProduct(params: {
+    productId: string;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreDeleteResult>;
 }
 
-function buildAdminFirestoreFailurePayload(params: {
+const VALIDATE_ERR_PREFIX = '__NZ_VALIDATION__';
+const NOT_FOUND_SENTINEL = '__NZ_NOT_FOUND__';
+
+class FirestoreAdminSdkProductStore implements AdminProductStore {
+  private initServicesOrFail():
+    | { ok: true; services: Extract<ReturnType<typeof getAdminFirebaseServices>, { ok: true }> }
+    | {
+        ok: false;
+        status: number;
+        code: string;
+        error: string;
+        serviceAccountConfigured: boolean;
+      } {
+    const services = getAdminFirebaseServices();
+    if (services.ok === false) {
+      return {
+        ok: false,
+        status: services.status,
+        code: services.code,
+        error: services.error,
+        serviceAccountConfigured: services.serviceAccountConfigured,
+      };
+    }
+    return { ok: true, services };
+  }
+
+  public async getProduct(params: {
+    productId: string;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreGetResult> {
+    const init = this.initServicesOrFail();
+    if (init.ok === false) {
+      return {
+        ok: false,
+        stage: 'config',
+        status: init.status,
+        code: init.code,
+        error: init.error,
+        serviceAccountConfigured: init.serviceAccountConfigured,
+      };
+    }
+    const { services } = init;
+    try {
+      const snap = await services.firestore.collection('products').doc(params.productId).get();
+      if (!snap.exists) {
+        return {
+          ok: false,
+          stage: 'get',
+          status: 404,
+          code: 'PRODUCT_NOT_FOUND',
+          firestoreStatus: 'NOT_FOUND',
+          error: 'Product not found.',
+          serviceAccountConfigured: true,
+          serviceAccountSource: services.source,
+          serviceAccountEmail: services.clientEmail,
+        };
+      }
+      const rawData = snap.data() || {};
+      return {
+        ok: true,
+        product: serializeFirestoreDocSnapshot(snap.id, rawData),
+        hasValidCreatedAtTimestamp: isTimestampLike(rawData.createdAt),
+      };
+    } catch (err) {
+      const classified = classifyAdminFirestoreError(err);
+      return {
+        ok: false,
+        stage: 'get',
+        status: classified.httpStatus,
+        code: classified.code,
+        firestoreStatus: classified.firestoreStatus,
+        error: classified.message,
+        serviceAccountConfigured: true,
+        serviceAccountSource: services.source,
+        serviceAccountEmail: services.clientEmail,
+      };
+    }
+  }
+
+  public async createProduct(params: {
+    productId: string;
+    cleanPayload: Record<string, unknown>;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreCreateResult> {
+    const init = this.initServicesOrFail();
+    if (init.ok === false) {
+      return {
+        ok: false,
+        stage: 'config',
+        status: init.status,
+        code: init.code,
+        error: init.error,
+        serviceAccountConfigured: init.serviceAccountConfigured,
+      };
+    }
+    const { services } = init;
+    const docRef = services.firestore.collection('products').doc(params.productId);
+
+    try {
+      const toWrite: Record<string, unknown> = {
+        ...params.cleanPayload,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      await docRef.create(toWrite);
+    } catch (err) {
+      const classified = classifyAdminFirestoreError(err);
+      return {
+        ok: false,
+        stage: 'commit',
+        status: classified.httpStatus,
+        code: classified.code,
+        firestoreStatus: classified.firestoreStatus,
+        error: classified.message,
+        serviceAccountConfigured: true,
+        serviceAccountSource: services.source,
+        serviceAccountEmail: services.clientEmail,
+      };
+    }
+
+    try {
+      const verifySnap = await docRef.get();
+      if (!verifySnap.exists) {
+        return {
+          ok: false,
+          stage: 'read_back',
+          status: 500,
+          code: 'READ_AFTER_WRITE_FAILED',
+          error: 'Product write succeeded but read-back verification returned empty.',
+          serviceAccountConfigured: true,
+          serviceAccountSource: services.source,
+          serviceAccountEmail: services.clientEmail,
+        };
+      }
+      return {
+        ok: true,
+        product: serializeFirestoreDocSnapshot(verifySnap.id, verifySnap.data()),
+      };
+    } catch (err) {
+      const classified = classifyAdminFirestoreError(err);
+      return {
+        ok: false,
+        stage: 'read_back',
+        status: classified.httpStatus >= 500 ? classified.httpStatus : 500,
+        code: 'READ_AFTER_WRITE_FAILED',
+        firestoreStatus: classified.firestoreStatus,
+        error: `Product write succeeded but read-back verification failed: ${classified.message}`,
+        serviceAccountConfigured: true,
+        serviceAccountSource: services.source,
+        serviceAccountEmail: services.clientEmail,
+      };
+    }
+  }
+
+  public async updateProduct(params: {
+    productId: string;
+    callerUid: string;
+    patch: Record<string, unknown>;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreUpdateResult> {
+    const init = this.initServicesOrFail();
+    if (init.ok === false) {
+      return {
+        ok: false,
+        stage: 'config',
+        status: init.status,
+        code: init.code,
+        error: init.error,
+        serviceAccountConfigured: init.serviceAccountConfigured,
+      };
+    }
+    const { services } = init;
+    const docRef = services.firestore.collection('products').doc(params.productId);
+    let previousProduct: Record<string, unknown> = {};
+
+    try {
+      await services.firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists) {
+          throw new Error(NOT_FOUND_SENTINEL);
+        }
+        const rawExisting = snap.data() || {};
+        previousProduct = serializeFirestoreDocSnapshot(snap.id, rawExisting);
+        const hasValidCreatedAtTimestamp = isTimestampLike(rawExisting.createdAt);
+
+        const patchCopy: Record<string, unknown> = { ...params.patch };
+        delete patchCopy.createdBy;
+        delete patchCopy.createdAt;
+        delete patchCopy.updatedAt;
+
+        const mergedCandidate: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(previousProduct)) {
+          if (
+            k !== 'id' &&
+            k !== 'createdAt' &&
+            k !== 'updatedAt' &&
+            PRODUCT_ALLOWED_FIELDS.has(k) &&
+            v !== null
+          ) {
+            mergedCandidate[k] = v;
+          }
+        }
+        Object.assign(mergedCandidate, patchCopy);
+
+        if (mergedCandidate.published === undefined) {
+          mergedCandidate.published = false;
+        }
+        if (!mergedCandidate.createdBy) {
+          mergedCandidate.createdBy = params.callerUid;
+        }
+
+        const existingHasCategory =
+          'productCategory' in previousProduct &&
+          previousProduct.productCategory !== undefined &&
+          previousProduct.productCategory !== null &&
+          previousProduct.productCategory !== '';
+
+        const validation = validateProductPayload(mergedCandidate, true, existingHasCategory);
+        if (!validation.valid) {
+          throw new Error(`${VALIDATE_ERR_PREFIX}${JSON.stringify(validation)}`);
+        }
+
+        const txUpdate: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(mergedCandidate)) {
+          if (k === 'createdAt' || k === 'updatedAt') continue;
+          txUpdate[k] = v;
+        }
+        for (const existingKey of Object.keys(rawExisting)) {
+          if (
+            existingKey !== 'id' &&
+            existingKey !== 'createdAt' &&
+            existingKey !== 'updatedAt' &&
+            (!PRODUCT_ALLOWED_FIELDS.has(existingKey) || rawExisting[existingKey] === null)
+          ) {
+            if (!(existingKey in txUpdate)) {
+              txUpdate[existingKey] = FieldValue.delete();
+            }
+          }
+        }
+        if (!hasValidCreatedAtTimestamp) {
+          txUpdate.createdAt = FieldValue.serverTimestamp();
+        }
+        txUpdate.updatedAt = FieldValue.serverTimestamp();
+
+        tx.update(docRef, txUpdate);
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === NOT_FOUND_SENTINEL) {
+        return {
+          ok: false,
+          stage: 'preread',
+          status: 404,
+          code: 'PRODUCT_NOT_FOUND',
+          firestoreStatus: 'NOT_FOUND',
+          error: 'Product not found.',
+          serviceAccountConfigured: true,
+          serviceAccountSource: services.source,
+          serviceAccountEmail: services.clientEmail,
+        };
+      }
+      if (msg.startsWith(VALIDATE_ERR_PREFIX)) {
+        const parsed = JSON.parse(msg.slice(VALIDATE_ERR_PREFIX.length)) as ProductValidationOutcome;
+        return {
+          ok: false,
+          stage: 'preread',
+          status: 400,
+          code: parsed.code || 'INVALID_PRODUCT_PAYLOAD',
+          failedField: parsed.failedField,
+          error: parsed.message || 'Invalid product payload.',
+          serviceAccountConfigured: true,
+          serviceAccountSource: services.source,
+          serviceAccountEmail: services.clientEmail,
+        };
+      }
+      const classified = classifyAdminFirestoreError(err);
+      return {
+        ok: false,
+        stage: 'commit',
+        status: classified.httpStatus,
+        code: classified.code,
+        firestoreStatus: classified.firestoreStatus,
+        error: classified.message,
+        serviceAccountConfigured: true,
+        serviceAccountSource: services.source,
+        serviceAccountEmail: services.clientEmail,
+      };
+    }
+
+    try {
+      const verifySnap = await docRef.get();
+      if (!verifySnap.exists) {
+        return {
+          ok: false,
+          stage: 'read_back',
+          status: 500,
+          code: 'READ_AFTER_WRITE_FAILED',
+          error: 'Product update succeeded but read-back verification returned empty.',
+          serviceAccountConfigured: true,
+          serviceAccountSource: services.source,
+          serviceAccountEmail: services.clientEmail,
+        };
+      }
+      return {
+        ok: true,
+        previousProduct,
+        product: serializeFirestoreDocSnapshot(verifySnap.id, verifySnap.data()),
+      };
+    } catch (err) {
+      const classified = classifyAdminFirestoreError(err);
+      return {
+        ok: false,
+        stage: 'read_back',
+        status: 500,
+        code: 'READ_AFTER_WRITE_FAILED',
+        firestoreStatus: classified.firestoreStatus,
+        error: `Product update succeeded but read-back verification failed: ${classified.message}`,
+        serviceAccountConfigured: true,
+        serviceAccountSource: services.source,
+        serviceAccountEmail: services.clientEmail,
+      };
+    }
+  }
+
+  public async deleteProduct(params: {
+    productId: string;
+    target: FirestoreTargetConfig;
+  }): Promise<AdminStoreDeleteResult> {
+    const init = this.initServicesOrFail();
+    if (init.ok === false) {
+      return {
+        ok: false,
+        stage: 'config',
+        status: init.status,
+        code: init.code,
+        error: init.error,
+        serviceAccountConfigured: init.serviceAccountConfigured,
+      };
+    }
+    const { services } = init;
+    const docRef = services.firestore.collection('products').doc(params.productId);
+
+    try {
+      const existing = await docRef.get();
+      if (!existing.exists) {
+        return {
+          ok: false,
+          stage: 'preread',
+          status: 404,
+          code: 'PRODUCT_NOT_FOUND',
+          firestoreStatus: 'NOT_FOUND',
+          error: 'Product document not found.',
+          serviceAccountConfigured: true,
+          serviceAccountSource: services.source,
+          serviceAccountEmail: services.clientEmail,
+        };
+      }
+      await docRef.delete();
+      return { ok: true };
+    } catch (err) {
+      const classified = classifyAdminFirestoreError(err);
+      return {
+        ok: false,
+        stage: 'delete',
+        status: classified.httpStatus,
+        code: classified.code,
+        firestoreStatus: classified.firestoreStatus,
+        error: classified.message,
+        serviceAccountConfigured: true,
+        serviceAccountSource: services.source,
+        serviceAccountEmail: services.clientEmail,
+      };
+    }
+  }
+}
+
+const defaultAdminProductStore = new FirestoreAdminSdkProductStore();
+let activeAdminProductStore: AdminProductStore = defaultAdminProductStore;
+
+export function setAdminProductStoreForTests(store: AdminProductStore | null): void {
+  activeAdminProductStore = store || defaultAdminProductStore;
+}
+
+export function getActiveAdminProductStore(): AdminProductStore {
+  return activeAdminProductStore;
+}
+
+function buildAdminSdkFailurePayload(params: {
   stage: ProductFirestoreErrorDetails['stage'];
   actionVerb: 'reading' | 'saving' | 'updating' | 'approving' | 'publishing' | 'deleting' | 'verifying';
-  httpStatus: number;
-  rawResponseText: string;
+  status: number;
+  code: string;
+  firestoreStatus?: string;
+  rawMessage: string;
   projectId: string;
   databaseId: string;
   docPath: string;
   caller: VerifiedFirebaseUser;
   serviceAccountConfigured: boolean;
-  serviceAccountError?: string;
+  serviceAccountSource?: string;
+  serviceAccountEmail?: string;
 }): {
   status: number;
   code: string;
   error: string;
   errorDetails: ProductFirestoreErrorDetails;
-  firestoreError: { httpStatus: number; status?: string; message: string };
 } {
-  const detailed = parseFirestoreDetailedError(params.rawResponseText, params.httpStatus);
   const adminRole =
     params.caller.adminRole || (params.caller.isMainAdmin ? 'main_admin' : 'secondary_admin');
-  const httpStatus = params.httpStatus >= 400 ? params.httpStatus : 500;
-  const fallbackEligible = httpStatus === 403 || httpStatus >= 500;
 
   let hint = '';
-  if (httpStatus === 403) {
-    if (params.serviceAccountError) {
-      hint = `Server service-account fallback also failed (${params.serviceAccountError}).`;
-    } else if (adminRole === 'secondary_admin') {
-      hint = `Ensure Secondary Admin "${params.caller.email}" is added to adminConfig/registry or deploy updated firestore.rules and configure FIREBASE_SERVICE_ACCOUNT_JSON.`;
-    } else {
-      hint = `Ensure updated firestore.rules are deployed to database "${params.databaseId}" (project "${params.projectId}") and App Check / token issuer match, or configure FIREBASE_SERVICE_ACCOUNT_JSON on the server.`;
-    }
+  if (params.code === 'FIREBASE_ADMIN_NOT_CONFIGURED') {
+    hint = `Set FIREBASE_SERVICE_ACCOUNT_JSON in Vercel/server environment variables for project "${params.projectId}" and redeploy. No client Firestore fallback is permitted.`;
+  } else if (params.code === 'FIREBASE_ADMIN_INVALID_CONFIG') {
+    hint = `Verify FIREBASE_SERVICE_ACCOUNT_JSON contains complete valid JSON with client_email and PEM private_key.`;
+  } else if (params.code === 'FIREBASE_ADMIN_PROJECT_MISMATCH') {
+    hint = `Replace FIREBASE_SERVICE_ACCOUNT_JSON with a service account belonging to Firebase project "${params.projectId}".`;
+  } else if (params.code === 'FIREBASE_ADMIN_IAM_PERMISSION_DENIED') {
+    const saEmailLabel = params.serviceAccountEmail || 'the configured Firebase service account';
+    hint = `Grant Google Cloud IAM role "Cloud Datastore User" (roles/datastore.user) or "Firebase Admin SDK Administrator Service Agent" to ${saEmailLabel} on project "${params.projectId}" (database "${params.databaseId}").`;
+  } else if (params.code === 'FIRESTORE_DATABASE_NOT_FOUND') {
+    hint = `Verify Firestore database "${params.databaseId}" exists in Firebase project "${params.projectId}".`;
   } else {
-    hint = `Check Firestore target (${params.projectId} / ${params.databaseId}) and retry saving.`;
+    hint = `Verify Firebase Admin SDK configuration (${params.projectId} / ${params.databaseId}) and retry saving.`;
   }
 
-  const code =
-    httpStatus === 403
-      ? 'PERMISSION_DENIED'
-      : params.stage === 'preread'
-      ? 'FIRESTORE_PREREAD_FAILED'
-      : params.stage === 'get'
-      ? 'FIRESTORE_READ_FAILED'
-      : params.stage === 'delete'
-      ? 'FIRESTORE_DELETE_REJECTED'
-      : 'FIRESTORE_WRITE_REJECTED';
-
-  const statusTag = detailed.status ? ` ${detailed.status}` : '';
-  const summaryMessage =
-    httpStatus === 403
-      ? `Permission denied while ${params.actionVerb} product (Firestore HTTP ${httpStatus}${statusTag} on ${params.docPath} in DB "${params.databaseId}" for ${params.caller.email}: ${detailed.message}). ${hint}`
-      : `Firestore failed while ${params.actionVerb} product (HTTP ${httpStatus}${statusTag}: ${detailed.message}). ${hint}`;
+  let errorMessage = params.rawMessage;
+  if (params.code === 'FIREBASE_ADMIN_IAM_PERMISSION_DENIED') {
+    errorMessage = `Firebase Admin SDK IAM permission denied while ${params.actionVerb} product (${params.docPath} in DB "${params.databaseId}", project "${params.projectId}"): ${params.rawMessage}. ${hint}`;
+  } else if (
+    params.code === 'FIREBASE_ADMIN_NOT_CONFIGURED' ||
+    params.code === 'FIREBASE_ADMIN_INVALID_CONFIG' ||
+    params.code === 'FIREBASE_ADMIN_PROJECT_MISMATCH' ||
+    params.code === 'FIRESTORE_DATABASE_NOT_FOUND'
+  ) {
+    errorMessage = `${params.rawMessage} ${hint}`.trim();
+  } else if (params.stage !== 'preread' && !errorMessage.includes(hint)) {
+    errorMessage = `Firestore Admin write failed while ${params.actionVerb} product (HTTP ${params.status}: ${params.rawMessage}). ${hint}`;
+  }
 
   return {
-    status: httpStatus,
-    code,
-    error: summaryMessage,
-    firestoreError: detailed,
+    status: params.status,
+    code: params.code,
+    error: errorMessage,
     errorDetails: {
       stage: params.stage,
-      httpStatus,
-      ...(detailed.status ? { firestoreStatus: detailed.status } : {}),
-      firestoreMessage: detailed.message,
+      httpStatus: params.status,
+      ...(params.firestoreStatus ? { firestoreStatus: params.firestoreStatus } : {}),
+      firestoreMessage: params.rawMessage,
       projectId: params.projectId,
       databaseId: params.databaseId,
       docPath: params.docPath,
@@ -264,168 +682,12 @@ function buildAdminFirestoreFailurePayload(params: {
       actorUid: params.caller.uid,
       emailVerified: params.caller.emailVerified,
       adminRole,
+      adminSdkMode: 'firebase-admin-sdk',
       serviceAccountConfigured: params.serviceAccountConfigured,
-      ...(params.serviceAccountError ? { serviceAccountError: params.serviceAccountError } : {}),
-      fallbackEligible,
+      ...(params.serviceAccountSource ? { serviceAccountSource: params.serviceAccountSource } : {}),
+      fallbackEligible: false,
       hint,
     },
-  };
-}
-
-function parseFirestoreDoc(docJson: { name?: string; fields?: Record<string, unknown> }): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (docJson.name) {
-    out.id = docJson.name.split('/').pop() || '';
-  }
-  for (const [k, v] of Object.entries(docJson.fields || {})) {
-    out[k] = fromFirestoreValue(v);
-  }
-  return out;
-}
-
-async function fetchProductDocFromFirestore(
-  productId: string,
-  authToken: string,
-  options?: { allowServiceAccountFallback?: boolean }
-): Promise<{
-  ok: boolean;
-  status: number;
-  doc: Record<string, unknown> | null;
-  rawFields?: Record<string, unknown>;
-  rawText?: string;
-  error?: string;
-  authTokenUsed: string;
-  usedServiceAccount: boolean;
-  serviceAccountConfigured: boolean;
-  serviceAccountError?: string;
-}> {
-  const target = getFirestoreBaseUrl();
-  if (!target.valid) {
-    return {
-      ok: false,
-      status: 500,
-      doc: null,
-      error: target.configError || 'Firebase projectId is not configured.',
-      authTokenUsed: authToken,
-      usedServiceAccount: false,
-      serviceAccountConfigured: hasConfiguredServerServiceAccount(),
-    };
-  }
-  const url = `${target.baseUrl}/documents/products/${encodeURIComponent(productId)}`;
-  let resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${authToken}` },
-  });
-  let tokenUsed = authToken;
-  let usedServiceAccount = false;
-  let serviceAccountConfigured = hasConfiguredServerServiceAccount();
-  let serviceAccountError: string | undefined;
-
-  if (resp.status === 403 && options?.allowServiceAccountFallback) {
-    const sa = await getOptionalServerFirestoreAccessToken();
-    serviceAccountConfigured = sa.configured;
-    serviceAccountError = sa.error;
-    if (sa.token) {
-      tokenUsed = sa.token;
-      usedServiceAccount = true;
-      resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${sa.token}` },
-      });
-    }
-  }
-
-  if (resp.status === 404) {
-    return {
-      ok: false,
-      status: 404,
-      doc: null,
-      error: 'Product document not found.',
-      authTokenUsed: tokenUsed,
-      usedServiceAccount,
-      serviceAccountConfigured,
-      serviceAccountError,
-    };
-  }
-  const text = await resp.text();
-  if (!resp.ok) {
-    return {
-      ok: false,
-      status: resp.status,
-      doc: null,
-      rawText: text,
-      error: parseFirestoreRestError(text, resp.status),
-      authTokenUsed: tokenUsed,
-      usedServiceAccount,
-      serviceAccountConfigured,
-      serviceAccountError,
-    };
-  }
-  const parsed = JSON.parse(text) as { name?: string; fields?: Record<string, unknown> };
-  return {
-    ok: true,
-    status: 200,
-    doc: parseFirestoreDoc(parsed),
-    rawFields: parsed.fields || {},
-    authTokenUsed: tokenUsed,
-    usedServiceAccount,
-    serviceAccountConfigured,
-    serviceAccountError,
-  };
-}
-
-async function commitFirestoreWriteWithAdminFallback(params: {
-  commitEndpoint: string;
-  bodyJson: string;
-  callerToken: string;
-}): Promise<{
-  ok: boolean;
-  status: number;
-  rawText: string;
-  authTokenUsed: string;
-  usedServiceAccount: boolean;
-  serviceAccountConfigured: boolean;
-  serviceAccountError?: string;
-}> {
-  let resp = await fetch(params.commitEndpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${params.callerToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: params.bodyJson,
-  });
-  let rawText = await resp.text();
-  let tokenUsed = params.callerToken;
-  let usedServiceAccount = false;
-  let serviceAccountConfigured = hasConfiguredServerServiceAccount();
-  let serviceAccountError: string | undefined;
-
-  if (resp.status === 403) {
-    const sa = await getOptionalServerFirestoreAccessToken();
-    serviceAccountConfigured = sa.configured;
-    serviceAccountError = sa.error;
-    if (sa.token) {
-      tokenUsed = sa.token;
-      usedServiceAccount = true;
-      resp = await fetch(params.commitEndpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${sa.token}`,
-          'Content-Type': 'application/json',
-        },
-        body: params.bodyJson,
-      });
-      rawText = await resp.text();
-    }
-  }
-
-  return {
-    ok: resp.ok,
-    status: resp.status,
-    rawText,
-    authTokenUsed: tokenUsed,
-    usedServiceAccount,
-    serviceAccountConfigured,
-    serviceAccountError,
   };
 }
 
@@ -498,36 +760,37 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
   const caller = await authenticateAndLog(req, res, 'get', productId);
   if (!caller) return;
 
-  const target = getFirestoreBaseUrl();
+  const target = getFirestoreTargetConfig();
   if (!target.valid) {
     res.status(500).json({
       success: false,
       error: target.configError || 'Firebase configuration invalid on the server.',
-      code: 'FIREBASE_CONFIG_INVALID',
+      code: target.projectId ? 'FIREBASE_CONFIG_INVALID' : 'FIREBASE_CONFIG_MISSING',
     });
     return;
   }
 
   try {
-    const result = await fetchProductDocFromFirestore(productId, caller.idToken, {
-      allowServiceAccountFallback: true,
-    });
-    if (!result.ok || !result.doc) {
-      if (result.status === 404) {
+    const result = await activeAdminProductStore.getProduct({ productId, target });
+    if (result.ok === false) {
+      if (result.status === 404 && result.code === 'PRODUCT_NOT_FOUND') {
         res.status(404).json({ success: false, error: 'Product not found.', code: 'PRODUCT_NOT_FOUND' });
         return;
       }
-      const failure = buildAdminFirestoreFailurePayload({
-        stage: 'get',
+      const failure = buildAdminSdkFailurePayload({
+        stage: result.stage,
         actionVerb: 'reading',
-        httpStatus: result.status,
-        rawResponseText: result.rawText || result.error || '',
+        status: result.status,
+        code: result.code,
+        firestoreStatus: result.firestoreStatus,
+        rawMessage: result.error,
         projectId: target.projectId,
-        databaseId: target.dbId,
+        databaseId: target.databaseId,
         docPath: `products/${productId}`,
         caller,
         serviceAccountConfigured: result.serviceAccountConfigured,
-        serviceAccountError: result.serviceAccountError,
+        serviceAccountSource: result.serviceAccountSource,
+        serviceAccountEmail: result.serviceAccountEmail,
       });
       res.status(failure.status).json({
         success: false,
@@ -537,7 +800,7 @@ export async function handleGetAdminProduct(req: Request, res: Response): Promis
       });
       return;
     }
-    res.json({ success: true, id: productId, product: result.doc });
+    res.json({ success: true, id: productId, product: result.product });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[PRODUCT_SAVE_ERROR]', JSON.stringify({ action: 'get', productId, error: msg }));
@@ -561,7 +824,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     return;
   }
 
-  const target = getFirestoreBaseUrl();
+  const target = getFirestoreTargetConfig();
   if (!target.valid) {
     res.status(500).json({
       success: false,
@@ -576,7 +839,6 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
     const cleanPayload = sanitizeProductPayload(productRaw, 'create');
 
-    // Enforce server-authoritative owner & initial counters
     cleanPayload.createdBy = caller.uid;
     if (cleanPayload.salesCount === undefined) cleanPayload.salesCount = 0;
     if (cleanPayload.viewsCount === undefined) cleanPayload.viewsCount = 0;
@@ -611,72 +873,54 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
     }
 
     const newProductId = generateFirestoreDocId();
-    const { baseUrl, dbPath, projectId, dbId } = target;
-    const docName = `${dbPath}/documents/products/${newProductId}`;
-    const fields: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(cleanPayload)) {
-      fields[k] = toFirestoreValue(v);
-    }
-
     console.info(
-      '[PRODUCT_SAVE] FIRESTORE_WRITE',
+      '[PRODUCT_SAVE] FIRESTORE_ADMIN_WRITE',
       JSON.stringify({
         action: 'create',
-        projectId,
-        databaseId: dbId,
+        projectId: target.projectId,
+        databaseId: target.databaseId,
         docPath: `products/${newProductId}`,
-        fieldCount: Object.keys(fields).length,
+        fieldCount: Object.keys(cleanPayload).length,
       })
     );
 
-    const updateTransforms = [
-      { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-      { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-    ];
-    const commitEndpoint = `${baseUrl}/documents:commit`;
-    const commitBodyJson = JSON.stringify({
-      writes: [
-        {
-          update: { name: docName, fields },
-          currentDocument: { exists: false },
-          updateTransforms,
-        },
-      ],
+    const writeResult = await activeAdminProductStore.createProduct({
+      productId: newProductId,
+      cleanPayload,
+      target,
     });
 
-    const commitOutcome = await commitFirestoreWriteWithAdminFallback({
-      commitEndpoint,
-      bodyJson: commitBodyJson,
-      callerToken: caller.idToken,
-    });
-
-    if (!commitOutcome.ok) {
-      const diagnostics = toSafeTokenDiagnostics(caller);
-      const failure = buildAdminFirestoreFailurePayload({
-        stage: 'commit',
+    if (writeResult.ok === false) {
+      const failure = buildAdminSdkFailurePayload({
+        stage: writeResult.stage,
         actionVerb: 'saving',
-        httpStatus: commitOutcome.status,
-        rawResponseText: commitOutcome.rawText,
-        projectId,
-        databaseId: dbId,
+        status: writeResult.status,
+        code: writeResult.code,
+        firestoreStatus: writeResult.firestoreStatus,
+        rawMessage: writeResult.error,
+        projectId: target.projectId,
+        databaseId: target.databaseId,
         docPath: `products/${newProductId}`,
         caller,
-        serviceAccountConfigured: commitOutcome.serviceAccountConfigured,
-        serviceAccountError: commitOutcome.serviceAccountError,
+        serviceAccountConfigured: writeResult.serviceAccountConfigured,
+        serviceAccountSource: writeResult.serviceAccountSource,
+        serviceAccountEmail: writeResult.serviceAccountEmail,
       });
+
       const writeDiagnostics: SafeWriteDiagnostics = {
         timestamp: new Date().toISOString(),
         action: 'create',
         productId: newProductId,
-        projectId,
-        databaseId: dbId,
-        restEndpoint: commitEndpoint,
+        projectId: target.projectId,
+        databaseId: target.databaseId,
         docPath: `products/${newProductId}`,
-        fieldCount: Object.keys(fields).length,
-        fieldSummary: summarizeFirestoreFields(fields),
-        updateTransforms,
-        firestoreError: failure.firestoreError,
-        tokenClaims: diagnostics,
+        adminSdkMode: 'firebase-admin-sdk',
+        fieldCount: Object.keys(cleanPayload).length,
+        fieldSummary: summarizePlainFields(cleanPayload),
+        errorCode: failure.code,
+        firestoreStatus: writeResult.firestoreStatus,
+        errorMessage: writeResult.error,
+        tokenClaims: toSafeTokenDiagnostics(caller),
       };
       recordWriteDiagnostic(writeDiagnostics);
       console.error(
@@ -699,49 +943,10 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
       return;
     }
 
-    if (commitOutcome.usedServiceAccount) {
-      console.info(
-        '[PRODUCT_SAVE] SERVICE_ACCOUNT_FALLBACK_USED',
-        JSON.stringify({ action: 'create', productId: newProductId, actorEmail: caller.email })
-      );
-    }
-
-    // Read-after-write verification using whichever verified auth token succeeded
-    const verify = await fetchProductDocFromFirestore(newProductId, commitOutcome.authTokenUsed, {
-      allowServiceAccountFallback: true,
-    });
-    if (!verify.ok || !verify.doc) {
-      console.error(
-        '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action: 'create_verify', productId: newProductId, detail: verify.error })
-      );
-      res.status(500).json({
-        success: false,
-        error: `Product write succeeded but read-back verification failed: ${verify.error || 'Unknown read error.'}`,
-        code: 'READ_AFTER_WRITE_FAILED',
-        errorDetails: {
-          stage: 'read_back',
-          httpStatus: verify.status || 500,
-          firestoreMessage: verify.error || 'Product write did not verify on read-back.',
-          projectId,
-          databaseId: dbId,
-          docPath: `products/${newProductId}`,
-          actorEmail: caller.email,
-          actorUid: caller.uid,
-          emailVerified: caller.emailVerified,
-          adminRole: caller.adminRole || (caller.isMainAdmin ? 'main_admin' : 'secondary_admin'),
-          serviceAccountConfigured: verify.serviceAccountConfigured,
-          fallbackEligible: false,
-          hint: 'Product document may have been written; check Firestore console or retry refresh.',
-        },
-      });
-      return;
-    }
-
     const responseBody = {
       success: true,
       id: newProductId,
-      product: verify.doc,
+      product: writeResult.product,
     };
 
     if (scopedIdempotencyKey) {
@@ -750,17 +955,17 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
 
     console.info(
       '[PRODUCT_SAVE] SUCCESS',
-      JSON.stringify({ action: 'create', productId: newProductId, code: verify.doc.code })
+      JSON.stringify({ action: 'create', productId: newProductId, code: writeResult.product.code })
     );
     void recordServerAdminAudit({
       idToken: caller.idToken,
       action: 'product_create',
       caller,
       targetPath: `products/${newProductId}`,
-      summary: `Created product ${String(verify.doc.code || newProductId)} (PKR ${String(verify.doc.retailPrice ?? 0)}, stock ${String(verify.doc.stockQuantity ?? 0)}).`,
+      summary: `Created product ${String(writeResult.product.code || newProductId)} (PKR ${String(writeResult.product.retailPrice ?? 0)}, stock ${String(writeResult.product.stockQuantity ?? 0)}).`,
       result: 'success',
     });
-    const anomalyCreate = detectUnusualProductMutation({ nextProduct: verify.doc });
+    const anomalyCreate = detectUnusualProductMutation({ nextProduct: writeResult.product });
     if (anomalyCreate.suspicious) {
       void defaultSecurityMonitoring.raiseAlert({
         triggerType: 'unusual_price_or_stock_change',
@@ -768,7 +973,7 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
         actorUid: caller.uid,
         actorEmail: caller.email,
         targetPath: `products/${newProductId}`,
-        summary: `Unusual price/stock detected on created product ${String(verify.doc.code || newProductId)}: ${anomalyCreate.reasons.join(' ')}`,
+        summary: `Unusual price/stock detected on created product ${String(writeResult.product.code || newProductId)}: ${anomalyCreate.reasons.join(' ')}`,
         idToken: caller.idToken,
       });
     }
@@ -808,7 +1013,7 @@ async function performProductUpdate(
     return;
   }
 
-  const target = getFirestoreBaseUrl();
+  const target = getFirestoreTargetConfig();
   if (!target.valid) {
     res.status(500).json({
       success: false,
@@ -819,11 +1024,35 @@ async function performProductUpdate(
   }
 
   try {
-    const existingRead = await fetchProductDocFromFirestore(productId, caller.idToken, {
-      allowServiceAccountFallback: true,
+    const rawBody = isPlainObject(req.body) ? req.body : {};
+    const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
+    const patchOverrides = buildOverrides ? buildOverrides(caller) : undefined;
+    const cleanPatch = sanitizeProductPayload(productRaw, 'update');
+    delete cleanPatch.createdBy;
+    if (patchOverrides) {
+      Object.assign(cleanPatch, patchOverrides);
+    }
+
+    console.info(
+      '[PRODUCT_SAVE] FIRESTORE_ADMIN_WRITE',
+      JSON.stringify({
+        action,
+        projectId: target.projectId,
+        databaseId: target.databaseId,
+        docPath: `products/${productId}`,
+        patchFieldCount: Object.keys(cleanPatch).length,
+      })
+    );
+
+    const writeResult = await activeAdminProductStore.updateProduct({
+      productId,
+      callerUid: caller.uid,
+      patch: cleanPatch,
+      target,
     });
-    if (!existingRead.ok || !existingRead.doc) {
-      if (existingRead.status === 404) {
+
+    if (writeResult.ok === false) {
+      if (writeResult.status === 404 && writeResult.code === 'PRODUCT_NOT_FOUND') {
         res.status(404).json({
           success: false,
           error: 'Product not found.',
@@ -831,198 +1060,48 @@ async function performProductUpdate(
         });
         return;
       }
+      if (writeResult.status === 400) {
+        res.status(400).json({
+          success: false,
+          error: writeResult.error,
+          code: writeResult.code || 'INVALID_PRODUCT_PAYLOAD',
+          ...(writeResult.failedField ? { failedField: writeResult.failedField } : {}),
+        });
+        return;
+      }
+
       const actionVerb =
         action === 'publish' ? 'publishing' : action === 'approve' ? 'approving' : 'updating';
-      const failure = buildAdminFirestoreFailurePayload({
-        stage: 'preread',
+      const failure = buildAdminSdkFailurePayload({
+        stage: writeResult.stage,
         actionVerb,
-        httpStatus: existingRead.status,
-        rawResponseText: existingRead.rawText || existingRead.error || '',
+        status: writeResult.status,
+        code: writeResult.code,
+        firestoreStatus: writeResult.firestoreStatus,
+        rawMessage: writeResult.error,
         projectId: target.projectId,
-        databaseId: target.dbId,
+        databaseId: target.databaseId,
         docPath: `products/${productId}`,
         caller,
-        serviceAccountConfigured: existingRead.serviceAccountConfigured,
-        serviceAccountError: existingRead.serviceAccountError,
+        serviceAccountConfigured: writeResult.serviceAccountConfigured,
+        serviceAccountSource: writeResult.serviceAccountSource,
+        serviceAccountEmail: writeResult.serviceAccountEmail,
       });
-      const diagnostics = toSafeTokenDiagnostics(caller);
-      console.error(
-        '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({
-          action,
-          productId,
-          status: failure.status,
-          code: failure.code,
-          errorDetails: failure.errorDetails,
-          diagnostics,
-        })
-      );
-      res.status(failure.status).json({
-        success: false,
-        error: failure.error,
-        code: failure.code,
-        errorDetails: failure.errorDetails,
-      });
-      return;
-    }
 
-    const rawBody = isPlainObject(req.body) ? req.body : {};
-    const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
-    const patchOverrides = buildOverrides ? buildOverrides(caller) : undefined;
-    const cleanPatch = sanitizeProductPayload(productRaw, 'update');
-    // Preserve original createdBy on existing documents; never let a partial patch spoof creator
-    delete cleanPatch.createdBy;
-    if (patchOverrides) {
-      Object.assign(cleanPatch, patchOverrides);
-    }
-
-    const existingDoc = existingRead.doc;
-    const hasValidCreatedAtTimestamp = Boolean(
-      existingRead.rawFields?.createdAt &&
-        isPlainObject(existingRead.rawFields.createdAt) &&
-        typeof (existingRead.rawFields.createdAt as Record<string, unknown>).timestampValue === 'string'
-    );
-
-    const mergedCandidate: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(existingDoc)) {
-      if (k !== 'id' && k !== 'createdAt' && k !== 'updatedAt' && PRODUCT_ALLOWED_FIELDS.has(k) && v !== null) {
-        mergedCandidate[k] = v;
-      }
-    }
-    Object.assign(mergedCandidate, cleanPatch);
-
-    // Repair legacy docs that lacked a boolean published or createdBy value without altering published=true
-    if (mergedCandidate.published === undefined) {
-      mergedCandidate.published = false;
-    }
-    if (!mergedCandidate.createdBy) {
-      mergedCandidate.createdBy = caller.uid;
-    }
-
-    const existingHasCategory =
-      'productCategory' in existingDoc &&
-      existingDoc.productCategory !== undefined &&
-      existingDoc.productCategory !== null &&
-      existingDoc.productCategory !== '';
-
-    const validation = validateProductPayload(mergedCandidate, true, existingHasCategory);
-    console.info(
-      '[PRODUCT_SAVE] PAYLOAD_VALIDATION',
-      JSON.stringify({
-        action,
-        productId,
-        valid: validation.valid,
-        failedField: validation.failedField || null,
-        code: validation.code || null,
-      })
-    );
-
-    if (!validation.valid) {
-      res.status(400).json({
-        success: false,
-        error: validation.message,
-        code: validation.code || 'INVALID_PRODUCT_PAYLOAD',
-        failedField: validation.failedField,
-      });
-      return;
-    }
-
-    // Build complete valid field map so legacy disallowed keys or null values get cleaned atomically
-    const fields: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(mergedCandidate)) {
-      if (k === 'createdAt' || k === 'updatedAt') continue;
-      fields[k] = toFirestoreValue(v);
-    }
-
-    const updateMaskPaths = Object.keys(fields);
-    const updateTransforms: Array<{ fieldPath: string; setToServerValue: string }> = [
-      { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-    ];
-    // Preserve immutable existing createdAt by omitting it from fields & updateMask when already a valid timestamp;
-    // only backfill createdAt via server REQUEST_TIME on legacy documents lacking a timestamp createdAt.
-    if (!hasValidCreatedAtTimestamp) {
-      updateTransforms.push({ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' });
-    }
-
-    // Explicitly strip any legacy disallowed fields or null-valued fields from the Firestore doc via updateMask
-    for (const existingKey of Object.keys(existingDoc)) {
-      if (
-        existingKey !== 'id' &&
-        existingKey !== 'createdAt' &&
-        existingKey !== 'updatedAt' &&
-        (!PRODUCT_ALLOWED_FIELDS.has(existingKey) || existingDoc[existingKey] === null)
-      ) {
-        if (!(existingKey in fields)) {
-          updateMaskPaths.push(existingKey);
-        }
-      }
-    }
-
-    const { baseUrl, dbPath, projectId, dbId } = target;
-    const docName = `${dbPath}/documents/products/${productId}`;
-
-    console.info(
-      '[PRODUCT_SAVE] FIRESTORE_WRITE',
-      JSON.stringify({
-        action,
-        projectId,
-        databaseId: dbId,
-        docPath: `products/${productId}`,
-        updateFieldCount: updateMaskPaths.length,
-        backfillingCreatedAt: !hasValidCreatedAtTimestamp,
-      })
-    );
-
-    const uniqueMaskPaths = Array.from(new Set(updateMaskPaths));
-    const commitEndpoint = `${baseUrl}/documents:commit`;
-    const commitBodyJson = JSON.stringify({
-      writes: [
-        {
-          update: { name: docName, fields },
-          currentDocument: { exists: true },
-          updateMask: { fieldPaths: uniqueMaskPaths },
-          updateTransforms,
-        },
-      ],
-    });
-
-    const commitOutcome = await commitFirestoreWriteWithAdminFallback({
-      commitEndpoint,
-      bodyJson: commitBodyJson,
-      callerToken: existingRead.authTokenUsed,
-    });
-
-    if (!commitOutcome.ok) {
-      const diagnostics = toSafeTokenDiagnostics(caller);
-      const actionVerb =
-        action === 'publish' ? 'publishing' : action === 'approve' ? 'approving' : 'updating';
-      const failure = buildAdminFirestoreFailurePayload({
-        stage: 'commit',
-        actionVerb,
-        httpStatus: commitOutcome.status,
-        rawResponseText: commitOutcome.rawText,
-        projectId,
-        databaseId: dbId,
-        docPath: `products/${productId}`,
-        caller,
-        serviceAccountConfigured: commitOutcome.serviceAccountConfigured,
-        serviceAccountError: commitOutcome.serviceAccountError,
-      });
       const writeDiagnostics: SafeWriteDiagnostics = {
         timestamp: new Date().toISOString(),
         action,
         productId,
-        projectId,
-        databaseId: dbId,
-        restEndpoint: commitEndpoint,
+        projectId: target.projectId,
+        databaseId: target.databaseId,
         docPath: `products/${productId}`,
-        fieldCount: Object.keys(fields).length,
-        fieldSummary: summarizeFirestoreFields(fields),
-        updateTransforms,
-        updateMaskFieldPaths: uniqueMaskPaths,
-        backfillingCreatedAt: !hasValidCreatedAtTimestamp,
-        firestoreError: failure.firestoreError,
-        tokenClaims: diagnostics,
+        adminSdkMode: 'firebase-admin-sdk',
+        fieldCount: Object.keys(cleanPatch).length,
+        fieldSummary: summarizePlainFields(cleanPatch),
+        errorCode: failure.code,
+        firestoreStatus: writeResult.firestoreStatus,
+        errorMessage: writeResult.error,
+        tokenClaims: toSafeTokenDiagnostics(caller),
       };
       recordWriteDiagnostic(writeDiagnostics);
       console.error(
@@ -1045,48 +1124,10 @@ async function performProductUpdate(
       return;
     }
 
-    if (commitOutcome.usedServiceAccount) {
-      console.info(
-        '[PRODUCT_SAVE] SERVICE_ACCOUNT_FALLBACK_USED',
-        JSON.stringify({ action, productId, actorEmail: caller.email })
-      );
-    }
-
-    const verify = await fetchProductDocFromFirestore(productId, commitOutcome.authTokenUsed, {
-      allowServiceAccountFallback: true,
-    });
-    if (!verify.ok || !verify.doc) {
-      console.error(
-        '[PRODUCT_SAVE_ERROR]',
-        JSON.stringify({ action: `${action}_verify`, productId, detail: verify.error })
-      );
-      res.status(500).json({
-        success: false,
-        error: `Product update succeeded but read-back verification failed: ${verify.error || 'Unknown read error.'}`,
-        code: 'READ_AFTER_WRITE_FAILED',
-        errorDetails: {
-          stage: 'read_back',
-          httpStatus: verify.status || 500,
-          firestoreMessage: verify.error || 'Product update did not verify on read-back.',
-          projectId,
-          databaseId: dbId,
-          docPath: `products/${productId}`,
-          actorEmail: caller.email,
-          actorUid: caller.uid,
-          emailVerified: caller.emailVerified,
-          adminRole: caller.adminRole || (caller.isMainAdmin ? 'main_admin' : 'secondary_admin'),
-          serviceAccountConfigured: verify.serviceAccountConfigured,
-          fallbackEligible: false,
-          hint: 'Product document may have been updated; refresh catalog to verify.',
-        },
-      });
-      return;
-    }
-
     const responseBody = {
       success: true,
       id: productId,
-      product: verify.doc,
+      product: writeResult.product,
     };
 
     if (scopedIdempotencyKey) {
@@ -1095,19 +1136,24 @@ async function performProductUpdate(
 
     console.info(
       '[PRODUCT_SAVE] SUCCESS',
-      JSON.stringify({ action, productId, published: verify.doc.published, approvalStatus: verify.doc.approvalStatus })
+      JSON.stringify({
+        action,
+        productId,
+        published: writeResult.product.published,
+        approvalStatus: writeResult.product.approvalStatus,
+      })
     );
     void recordServerAdminAudit({
       idToken: caller.idToken,
       action: `product_${action}`,
       caller,
       targetPath: `products/${productId}`,
-      summary: `Product ${String(verify.doc.code || productId)} ${action}d (PKR ${String(verify.doc.retailPrice ?? 0)}, stock ${String(verify.doc.stockQuantity ?? 0)}, published=${String(verify.doc.published)}).`,
+      summary: `Product ${String(writeResult.product.code || productId)} ${action}d (PKR ${String(writeResult.product.retailPrice ?? 0)}, stock ${String(writeResult.product.stockQuantity ?? 0)}, published=${String(writeResult.product.published)}).`,
       result: 'success',
     });
     const anomalyUpdate = detectUnusualProductMutation({
-      existingProduct: existingDoc,
-      nextProduct: verify.doc,
+      existingProduct: writeResult.previousProduct,
+      nextProduct: writeResult.product,
     });
     if (anomalyUpdate.suspicious) {
       void defaultSecurityMonitoring.raiseAlert({
@@ -1116,7 +1162,7 @@ async function performProductUpdate(
         actorUid: caller.uid,
         actorEmail: caller.email,
         targetPath: `products/${productId}`,
-        summary: `Unusual price/stock change on product ${String(verify.doc.code || productId)}: ${anomalyUpdate.reasons.join(' ')}`,
+        summary: `Unusual price/stock change on product ${String(writeResult.product.code || productId)}: ${anomalyUpdate.reasons.join(' ')}`,
         idToken: caller.idToken,
       });
     }
@@ -1185,7 +1231,7 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
     return;
   }
 
-  const target = getFirestoreBaseUrl();
+  const target = getFirestoreTargetConfig();
   if (!target.valid) {
     res.status(500).json({
       success: false,
@@ -1196,52 +1242,30 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
   }
 
   try {
-    const url = `${target.baseUrl}/documents/products/${encodeURIComponent(productId)}`;
-    let delResp = await fetch(url, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${caller.idToken}`,
-      },
-    });
-    let serviceAccountConfigured = hasConfiguredServerServiceAccount();
-    let serviceAccountError: string | undefined;
-
-    if (delResp.status === 403) {
-      const sa = await getOptionalServerFirestoreAccessToken();
-      serviceAccountConfigured = sa.configured;
-      serviceAccountError = sa.error;
-      if (sa.token) {
-        delResp = await fetch(url, {
-          method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${sa.token}`,
-          },
+    const deleteResult = await activeAdminProductStore.deleteProduct({ productId, target });
+    if (deleteResult.ok === false) {
+      if (deleteResult.status === 404 && deleteResult.code === 'PRODUCT_NOT_FOUND') {
+        res.status(404).json({
+          success: false,
+          error: 'Product document not found.',
+          code: 'PRODUCT_NOT_FOUND',
         });
+        return;
       }
-    }
-
-    if (delResp.status === 404) {
-      res.status(404).json({
-        success: false,
-        error: 'Product document not found.',
-        code: 'PRODUCT_NOT_FOUND',
-      });
-      return;
-    }
-
-    if (!delResp.ok) {
-      const rawText = await delResp.text();
-      const failure = buildAdminFirestoreFailurePayload({
-        stage: 'delete',
+      const failure = buildAdminSdkFailurePayload({
+        stage: deleteResult.stage,
         actionVerb: 'deleting',
-        httpStatus: delResp.status,
-        rawResponseText: rawText,
+        status: deleteResult.status,
+        code: deleteResult.code,
+        firestoreStatus: deleteResult.firestoreStatus,
+        rawMessage: deleteResult.error,
         projectId: target.projectId,
-        databaseId: target.dbId,
+        databaseId: target.databaseId,
         docPath: `products/${productId}`,
         caller,
-        serviceAccountConfigured,
-        serviceAccountError,
+        serviceAccountConfigured: deleteResult.serviceAccountConfigured,
+        serviceAccountSource: deleteResult.serviceAccountSource,
+        serviceAccountEmail: deleteResult.serviceAccountEmail,
       });
       console.error(
         '[PRODUCT_SAVE_ERROR]',
@@ -1282,17 +1306,32 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
 export async function handleGetAdminProductDiagnostics(req: Request, res: Response): Promise<void> {
   const caller = await authenticateAndLog(req, res, 'diagnostics');
   if (!caller) return;
-  const target = getFirestoreBaseUrl();
+  const target = getFirestoreTargetConfig();
+  const saParse = parseAdminServiceAccountFromEnv(target.projectId);
+  const serviceAccountSummary =
+    saParse.configured === false
+      ? {
+          serviceAccountStatus: saParse.code,
+          serviceAccountError: saParse.error,
+        }
+      : {
+          serviceAccountStatus: 'configured',
+          serviceAccountSource: saParse.account.source,
+          serviceAccountClientEmail: saParse.account.clientEmail,
+          serviceAccountProjectId: saParse.account.projectId,
+        };
+
   res.json({
     success: true,
+    adminSdkMode: 'firebase-admin-sdk',
     target: {
       valid: target.valid,
       projectId: target.projectId,
-      databaseId: target.dbId,
+      databaseId: target.databaseId,
       dbPath: target.dbPath,
-      restBaseUrl: target.baseUrl,
       productCollectionPath: target.dbPath ? `${target.dbPath}/documents/products` : '',
       serviceAccountConfigured: hasConfiguredServerServiceAccount(),
+      ...serviceAccountSummary,
       ...(target.configError ? { configError: target.configError } : {}),
     },
     tokenClaims: toSafeTokenDiagnostics(caller),

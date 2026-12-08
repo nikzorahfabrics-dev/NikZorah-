@@ -7,7 +7,13 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 
 import { createApiApp } from '../server/app.js';
-import { firebaseConfig } from '../server/aiProductAssistant.js';
+import { firebaseConfig, type FirestoreTargetConfig } from '../server/aiProductAssistant.js';
+import {
+  setAdminProductStoreForTests,
+  validateProductPayload as serverValidateProductPayload,
+  type AdminProductStore,
+} from '../server/adminProducts.js';
+import { PRODUCT_ALLOWED_FIELDS } from '../shared/productSchema.js';
 import { PRIMARY_ADMIN_EMAIL } from '../shared/businessPolicy.js';
 import {
   MAX_PRODUCT_IMAGES,
@@ -122,10 +128,116 @@ test('NikZorah 50-Image Product Upload Enhancement Suite (All 11 Verification Sc
   firebaseConfig.projectId = projectId;
   firebaseConfig.firestoreDatabaseId = dbId;
 
-  const firestoreDocs = new Map<string, { name: string; fields: Record<string, unknown> }>();
+  const memProducts = new Map<string, Record<string, unknown>>();
   const originalFetch = globalThis.fetch;
 
   const uploadedCleanupPaths: string[] = [];
+
+  const mockAdminStore: AdminProductStore = {
+    async getProduct({ productId }) {
+      const rec = memProducts.get(productId);
+      if (!rec) {
+        return {
+          ok: false,
+          stage: 'get',
+          status: 404,
+          code: 'PRODUCT_NOT_FOUND',
+          firestoreStatus: 'NOT_FOUND',
+          error: 'Product not found.',
+          serviceAccountConfigured: true,
+        };
+      }
+      return {
+        ok: true,
+        product: { ...rec },
+        hasValidCreatedAtTimestamp: true,
+      };
+    },
+    async createProduct({ productId, cleanPayload, target }: { productId: string; cleanPayload: Record<string, unknown>; target: FirestoreTargetConfig }) {
+      assert.equal(target.projectId, projectId);
+      assert.equal(target.databaseId, dbId);
+      const nowIso = new Date().toISOString();
+      const docData: Record<string, unknown> = {
+        ...cleanPayload,
+        id: productId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      memProducts.set(productId, docData);
+      return { ok: true, product: { ...docData } };
+    },
+    async updateProduct({ productId, callerUid, patch, target }) {
+      assert.equal(target.projectId, projectId);
+      assert.equal(target.databaseId, dbId);
+      const existing = memProducts.get(productId);
+      if (!existing) {
+        return {
+          ok: false,
+          stage: 'preread',
+          status: 404,
+          code: 'PRODUCT_NOT_FOUND',
+          firestoreStatus: 'NOT_FOUND',
+          error: 'Product not found.',
+          serviceAccountConfigured: true,
+        };
+      }
+      const patchCopy: Record<string, unknown> = { ...patch };
+      delete patchCopy.createdBy;
+      delete patchCopy.createdAt;
+      delete patchCopy.updatedAt;
+      const merged: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(existing)) {
+        if (k !== 'id' && k !== 'createdAt' && k !== 'updatedAt' && PRODUCT_ALLOWED_FIELDS.has(k) && v !== null) {
+          merged[k] = v;
+        }
+      }
+      Object.assign(merged, patchCopy);
+      if (merged.published === undefined) merged.published = false;
+      if (!merged.createdBy) merged.createdBy = callerUid;
+      const existingHasCat = Boolean(existing.productCategory);
+      const validation = serverValidateProductPayload(merged, true, existingHasCat);
+      if (!validation.valid) {
+        return {
+          ok: false,
+          stage: 'preread',
+          status: 400,
+          code: validation.code || 'INVALID_PRODUCT_PAYLOAD',
+          failedField: validation.failedField,
+          error: validation.message || 'Invalid product payload.',
+          serviceAccountConfigured: true,
+        };
+      }
+      const nowIso = new Date().toISOString();
+      const nextDoc: Record<string, unknown> = {
+        ...merged,
+        id: productId,
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      memProducts.set(productId, nextDoc);
+      return {
+        ok: true,
+        previousProduct: { ...existing },
+        product: { ...nextDoc },
+      };
+    },
+    async deleteProduct({ productId }) {
+      if (!memProducts.has(productId)) {
+        return {
+          ok: false,
+          stage: 'preread',
+          status: 404,
+          code: 'PRODUCT_NOT_FOUND',
+          firestoreStatus: 'NOT_FOUND',
+          error: 'Product document not found.',
+          serviceAccountConfigured: true,
+        };
+      }
+      memProducts.delete(productId);
+      return { ok: true };
+    },
+  };
+  setAdminProductStoreForTests(mockAdminStore);
 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -134,70 +246,6 @@ test('NikZorah 50-Image Product Upload Enhancement Suite (All 11 Verification Sc
         status: 200,
         headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=3600' },
       });
-    }
-    if (rawUrl.startsWith('https://firestore.googleapis.com/v1/')) {
-      const marker = '/documents';
-      const idx = rawUrl.indexOf(marker);
-      const tail = idx >= 0 ? rawUrl.slice(idx + marker.length) : '';
-      const method = (init?.method || 'GET').toUpperCase();
-
-      if (method === 'POST' && tail === ':commit') {
-        const body = JSON.parse(String(init?.body || '{}')) as {
-          writes?: Array<{
-            update?: { name: string; fields?: Record<string, unknown> };
-            currentDocument?: { exists?: boolean };
-            updateMask?: { fieldPaths?: string[] };
-            updateTransforms?: Array<{ fieldPath: string; setToServerValue?: string }>;
-          }>;
-        };
-        const nowIso = new Date().toISOString();
-        for (const w of body.writes || []) {
-          if (!w.update?.name) continue;
-          const docName = w.update.name;
-          const existing = firestoreDocs.get(docName);
-          if (w.currentDocument?.exists === false && existing) {
-            return new Response(JSON.stringify({ error: { code: 409, message: 'Already exists' } }), { status: 409 });
-          }
-          if (w.currentDocument?.exists === true && !existing) {
-            return new Response(JSON.stringify({ error: { code: 404, message: 'Not found' } }), { status: 404 });
-          }
-          const nextFields: Record<string, unknown> = existing ? { ...existing.fields } : {};
-          const incoming = w.update.fields || {};
-          if (w.updateMask?.fieldPaths && existing) {
-            for (const fp of w.updateMask.fieldPaths) {
-              if (fp in incoming) nextFields[fp] = incoming[fp];
-              else delete nextFields[fp];
-            }
-          } else {
-            Object.assign(nextFields, incoming);
-          }
-          for (const tr of w.updateTransforms || []) {
-            if (tr.setToServerValue === 'REQUEST_TIME') {
-              nextFields[tr.fieldPath] = { timestampValue: nowIso };
-            }
-          }
-          firestoreDocs.set(docName, { name: docName, fields: nextFields });
-        }
-        return new Response(JSON.stringify({ writeResults: [{ updateTime: nowIso }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-
-      if (method === 'GET' && tail.startsWith('/')) {
-        const docKey = decodeURIComponent(tail.slice(1).split('?')[0]);
-        const fullName = `projects/${projectId}/databases/${dbId}/documents/${docKey}`;
-        const rec = firestoreDocs.get(fullName);
-        if (!rec) {
-          return new Response(JSON.stringify({ error: { code: 404, message: 'Not found' } }), { status: 404 });
-        }
-        return new Response(JSON.stringify(rec), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     return originalFetch(input, init);
   }) as typeof fetch;
@@ -219,6 +267,7 @@ test('NikZorah 50-Image Product Upload Enhancement Suite (All 11 Verification Sc
   });
 
   t.after(async () => {
+    setAdminProductStoreForTests(null);
     globalThis.fetch = originalFetch;
     firebaseConfig.projectId = originalProjectId;
     firebaseConfig.firestoreDatabaseId = originalDbId;

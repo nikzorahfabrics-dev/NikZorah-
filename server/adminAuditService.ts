@@ -13,6 +13,7 @@ import {
   verifyRecentAdminReauth,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
+import { FieldValue, getAdminFirebaseServices } from './firebaseAdmin.js';
 import { extractClientIp } from './securityMiddleware.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
 
@@ -105,7 +106,34 @@ export async function recordServerAdminAudit(params: {
   result?: 'success' | 'denied' | 'error';
   correlationId?: string;
 }): Promise<boolean> {
-  if (!firebaseConfig.projectId || !params.idToken) return false;
+  if (!firebaseConfig.projectId) return false;
+
+  if (!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const logId = generateId('admaudit');
+        await services.firestore.collection('adminAuditLogs').doc(logId).create({
+          action: String(params.action || 'admin_event').slice(0, 80),
+          actorEmail: String(params.caller.email || '').slice(0, 200),
+          actorUid: String(params.caller.uid || '').slice(0, 128),
+          targetEmail: String(params.targetEmail || '').slice(0, 200),
+          targetPath: String(params.targetPath || '').slice(0, 200),
+          summary: sanitizeAuditSummary(params.summary, 480),
+          result: params.result || 'success',
+          correlationId: String(
+            params.correlationId || crypto.randomBytes(6).toString('hex')
+          ).slice(0, 64),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return true;
+      } catch {
+        // Non-blocking audit logging; fall back to REST below if needed
+      }
+    }
+  }
+
+  if (!params.idToken) return false;
   const writeOp = buildServerAdminAuditWrite({
     action: params.action,
     actorUid: params.caller.uid,

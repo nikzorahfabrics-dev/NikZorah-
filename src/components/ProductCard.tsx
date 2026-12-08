@@ -3,6 +3,11 @@ import { Link } from 'react-router-dom';
 import { Bookmark, Eye, ShoppingBag, Star } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import {
+  extractFabricProductFacts,
+  getFabricImageAlt,
+  isFabricProduct,
+} from '../../shared/fabricsSeo';
+import {
   getLocalizedProductFullDesc,
   getLocalizedProductShortDesc,
   getLocalizedProductTitle,
@@ -57,7 +62,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   const { language, t, reviews, wishlistIds, toggleWishlist, addToCart, getEffectivePrice } = useApp();
   const isWishlisted = wishlistIds.includes(product.id);
   const pricing = getEffectivePrice(product);
+  const isFabric = isFabricProduct(product);
+  const fabricFacts = isFabric ? extractFabricProductFacts(product) : null;
   const title = getLocalizedProductTitle(product, language);
+  const primaryAlt = isFabric ? getFabricImageAlt(product, 0) : title;
+  const secondaryAlt = isFabric ? getFabricImageAlt(product, 1) : `${title} alternate view`;
   const shortOrFullDesc =
     getLocalizedProductShortDesc(product, language) || getLocalizedProductFullDesc(product, language);
   const mainOrgUrl = product.organizedImages?.find(
@@ -129,6 +138,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
   };
 
   if (layout === 'list') {
+    const subMetaLabel = isFabric
+      ? fabricFacts?.primaryFabric || product.fabric || product.categorySlug
+      : product.watchBrand || product.fabric || product.categorySlug;
+
     return (
       <article className="group flex flex-col sm:flex-row bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] rounded-xl overflow-hidden hover:shadow-md transition-all">
         <Link to={`/product/${product.id}`} className="relative sm:w-52 aspect-[3/4] sm:aspect-[3/4] bg-[#F4F2EE] dark:bg-[#1A222B] shrink-0 overflow-hidden">
@@ -136,7 +149,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
             src={primaryImage}
             srcSet={primarySrcSet}
             sizes="(max-width: 640px) 92vw, 208px"
-            alt={title}
+            alt={primaryAlt}
             showSkeleton
             className="w-full h-full object-contain bg-[#F8F9FB] dark:bg-[#1A222B]"
           />
@@ -149,9 +162,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
         <div className="p-4 flex-1 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              {[product.code, product.watchBrand || product.fabric || product.categorySlug].some(Boolean) && (
+              {[product.code, subMetaLabel].some(Boolean) && (
                 <p className="text-[11px] text-[#64748B] font-mono-tabular">
-                  {[product.code, product.watchBrand || product.fabric || product.categorySlug]
+                  {[product.code, subMetaLabel]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
@@ -221,7 +234,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
           src={primaryImage}
           srcSet={primarySrcSet}
           sizes="(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 280px"
-          alt={title}
+          alt={primaryAlt}
           fallbackLabel={title}
           showSkeleton
           className={`w-full h-full object-contain object-center bg-[#F8F9FB] dark:bg-[#1A222B] transition-transform duration-500 ${
@@ -233,7 +246,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onQuickView, 
             src={secondaryImage}
             srcSet={getProductImageSrcSet(product, secondaryOriginalUrl)}
             sizes="(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 280px"
-            alt={`${title} alternate view`}
+            alt={secondaryAlt}
             fallbackLabel={title}
             className="absolute inset-0 z-[2] w-full h-full object-contain object-center bg-[#F8F9FB] dark:bg-[#1A222B] opacity-0 pointer-events-none transition-all duration-500 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-hover:scale-[1.02]"
           />

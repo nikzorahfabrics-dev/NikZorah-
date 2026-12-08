@@ -1,5 +1,12 @@
 import type { Request, Response } from 'express';
 import {
+  FABRIC_COLLECTION_BY_SLUG,
+  type FabricProductLike,
+  getAvailableFabricCollections,
+  getFabricCollectionSeo,
+  isFabricProduct,
+} from '../shared/fabricsSeo.js';
+import {
   fromFirestoreValue,
   getFirestoreTargetConfig,
   getOptionalServerFirestoreAccessToken,
@@ -156,6 +163,14 @@ export function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function parseOptionalIsoDate(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
   const ms = Date.parse(raw);
@@ -165,8 +180,31 @@ function parseOptionalIsoDate(raw: unknown): string | undefined {
 
 export interface DynamicSitemapCatalogData {
   categorySlugs: string[];
+  fabricCollectionSlugs?: string[];
   products: Array<{ id: string; lastmod?: string }>;
 }
+
+const PRODUCT_SITEMAP_SELECT_FIELDS = [
+  'published',
+  'updatedAt',
+  'createdAt',
+  'productCategory',
+  'categorySlug',
+  'subcategorySlug',
+  'collectionSlug',
+  'brand',
+  'collectionName',
+  'fabric',
+  'shirtFabric',
+  'dupattaFabric',
+  'trouserFabric',
+  'pieceType',
+  'season',
+  'embroidery',
+  'nameEn',
+  'shortDescriptionEn',
+  'descriptionEn',
+];
 
 async function runFirestoreQueryForSitemap(
   collectionId: string,
@@ -256,7 +294,7 @@ async function runFirestoreQueryForSitemap(
 export async function fetchPublicCatalogForSitemap(): Promise<DynamicSitemapCatalogData> {
   const [catDocs, prodDocs] = await Promise.all([
     runFirestoreQueryForSitemap('categories', 'active', ['slug', 'active']),
-    runFirestoreQueryForSitemap('products', 'published', ['published', 'updatedAt', 'createdAt']),
+    runFirestoreQueryForSitemap('products', 'published', PRODUCT_SITEMAP_SELECT_FIELDS),
   ]);
 
   const categorySlugs: string[] = [];
@@ -271,6 +309,8 @@ export async function fetchPublicCatalogForSitemap(): Promise<DynamicSitemapCata
   }
 
   const products: Array<{ id: string; lastmod?: string }> = [];
+  const fabricProducts: FabricProductLike[] = [];
+
   for (const row of prodDocs) {
     if (row.fields.published !== true) continue;
     const lastmod =
@@ -280,9 +320,41 @@ export async function fetchPublicCatalogForSitemap(): Promise<DynamicSitemapCata
       id: row.docId,
       ...(lastmod ? { lastmod } : {}),
     });
+
+    const prodLike = {
+      id: row.docId,
+      nameEn: typeof row.fields.nameEn === 'string' ? row.fields.nameEn : '',
+      productCategory:
+        row.fields.productCategory === 'fabrics' || row.fields.productCategory === 'watches'
+          ? row.fields.productCategory
+          : undefined,
+      categorySlug: typeof row.fields.categorySlug === 'string' ? row.fields.categorySlug : '',
+      subcategorySlug: typeof row.fields.subcategorySlug === 'string' ? row.fields.subcategorySlug : '',
+      collectionSlug: typeof row.fields.collectionSlug === 'string' ? row.fields.collectionSlug : '',
+      brand: typeof row.fields.brand === 'string' ? row.fields.brand : '',
+      collectionName: typeof row.fields.collectionName === 'string' ? row.fields.collectionName : '',
+      fabric: typeof row.fields.fabric === 'string' ? row.fields.fabric : '',
+      shirtFabric: typeof row.fields.shirtFabric === 'string' ? row.fields.shirtFabric : '',
+      dupattaFabric: typeof row.fields.dupattaFabric === 'string' ? row.fields.dupattaFabric : '',
+      trouserFabric: typeof row.fields.trouserFabric === 'string' ? row.fields.trouserFabric : '',
+      pieceType: typeof row.fields.pieceType === 'string' ? row.fields.pieceType : '',
+      season: typeof row.fields.season === 'string' ? row.fields.season : '',
+      embroidery: typeof row.fields.embroidery === 'string' ? row.fields.embroidery : '',
+      shortDescriptionEn:
+        typeof row.fields.shortDescriptionEn === 'string' ? row.fields.shortDescriptionEn : '',
+      descriptionEn: typeof row.fields.descriptionEn === 'string' ? row.fields.descriptionEn : '',
+    } satisfies FabricProductLike;
+
+    if (isFabricProduct(prodLike)) {
+      fabricProducts.push(prodLike);
+    }
   }
 
-  return { categorySlugs, products };
+  const fabricCollectionSlugs = getAvailableFabricCollections(fabricProducts).map(
+    (item) => item.meta.slug
+  );
+
+  return { categorySlugs, fabricCollectionSlugs, products };
 }
 
 export function buildSitemapEntries(params: {
@@ -314,10 +386,22 @@ export function buildSitemapEntries(params: {
   }
 
   if (params.catalog) {
+    for (const colSlug of params.catalog.fabricCollectionSlugs || []) {
+      if (!SAFE_SLUG_OR_ID_RE.test(colSlug)) continue;
+      if (!FABRIC_COLLECTION_BY_SLUG.has(colSlug.toLowerCase())) continue;
+      addEntry(`/fabrics/${encodeURIComponent(colSlug.toLowerCase())}`, {
+        changefreq: 'daily',
+        priority: '0.8',
+      });
+    }
+
     for (const slug of params.catalog.categorySlugs) {
       const lower = slug.toLowerCase();
-      // 'fabrics' and 'watches' already map to canonical top-level /fabrics and /watches
-      if (lower === 'fabrics' || lower === 'watches') continue;
+      // 'fabrics' and 'watches' already map to canonical top-level /fabrics and /watches,
+      // and known fabric collection slugs map under /fabrics/:slug
+      if (lower === 'fabrics' || lower === 'watches' || FABRIC_COLLECTION_BY_SLUG.has(lower)) {
+        continue;
+      }
       addEntry(`/categories/${encodeURIComponent(slug)}`, {
         changefreq: 'daily',
         priority: '0.8',
@@ -335,6 +419,66 @@ export function buildSitemapEntries(params: {
   }
 
   return Array.from(deduped.values());
+}
+
+export function injectFabricsRouteSeoIntoHtml(html: string, reqPath: string, baseOrigin = CANONICAL_PRODUCTION_ORIGIN): string {
+  const cleanPath = normalizeRoutePath(reqPath).toLowerCase();
+  let collectionSlug: string | undefined;
+
+  if (cleanPath === '/fabrics' || cleanPath === '/categories/fabrics') {
+    collectionSlug = 'fabrics';
+  } else if (cleanPath.startsWith('/fabrics/')) {
+    const sub = cleanPath.slice('/fabrics/'.length).split('/')[0];
+    if (sub && FABRIC_COLLECTION_BY_SLUG.has(sub)) {
+      collectionSlug = sub;
+    } else {
+      return html;
+    }
+  } else {
+    return html;
+  }
+
+  const seo = getFabricCollectionSeo({
+    collectionSlug,
+    language: 'en',
+    productCount: 1,
+    baseOrigin,
+  });
+
+  const safeTitle = escapeHtmlAttr(seo.title);
+  const safeDesc = escapeHtmlAttr(seo.description);
+  const safeCanonical = escapeHtmlAttr(seo.canonicalUrl);
+
+  let updated = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${safeDesc}" />`
+    );
+
+  if (!/<link\s+rel="canonical"/i.test(updated)) {
+    updated = updated.replace(
+      '</head>',
+      `    <link rel="canonical" href="${safeCanonical}" data-seo-route="true" />\n  </head>`
+    );
+  }
+  return updated;
 }
 
 export function renderSitemapXml(entries: SitemapUrlEntry[]): string {

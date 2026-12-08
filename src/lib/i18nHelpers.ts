@@ -1,3 +1,8 @@
+import {
+  buildFabricProductSeo,
+  extractFabricProductFacts,
+  isFabricProduct,
+} from '../../shared/fabricsSeo';
 import type {
   CategoryDoc,
   CollectionDoc,
@@ -8,6 +13,23 @@ import type {
 } from '../types/nikzorah';
 
 export function getLocalizedProductTitle(product: ProductDoc, lang: Language): string {
+  const rawTitleEn = product.title?.en?.trim() || product.nameEn || '';
+  if (isFabricProduct(product)) {
+    const facts = extractFabricProductFacts(product);
+    if (lang === 'ur') {
+      return (
+        product.title?.ur?.trim() ||
+        product.nameUr?.trim() ||
+        facts.cleanTitleEn ||
+        rawTitleEn
+      );
+    }
+    if (facts.isRawSupplierFormatted || !rawTitleEn) {
+      return facts.cleanTitleEn;
+    }
+    return rawTitleEn || facts.cleanTitleEn;
+  }
+
   if (lang === 'ur') {
     return (
       product.title?.ur?.trim() ||
@@ -27,6 +49,21 @@ export function getLocalizedProductTitle(product: ProductDoc, lang: Language): s
 }
 
 export function getLocalizedProductShortDesc(product: ProductDoc, lang: Language): string {
+  if (isFabricProduct(product)) {
+    const facts = extractFabricProductFacts(product);
+    if (lang === 'en') {
+      const explicitShort =
+        product.short_description?.en?.trim() ||
+        product.shortDescriptionEn?.trim() ||
+        product.aiGeneratedDescriptions?.shortEn?.trim() ||
+        '';
+      if (!explicitShort || facts.isRawSupplierFormatted) {
+        return facts.cleanShortDescriptionEn;
+      }
+      return explicitShort;
+    }
+  }
+
   if (lang === 'ur') {
     return (
       product.short_description?.ur?.trim() ||
@@ -49,6 +86,21 @@ export function getLocalizedProductShortDesc(product: ProductDoc, lang: Language
 }
 
 export function getLocalizedProductFullDesc(product: ProductDoc, lang: Language): string {
+  if (isFabricProduct(product)) {
+    const facts = extractFabricProductFacts(product);
+    if (lang === 'en') {
+      const explicitFull =
+        product.full_description?.en?.trim() ||
+        product.descriptionEn?.trim() ||
+        product.aiGeneratedDescriptions?.fullEn?.trim() ||
+        '';
+      if (!explicitFull || facts.isRawSupplierFormatted) {
+        return facts.cleanFullDescriptionEn;
+      }
+      return explicitFull;
+    }
+  }
+
   if (lang === 'ur') {
     return (
       product.full_description?.ur?.trim() ||
@@ -93,8 +145,19 @@ export function getLocalizedProductMarketingDesc(product: ProductDoc, lang: Lang
 
 export function getLocalizedProductSeo(
   product: ProductDoc,
-  lang: Language
-): { title: string; description: string; keywords: string[] } {
+  lang: Language,
+  allProducts?: readonly ProductDoc[]
+): { title: string; description: string; keywords: string[]; cleanTitle?: string } {
+  if (isFabricProduct(product)) {
+    const fabricSeo = buildFabricProductSeo(product, lang, allProducts);
+    return {
+      title: fabricSeo.title,
+      description: fabricSeo.description,
+      keywords: fabricSeo.keywords,
+      cleanTitle: fabricSeo.cleanTitle,
+    };
+  }
+
   const title =
     lang === 'ur'
       ? product.seo?.titleUr?.trim() ||
