@@ -349,18 +349,42 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
     );
   }
 
-  private mapHttpFailure(status: number, context: string): CustomerPersistenceError {
-    if (status === 401 || status === 403) {
+  private async mapHttpFailure(resp: globalThis.Response, context: string): Promise<CustomerPersistenceError> {
+    let apiStatus = resp.status;
+    let apiMessage = `HTTP ${resp.status}`;
+    let apiCode = 'PERMISSION_DENIED';
+    try {
+      const errJson = (await resp.json()) as {
+        error?: { message?: string; status?: string; code?: number; details?: unknown };
+      };
+      if (errJson?.error) {
+        apiMessage = errJson.error.message || JSON.stringify(errJson.error);
+        if (typeof errJson.error.code === 'number') apiStatus = errJson.error.code;
+        if (typeof errJson.error.status === 'string') apiCode = errJson.error.status;
+      }
+    } catch {
+      const text = await resp.text().catch(() => '');
+      if (text) apiMessage = text.slice(0, 400);
+    }
+
+    console.error(`[FirestoreCustomerPersistenceStore] ${context} failed:`, {
+      status: resp.status,
+      apiStatus,
+      apiCode,
+      apiMessage,
+    });
+
+    if (resp.status === 401 || resp.status === 403 || apiStatus === 401 || apiStatus === 403) {
       return new CustomerPersistenceError(
         'PERSISTENCE_PERMISSION_DENIED',
-        'Server credentials do not have Firestore permission to read or update verification state.',
-        `${context} HTTP ${status}`
+        `Google Firestore Permission Denied [${apiCode}]: ${apiMessage}`,
+        `${context} HTTP ${resp.status} (${apiCode}): ${apiMessage}`
       );
     }
     return new CustomerPersistenceError(
       'PERSISTENCE_UNAVAILABLE',
-      'Persistent verification storage is temporarily unavailable. Please try again shortly.',
-      `${context} HTTP ${status}`
+      `Google Firestore Error [${apiCode}]: ${apiMessage}`,
+      `${context} HTTP ${resp.status} (${apiCode}): ${apiMessage}`
     );
   }
 
@@ -388,7 +412,7 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
       return null;
     }
     if (!resp.ok) {
-      throw this.mapHttpFailure(resp.status, `getDoc(${collection}/${docId})`);
+      throw await this.mapHttpFailure(resp, `getDoc(${collection}/${docId})`);
     }
     const json = (await resp.json()) as { fields?: Record<string, unknown> };
     return json.fields ? decodeFirestoreFields(json.fields) : null;
@@ -418,7 +442,7 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
       }
 
       if (!beginResp.ok) {
-        throw this.mapHttpFailure(beginResp.status, 'beginTransaction');
+        throw await this.mapHttpFailure(beginResp, 'beginTransaction');
       }
 
       const beginJson = (await beginResp.json()) as { transaction?: string };
@@ -476,7 +500,7 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
             throw new TransactionConflictError(`batchGet HTTP ${batchResp.status}`);
           }
           if (!batchResp.ok) {
-            throw this.mapHttpFailure(batchResp.status, `batchGet(${key})`);
+            throw await this.mapHttpFailure(batchResp, `batchGet(${key})`);
           }
 
           const rows = (await batchResp.json()) as Array<{
@@ -568,7 +592,7 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
         continue;
       }
       if (!commitResp.ok) {
-        throw this.mapHttpFailure(commitResp.status, 'commit');
+        throw await this.mapHttpFailure(commitResp, 'commit');
       }
 
       return result;
@@ -1928,22 +1952,25 @@ function handleCustomerPersistenceRouteError(
   res: Response,
   err: unknown
 ): void {
+  console.error('[CustomerPersistenceRouteError]', err);
   if (err instanceof CustomerPersistenceError) {
     res.status(err.status).json({
       ok: false,
       verified: false,
       code: err.code,
       error: err.publicMessage,
+      details: err.message,
     });
     return;
   }
-  const msg = err instanceof Error ? err.message : '';
+  const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('SECURITY_CONFIG_ERROR')) {
     res.status(503).json({
       ok: false,
       verified: false,
       code: 'SECURITY_CONFIG_ERROR',
       error: 'Customer verification is not configured on this server.',
+      details: msg,
     });
     return;
   }
@@ -1952,6 +1979,7 @@ function handleCustomerPersistenceRouteError(
     verified: false,
     code: 'PERSISTENCE_UNAVAILABLE',
     error: 'Verification service is temporarily unavailable. Please try again shortly.',
+    details: msg,
   });
 }
 
