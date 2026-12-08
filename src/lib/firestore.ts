@@ -307,6 +307,21 @@ function buildBackendProductError(
   return err;
 }
 
+function extractBackendErrorMessage(errVal: unknown, fallback: string): string {
+  if (typeof errVal === 'string' && errVal.trim()) return errVal.trim();
+  if (errVal && typeof errVal === 'object') {
+    const rec = errVal as { details?: unknown; message?: unknown; code?: unknown };
+    if (typeof rec.details === 'string' && rec.details.trim()) return rec.details.trim();
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+    try {
+      return JSON.stringify(errVal);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
 export async function approveAdminProduct(productId: string): Promise<void> {
   const user = auth.currentUser;
   if (!user) {
@@ -339,9 +354,8 @@ export async function approveAdminProduct(productId: string): Promise<void> {
   const data = (await resp.json().catch(() => ({}))) as BackendProductErrorResponse;
   if (!resp.ok || !data.success) {
     const code = data.code || `HTTP_${resp.status}`;
-    const msg = `${data.error || 'Failed to approve product.'}${
-      data.failedField ? ` (${data.failedField})` : ''
-    }`;
+    const rawErr = extractBackendErrorMessage(data.error, 'Failed to approve product.');
+    const msg = `${rawErr}${data.failedField ? ` (${data.failedField})` : ''}`;
     throw buildBackendProductError(code, msg, data.errorDetails);
   }
 }
@@ -378,9 +392,8 @@ export async function publishAdminProduct(productId: string, published: boolean)
   const data = (await resp.json().catch(() => ({}))) as BackendProductErrorResponse;
   if (!resp.ok || !data.success) {
     const code = data.code || `HTTP_${resp.status}`;
-    const msg = `${data.error || 'Failed to update publish status.'}${
-      data.failedField ? ` (${data.failedField})` : ''
-    }`;
+    const rawErr = extractBackendErrorMessage(data.error, 'Failed to update publish status.');
+    const msg = `${rawErr}${data.failedField ? ` (${data.failedField})` : ''}`;
     throw buildBackendProductError(code, msg, data.errorDetails);
   }
 }
@@ -464,8 +477,8 @@ export async function saveInventoryProduct(
     if (!resp.ok || !parsed.success || !parsed.id) {
       const code = parsed.code || `HTTP_${resp.status}`;
       const fieldHint = parsed.failedField ? ` (Field: ${parsed.failedField})` : '';
-      const details = parsed.error || `Failed to save product (HTTP ${resp.status}).`;
-      throw buildBackendProductError(code, `${details}${fieldHint}`, parsed.errorDetails);
+      const rawDetails = extractBackendErrorMessage(parsed.error, `Failed to save product (HTTP ${resp.status}).`);
+      throw buildBackendProductError(code, `${rawDetails}${fieldHint}`, parsed.errorDetails);
     }
 
     savedId = parsed.id;
