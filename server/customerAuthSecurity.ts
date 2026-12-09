@@ -26,6 +26,7 @@ import {
 } from './aiProductAssistant.js';
 import { extractClientIp } from './securityMiddleware.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
+import { getAdminFirebaseServices, FieldValue, serializeFirestoreValueForJson } from './firebaseAdmin.js';
 
 export type CustomerVerificationChannel = 'email' | 'phone';
 export type CustomerAuthFlowType = 'signup' | 'login' | 'google' | 'existing';
@@ -213,6 +214,7 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
   private readonly baseUrl: string;
   private readonly docResourcePrefix: string;
   private readonly tokenProvider?: () => Promise<string>;
+  private readonly useAdminSdk: boolean;
   private cachedAccessToken: string | null = null;
   private cachedTokenExpiresAtMs = 0;
 
@@ -234,10 +236,11 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
     ).replace(/\/+$/, '');
     this.docResourcePrefix = `projects/${this.projectId}/databases/${this.databaseId}/documents`;
     this.tokenProvider = options?.tokenProvider;
+    this.useAdminSdk = !options?.baseUrl && !options?.tokenProvider && (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1');
   }
 
   private assertConfigured(): void {
-    if (!this.projectId || !this.baseUrl) {
+    if (!this.useAdminSdk && (!this.projectId || !this.baseUrl)) {
       throw new CustomerPersistenceError(
         'PERSISTENCE_CONFIG_ERROR',
         'Persistent customer verification database is not configured.'
@@ -321,7 +324,6 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
       return this.cachedAccessToken;
     }
 
-    // Attempt GCP/Cloud Run ADC Metadata Server only outside Vercel & Node test runs
     if (process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'test') {
       try {
         const metaResp = await fetch(
@@ -340,7 +342,7 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
           }
         }
       } catch {
-        // Metadata server unavailable in non-GCP/Starter runtimes
+        // Metadata server unavailable
       }
     }
 
@@ -390,10 +392,40 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
   }
 
   public async getDoc(collection: string, docId: string): Promise<Record<string, unknown> | null> {
-    this.assertConfigured();
     if (!SAFE_DOC_ID_RE.test(docId)) {
       return null;
     }
+    if (this.useAdminSdk) {
+      const services = getAdminFirebaseServices();
+      if (!services.ok) {
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_NOT_CONFIGURED',
+          (services as { error?: string }).error || 'Persistent customer verification database is not configured via Firebase Admin SDK.'
+        );
+      }
+      try {
+        const snap = await services.firestore.collection(collection).doc(docId).get();
+        if (!snap.exists) return null;
+        const data = snap.data();
+        return data ? (serializeFirestoreValueForJson(data) as Record<string, unknown>) : null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('PERMISSION_DENIED') || msg.includes('403') || msg.includes('Missing or insufficient permissions')) {
+          throw new CustomerPersistenceError(
+            'PERSISTENCE_PERMISSION_DENIED',
+            `Google Firestore Permission Denied: ${msg}`,
+            msg
+          );
+        }
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_UNAVAILABLE',
+          `Google Firestore Error: ${msg}`,
+          msg
+        );
+      }
+    }
+
+    this.assertConfigured();
     const token = await this.resolveServerAccessToken();
     const url = `${this.baseUrl}/documents/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`;
 
@@ -420,6 +452,67 @@ export class FirestoreCustomerPersistenceStore implements CustomerPersistenceSto
   }
 
   public async runTransaction<T>(fn: (tx: CustomerPersistenceTransaction) => Promise<T>): Promise<T> {
+    if (this.useAdminSdk) {
+      const services = getAdminFirebaseServices();
+      if (!services.ok) {
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_NOT_CONFIGURED',
+          (services as { error?: string }).error || 'Persistent customer verification database is not configured via Firebase Admin SDK.'
+        );
+      }
+      try {
+        return await services.firestore.runTransaction(async (fsTx) => {
+          const tx: CustomerPersistenceTransaction = {
+            get: async (collection: string, docId: string): Promise<Record<string, unknown> | null> => {
+              if (!SAFE_DOC_ID_RE.test(docId)) {
+                return null;
+              }
+              const docRef = services.firestore.collection(collection).doc(docId);
+              const snap = await fsTx.get(docRef);
+              if (!snap.exists) return null;
+              const data = snap.data();
+              return data ? (serializeFirestoreValueForJson(data) as Record<string, unknown>) : null;
+            },
+            set: (collection: string, docId: string, data: Record<string, unknown>): void => {
+              if (!SAFE_DOC_ID_RE.test(docId)) {
+                throw new CustomerPersistenceError(
+                  'PERSISTENCE_INVALID_ID',
+                  'Invalid verification document identifier.'
+                );
+              }
+              const docRef = services.firestore.collection(collection).doc(docId);
+              fsTx.set(
+                docRef,
+                {
+                  ...data,
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              );
+            },
+          };
+          return fn(tx);
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('PERMISSION_DENIED') || msg.includes('403') || msg.includes('Missing or insufficient permissions')) {
+          throw new CustomerPersistenceError(
+            'PERSISTENCE_PERMISSION_DENIED',
+            `Google Firestore Permission Denied: ${msg}`,
+            msg
+          );
+        }
+        if (err instanceof CustomerPersistenceError) {
+          throw err;
+        }
+        throw new CustomerPersistenceError(
+          'PERSISTENCE_UNAVAILABLE',
+          `Google Firestore Error: ${msg}`,
+          msg
+        );
+      }
+    }
+
     this.assertConfigured();
 
     for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt++) {
