@@ -135,6 +135,7 @@ const AppShell: React.FC = () => {
             <Route path="/cancellation-policy" element={<PolicyPage type="cancellation" />} />
             <Route path="/terms" element={<PolicyPage type="terms" />} />
 
+            <Route path="/admin/login" element={<AuthPage initialTab="login" adminMode />} />
             <Route path="/admin/*" element={<AdminDashboardPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

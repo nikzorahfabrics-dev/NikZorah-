@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -189,9 +190,9 @@ function formatAuthError(err: unknown, isUr: boolean): {
 
 async function verifyServerAdminSession(firebaseUser: User): Promise<boolean> {
   try {
-    if (!firebaseUser.email) {
-      await firebaseUser.reload().catch(() => {});
-    }
+    // Always refresh the authenticated principal before checking Admin privileges.
+    // Firebase may still hold an older user snapshot during account switching.
+    await firebaseUser.reload().catch(() => {});
     const token = await firebaseUser.getIdToken(true);
     const resp = await apiFetch('/api/admin/auth/verify', {
       method: 'GET',
@@ -212,7 +213,10 @@ async function verifyServerAdminSession(firebaseUser: User): Promise<boolean> {
   }
 }
 
-export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'login' }) => {
+export const AuthPage: React.FC<{ initialTab?: AuthTab; adminMode?: boolean }> = ({
+  initialTab = 'login',
+  adminMode = false,
+}) => {
   const {
     user,
     authReady,
@@ -225,8 +229,10 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   const isUr = language === 'ur';
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectPath = new URLSearchParams(location.search).get('redirect') || '/account';
-  const isAdminRedirect = redirectPath.startsWith('/admin');
+  const redirectPath = adminMode
+    ? '/admin'
+    : new URLSearchParams(location.search).get('redirect') || '/account';
+  const isAdminRedirect = adminMode || redirectPath.startsWith('/admin');
 
   const [tab, setTab] = useState<AuthTab>(initialTab === 'register' ? 'register' : 'login');
   const [name, setName] = useState('');
@@ -379,7 +385,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       if (!cred.user.email) {
         await cred.user.reload().catch(() => {});
       }
-      const resolvedUser = auth.currentUser || cred.user;
+      // Use the identity returned by this exact Google sign-in, never a stale
+      // auth.currentUser snapshot left over from a previous customer session.
+      const resolvedUser = cred.user;
       const resolvedEmail = resolvedUser.email || '';
       const isMainAdminAccount = isMainAdminEmail(resolvedEmail);
 
@@ -499,13 +507,22 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
 
     setLoading(true);
     try {
-      if (isAdminRedirect && auth.currentUser && !isSuperAdmin) {
+      const isMainAdminEmailLogin = isMainAdminEmail(targetEmail);
+      if (
+        (isAdminRedirect || isMainAdminEmailLogin) &&
+        auth.currentUser &&
+        !isMainAdminEmail(auth.currentUser.email)
+      ) {
+        await apiFetch('/api/customer/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+        }).catch(() => {});
         await signOut(auth);
       }
 
       if (tab === 'login') {
         // Step 1: Pre-check customer lockout
-        if (!isAdminRedirect) {
+        if (!isAdminRedirect && !isMainAdminEmailLogin) {
           const lockCheckResp = await apiFetch('/api/customer/auth/password/check-lockout', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -561,9 +578,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         if (!cred.user.email) {
           await cred.user.reload().catch(() => {});
         }
-        const resolvedUser = auth.currentUser || cred.user;
+        // The successful Firebase credential is authoritative. Do not let a stale
+        // customer auth.currentUser value classify this sign-in as a customer.
+        const resolvedUser = cred.user;
         const resolvedEmail = resolvedUser.email || targetEmail;
-        const isMainAdminAccount = isMainAdminEmail(resolvedEmail);
+        const isMainAdminAccount =
+          isMainAdminEmail(targetEmail) || isMainAdminEmail(resolvedEmail);
 
         // Admin flow (both explicit /login?redirect=/admin and Main Admin signing in on /login)
         if (isAdminRedirect || isMainAdminAccount) {
@@ -573,6 +593,26 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           }).catch(() => {});
           const isAllowedAdmin = await verifyServerAdminSession(resolvedUser);
           if (!isAllowedAdmin) {
+            await resolvedUser.reload().catch(() => {});
+            if (isMainAdminAccount && !resolvedUser.emailVerified) {
+              let verificationEmailSent = false;
+              try {
+                await sendEmailVerification(resolvedUser);
+                verificationEmailSent = true;
+              } catch {
+                // The message below still identifies the verified-email requirement.
+              }
+              const verificationMsg = verificationEmailSent
+                ? isUr
+                  ? 'مین ایڈمن ای میل ابھی Firebase میں تصدیق شدہ نہیں ہے۔ تصدیقی لنک آپ کے ای میل پر بھیج دیا گیا ہے۔ Gmail میں لنک کھول کر تصدیق کریں، پھر دوبارہ لاگ اِن کریں۔'
+                  : 'The Main Admin email is not verified in Firebase yet. A verification link was sent to your email. Open it in Gmail, verify the address, then sign in again.'
+                : isUr
+                  ? 'مین ایڈمن ای میل Firebase میں تصدیق شدہ نہیں ہے۔ براہ کرم Firebase verification email سے ای میل کی تصدیق کریں، پھر دوبارہ لاگ اِن کریں۔'
+                  : 'The Main Admin email is not verified in Firebase. Verify the address using the Firebase verification email, then sign in again.';
+              setErrorMsg(verificationMsg);
+              showToast(verificationMsg, 'info');
+              return;
+            }
             await reportFailedAdminLoginAttempt(
               resolvedEmail || resolvedUser.uid,
               'unauthorized_email_admin_attempt'
