@@ -294,7 +294,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     let cancelled = false;
     if (isAdminRedirect || (isMainAdminEmail(user.email) && user.emailVerified)) {
       (async () => {
-        const allowed = isSuperAdmin || await verifyServerAdminSession(user);
+        const allowed = await verifyServerAdminSession(user);
         if (cancelled) return;
         if (allowed) {
           navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
@@ -352,7 +352,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await signInWithPopup(auth, provider);
 
-      if (isAdminRedirect || isMainAdminEmail(cred.user.email)) {
+      if (isAdminRedirect || isMainAdminLogin || isMainAdminEmail(cred.user.email)) {
         const isAllowedAdmin = await verifyServerAdminSession(cred.user);
         if (!isAllowedAdmin) {
           await reportFailedAdminLoginAttempt(cred.user.email || cred.user.uid, 'unauthorized_google_admin_attempt');
