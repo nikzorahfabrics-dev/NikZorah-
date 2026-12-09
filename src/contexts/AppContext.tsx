@@ -19,6 +19,7 @@ import {
 } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import {
+  isMainAdminEmail,
   PUBLIC_SUPPORT_EMAIL,
   RETAIL_ONLY_MODE,
   sanitizePublicSupportEmail,
@@ -393,6 +394,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCustomerVerifiedSession({ checked: true, verified: false });
       return false;
     }
+    // Main Admin uses the Admin session only; never create or refresh a customer session.
+    if (isMainAdminEmail(current.email)) {
+      setCustomerVerifiedSession({ checked: true, verified: false });
+      return false;
+    }
     try {
       const token = await current.getIdToken();
       const resp = await apiFetch('/api/customer/auth/session', {
@@ -653,7 +659,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [authReady, user?.uid, authRevision, refreshCustomerVerificationSession]);
 
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) {
+    if (!authReady || !user) {
       setServerAdminStatus(null);
       return;
     }
@@ -663,7 +669,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     (async () => {
       try {
-        const token = await user.getIdToken();
+        // Refresh Firebase's cached user/emailVerified state before asking the server.
+        await user.reload().catch(() => {});
+        const token = await user.getIdToken(true);
         if (cancelled) return;
         const resp = await apiFetch('/api/admin/auth/verify', {
           method: 'GET',
