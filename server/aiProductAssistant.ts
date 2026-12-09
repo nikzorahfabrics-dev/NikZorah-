@@ -243,9 +243,15 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
         ? decoded.iat
         : Math.floor(Date.now() / 1000);
 
+    const identityEmail =
+      Array.isArray(decoded.firebase?.identities?.email) &&
+      typeof decoded.firebase.identities.email[0] === 'string'
+        ? decoded.firebase.identities.email[0]
+        : '';
+
     return {
       uid: decoded.uid || decoded.sub,
-      email: normalizeEmail(decoded.email),
+      email: normalizeEmail(decoded.email || identityEmail),
       emailVerified: decoded.email_verified === true,
       phoneNumber:
         typeof decoded.phone_number === 'string' && decoded.phone_number.trim()
@@ -281,7 +287,10 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     email?: string;
     email_verified?: boolean;
     phone_number?: string;
-    firebase?: { sign_in_provider?: string };
+    firebase?: {
+      sign_in_provider?: string;
+      identities?: { email?: string[] };
+    };
   };
 
   if (header.alg !== 'RS256' || !header.kid) {
@@ -331,9 +340,15 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
       ? payload.auth_time
       : payload.iat;
 
+  const jwtIdentityEmail =
+    Array.isArray(payload.firebase?.identities?.email) &&
+    typeof payload.firebase.identities.email[0] === 'string'
+      ? payload.firebase.identities.email[0]
+      : '';
+
   return {
     uid: payload.sub,
-    email: normalizeEmail(payload.email),
+    email: normalizeEmail(payload.email || jwtIdentityEmail),
     emailVerified: payload.email_verified === true,
     phoneNumber: typeof payload.phone_number === 'string' && payload.phone_number.trim() ? payload.phone_number.trim() : null,
     authTime: resolvedAuthTime,

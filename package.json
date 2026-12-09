@@ -62,8 +62,5 @@
       "esbuild",
       "protobufjs"
     ]
-  },
-  "overrides": {
-    "jose": "4.15.9"
   }
 }

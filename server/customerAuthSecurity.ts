@@ -916,6 +916,10 @@ export class CustomerVerificationService {
     return isMainAdminEmail(caller.email) || (Boolean(caller.emailVerified) && isAuthorizedAdminEmail(caller.email, envAdmins));
   }
 
+  public isAdminCaller(caller: Pick<VerifiedFirebaseUser, 'email' | 'emailVerified'>): boolean {
+    return this.isExemptAdminCaller(caller);
+  }
+
   public async getLockoutStatus(uid: string): Promise<{
     locked: boolean;
     lockedUntilMs: number;
@@ -2294,8 +2298,33 @@ export async function handleGetCustomerVerificationSession(
     return;
   }
 
+  if (caller.isMainAdmin || (caller.email && isMainAdminEmail(caller.email))) {
+    clearCustomerSessionCookie(req, res);
+    res.json({
+      verified: false,
+      isAdmin: true,
+      code: 'ADMIN_SEPARATE_LOGIN',
+      locked: false,
+      lockedUntilMs: 0,
+      remainingSeconds: 0,
+    });
+    return;
+  }
+
   try {
     const svc = getDefaultCustomerVerificationService();
+    if (svc.isAdminCaller(caller)) {
+      clearCustomerSessionCookie(req, res);
+      res.json({
+        verified: false,
+        isAdmin: true,
+        code: 'ADMIN_SEPARATE_LOGIN',
+        locked: false,
+        lockedUntilMs: 0,
+        remainingSeconds: 0,
+      });
+      return;
+    }
     const lockByUid = await svc.getLockoutStatus(caller.uid);
     const lockByEmail = caller.email ? await svc.checkPasswordLockout(caller.email) : null;
     const lock = lockByUid.locked ? lockByUid : (lockByEmail?.locked ? lockByEmail : lockByUid);
@@ -2476,20 +2505,36 @@ export async function handleCustomerEstablishSession(
     return;
   }
 
-  // 2. Admin account bypass (Admin auth is separate and unrestricted)
+  // 2. Admin account enforcement: Admins use dedicated Admin auth and NEVER establish customer sessions
   if (caller.isMainAdmin || (caller.email && isMainAdminEmail(caller.email))) {
-    res.json({
-      ok: true,
-      verified: true,
+    clearCustomerSessionCookie(req, res);
+    res.status(403).json({
+      ok: false,
+      verified: false,
       isAdmin: true,
+      code: 'ADMIN_SEPARATE_LOGIN',
       uid: caller.uid,
       email: caller.email,
+      error: 'Administrator accounts use the dedicated Admin Sign-In flow and cannot establish a customer session.',
     });
     return;
   }
 
   try {
     const svc = getDefaultCustomerVerificationService();
+    if (svc.isAdminCaller(caller)) {
+      clearCustomerSessionCookie(req, res);
+      res.status(403).json({
+        ok: false,
+        verified: false,
+        isAdmin: true,
+        code: 'ADMIN_SEPARATE_LOGIN',
+        uid: caller.uid,
+        email: caller.email,
+        error: 'Administrator accounts use the dedicated Admin Sign-In flow and cannot establish a customer session.',
+      });
+      return;
+    }
 
     // 3. Lockout check across both UID and Email so active lockouts cannot be bypassed
     const lockByUid = await svc.checkPasswordLockout(caller.uid);

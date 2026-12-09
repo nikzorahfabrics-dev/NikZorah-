@@ -20,7 +20,9 @@ import {
   CUSTOMER_PASSWORD_MIN_LENGTH,
   CUSTOMER_VERIFIED_SESSION_TTL_MS,
   PRIMARY_ADMIN_EMAIL,
+  hasGoogleAuthProvider,
   isMainAdminEmail,
+  resolveFirebaseUserEmail,
 } from '../shared/businessPolicy.js';
 import type { VerifiedFirebaseUser } from '../server/aiProductAssistant.js';
 import { startMockFirestoreServer, type MockFirestoreServerHandle } from './helpers/mockFirestoreServer.js';
@@ -514,22 +516,27 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
       email: string;
       emailVerified: boolean;
       signInProvider?: string;
+      identitiesEmail?: string[];
     }): string => {
       const nowSec = Math.floor(Date.now() / 1000);
       const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: testKid, typ: 'JWT' })).toString('base64url');
-      const payload = Buffer.from(
-        JSON.stringify({
-          aud: projectId,
-          iss: `https://securetoken.google.com/${projectId}`,
-          sub: claims.uid,
-          email: claims.email,
-          email_verified: claims.emailVerified,
-          iat: nowSec - 10,
-          auth_time: nowSec - 5,
-          exp: nowSec + 3600,
-          firebase: { sign_in_provider: claims.signInProvider || 'password' },
-        })
-      ).toString('base64url');
+      const payloadObj: Record<string, unknown> = {
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: claims.uid,
+        email_verified: claims.emailVerified,
+        iat: nowSec - 10,
+        auth_time: nowSec - 5,
+        exp: nowSec + 3600,
+        firebase: {
+          sign_in_provider: claims.signInProvider || 'password',
+          ...(claims.identitiesEmail ? { identities: { email: claims.identitiesEmail } } : {}),
+        },
+      };
+      if (claims.email) {
+        payloadObj.email = claims.email;
+      }
+      const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
       const signer = crypto.createSign('RSA-SHA256');
       signer.update(`${header}.${payload}`);
       signer.end();
@@ -739,6 +746,152 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
       const adminVerifyBody = (await adminVerifyResp.json()) as { authorized?: boolean; isMainAdmin?: boolean };
       assert.equal(adminVerifyBody.authorized, true);
       assert.equal(adminVerifyBody.isMainAdmin, true);
+
+      // 26: Main Admin signing in with Google (including case variation or firebase.identities.email fallback)
+      // MUST authorize Main Admin on /api/admin/auth/verify AND MUST NEVER establish a customer session cookie
+      const googleMainAdminToken = signJwt({
+        uid: 'admin_google_uid',
+        email: '',
+        emailVerified: true,
+        signInProvider: 'google.com',
+        identitiesEmail: ['NikZorahGroupOfCompanies@Gmail.com'],
+      });
+      const googleAdminVerifyResp = await origFetch(`${apiBaseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${googleMainAdminToken}` },
+      });
+      assert.equal(googleAdminVerifyResp.status, 200);
+      const googleAdminVerifyBody = (await googleAdminVerifyResp.json()) as {
+        authorized?: boolean;
+        isMainAdmin?: boolean;
+        email?: string;
+        signInProvider?: string;
+      };
+      assert.equal(googleAdminVerifyBody.authorized, true);
+      assert.equal(googleAdminVerifyBody.isMainAdmin, true);
+      assert.equal(googleAdminVerifyBody.email, PRIMARY_ADMIN_EMAIL);
+      assert.equal(googleAdminVerifyBody.signInProvider, 'google.com');
+
+      const adminEstablishResp = await origFetch(`${apiBaseUrl}/api/customer/auth/session/establish`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${googleMainAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      assert.equal(adminEstablishResp.status, 403);
+      const adminEstablishBody = (await adminEstablishResp.json()) as {
+        ok?: boolean;
+        verified?: boolean;
+        isAdmin?: boolean;
+        code?: string;
+      };
+      assert.equal(adminEstablishBody.ok, false);
+      assert.equal(adminEstablishBody.verified, false);
+      assert.equal(adminEstablishBody.isAdmin, true);
+      assert.equal(adminEstablishBody.code, 'ADMIN_SEPARATE_LOGIN');
+      const clearedCookie = adminEstablishResp.headers.get('set-cookie') || '';
+      assert.equal(clearedCookie.includes(`${CUSTOMER_SESSION_COOKIE_NAME}=;`), true);
+      assert.equal(clearedCookie.includes('Max-Age=0'), true);
+
+      const adminCustomerSessResp = await origFetch(`${apiBaseUrl}/api/customer/auth/session`, {
+        headers: { Authorization: `Bearer ${googleMainAdminToken}` },
+      });
+      assert.equal(adminCustomerSessResp.status, 200);
+      const adminCustomerSessBody = (await adminCustomerSessResp.json()) as {
+        verified?: boolean;
+        isAdmin?: boolean;
+        code?: string;
+      };
+      assert.equal(adminCustomerSessBody.verified, false);
+      assert.equal(adminCustomerSessBody.isAdmin, true);
+      assert.equal(adminCustomerSessBody.code, 'ADMIN_SEPARATE_LOGIN');
+
+      // 27: Regular customer signing in with Google establishes customer session cookie and is blocked 403 from Admin
+      const googleCustomerToken = signJwt({
+        uid: 'cust_google_uid_1',
+        email: '',
+        emailVerified: true,
+        signInProvider: 'google.com',
+        identitiesEmail: ['google.shopper@example.com'],
+      });
+      const googleCustEstablish = await origFetch(`${apiBaseUrl}/api/customer/auth/session/establish`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${googleCustomerToken}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      assert.equal(googleCustEstablish.status, 200);
+      const googleCustEstBody = (await googleCustEstablish.json()) as {
+        ok?: boolean;
+        verified?: boolean;
+        email?: string;
+        provider?: string;
+      };
+      assert.equal(googleCustEstBody.ok, true);
+      assert.equal(googleCustEstBody.verified, true);
+      assert.equal(googleCustEstBody.email, 'google.shopper@example.com');
+      assert.equal(googleCustEstBody.provider, 'google');
+      const googleCustCookie = googleCustEstablish.headers.get('set-cookie') || '';
+      assert.equal(googleCustCookie.includes(`${CUSTOMER_SESSION_COOKIE_NAME}=`), true);
+
+      const googleCustAdminAttempt = await origFetch(`${apiBaseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${googleCustomerToken}` },
+      });
+      assert.equal(googleCustAdminAttempt.status, 403);
+
+      // 28: Non-main ADMIN_EMAIL override cannot authorize spoofed admin email
+      const origAdminEmailEnv = process.env.ADMIN_EMAIL;
+      process.env.ADMIN_EMAIL = 'spoofed.admin@example.com';
+      try {
+        const spoofToken = signJwt({
+          uid: 'spoof_admin_uid',
+          email: 'spoofed.admin@example.com',
+          emailVerified: true,
+          signInProvider: 'google.com',
+        });
+        const spoofResp = await origFetch(`${apiBaseUrl}/api/admin/auth/verify`, {
+          headers: { Authorization: `Bearer ${spoofToken}` },
+        });
+        assert.equal(spoofResp.status, 403);
+      } finally {
+        if (origAdminEmailEnv === undefined) delete process.env.ADMIN_EMAIL;
+        else process.env.ADMIN_EMAIL = origAdminEmailEnv;
+      }
+
+      // 29: Client/shared Firebase user email resolver & Google provider detector
+      assert.equal(
+        resolveFirebaseUserEmail({
+          email: 'direct@example.com',
+          providerData: [{ providerId: 'google.com', email: 'fallback@example.com' }],
+        }),
+        'direct@example.com'
+      );
+      assert.equal(
+        resolveFirebaseUserEmail({
+          email: '',
+          providerData: [
+            { providerId: 'password', email: '' },
+            { providerId: 'google.com', email: '  nikzorahgroupofcompanies@gmail.com  ' },
+          ],
+        }),
+        'nikzorahgroupofcompanies@gmail.com'
+      );
+      assert.equal(
+        resolveFirebaseUserEmail({
+          email: null,
+          providerData: [{ providerId: 'phone', email: null }],
+        }),
+        ''
+      );
+      assert.equal(
+        hasGoogleAuthProvider({ providerData: [{ providerId: 'google.com' }] }),
+        true
+      );
+      assert.equal(
+        hasGoogleAuthProvider({ providerData: [{ providerId: 'password' }] }),
+        false
+      );
     } finally {
       globalThis.fetch = origFetch;
       if (origSaJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;

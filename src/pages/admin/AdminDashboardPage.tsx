@@ -50,7 +50,14 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { useApp } from '../../contexts/AppContext';
-import { auth, db, formatFirestoreErrorMessage, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  auth,
+  db,
+  formatFirestoreErrorMessage,
+  handleFirestoreError,
+  OperationType,
+  resolveFirebaseUserEmail,
+} from '../../lib/firebase';
 import { apiFetch } from '../../lib/apiClient';
 import { updateProductInventoryStock } from '../../lib/firestore';
 import { AdminReauthModal } from '../../components/admin/AdminReauthModal';
@@ -172,6 +179,7 @@ export const AdminDashboardPage: React.FC = () => {
     authReady,
     refreshAuthUser,
     isAnyStaff,
+    serverAdminChecking,
     isMainAdmin,
     isSuperAdmin,
     hasStaffPermission,
@@ -339,8 +347,8 @@ export const AdminDashboardPage: React.FC = () => {
             uid: String(data.uid || user.uid),
             email: String(
               data.email ||
-                user.email ||
-                auth.currentUser?.email ||
+                resolveFirebaseUserEmail(user) ||
+                resolveFirebaseUserEmail(auth.currentUser) ||
                 (data.isMainAdmin ? PRIMARY_ADMIN_EMAIL : '')
             ),
             emailVerified: true,
@@ -353,7 +361,7 @@ export const AdminDashboardPage: React.FC = () => {
         } else {
           setServerVerifyError(
             data.error ||
-              `Server authorization denied for ${user.email || user.uid}. Only authorized NikZorah Admin accounts are permitted.`
+              `Server authorization denied for ${resolveFirebaseUserEmail(user) || user.uid}. Only authorized NikZorah Admin accounts are permitted.`
           );
           setServerVerifyState('denied');
         }
@@ -691,19 +699,38 @@ export const AdminDashboardPage: React.FC = () => {
   const topCustomers = useMemo(() => {
     const map = new Map<
       string,
-      { key: string; name: string; phone: string; city: string; ordersCount: number; totalSpent: number }
+      {
+        key: string;
+        name: string;
+        email: string;
+        phone: string;
+        city: string;
+        ordersCount: number;
+        totalSpent: number;
+      }
     >();
     orders.forEach((o) => {
       if (o.orderStatus === 'Cancelled') return;
-      const key = o.userId || o.phone || o.customerName;
+      const normalizedOrderEmail = typeof o.email === 'string' ? o.email.trim() : '';
+      const key = o.userId || o.phone || normalizedOrderEmail || o.customerName;
       const existing = map.get(key) || {
         key,
         name: o.customerName || 'Customer',
+        email: normalizedOrderEmail,
         phone: o.phone || '',
         city: o.city || '',
         ordersCount: 0,
         totalSpent: 0,
       };
+      if (!existing.email && normalizedOrderEmail) {
+        existing.email = normalizedOrderEmail;
+      }
+      if (!existing.phone && o.phone) {
+        existing.phone = o.phone;
+      }
+      if (!existing.city && o.city) {
+        existing.city = o.city;
+      }
       existing.ordersCount += 1;
       existing.totalSpent += o.total;
       map.set(key, existing);
@@ -768,7 +795,11 @@ export const AdminDashboardPage: React.FC = () => {
     return [...list].sort((a, b) => (b.salesCount || 0) - (a.salesCount || 0)).slice(0, 10);
   }, [allProducts, headerSearch]);
 
-  if (!authReady || (Boolean(user) && isAnyStaff && (serverVerifyState === 'idle' || serverVerifyState === 'verifying'))) {
+  if (
+    !authReady ||
+    (Boolean(user) && serverAdminChecking) ||
+    (Boolean(user) && isAnyStaff && (serverVerifyState === 'idle' || serverVerifyState === 'verifying'))
+  ) {
     return (
       <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0D1117] flex items-center justify-center px-4 py-16">
         <div className="max-w-sm w-full p-8 rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 text-center space-y-4 shadow-sm">
@@ -789,8 +820,8 @@ export const AdminDashboardPage: React.FC = () => {
   }
 
   if (!user || !isAnyStaff || serverVerifyState !== 'verified') {
-    const signedInEmail = (user?.email || '').trim().toLowerCase();
-    const isUnverifiedUser = Boolean(user && !user.emailVerified);
+    const signedInEmail = resolveFirebaseUserEmail(user).toLowerCase();
+    const isUnverifiedUser = Boolean(user && !user.emailVerified && !serverVerifyInfo?.emailVerified);
     const isServerDenied = Boolean(user && isAnyStaff && serverVerifyState === 'denied');
 
     return (
@@ -1232,7 +1263,9 @@ export const AdminDashboardPage: React.FC = () => {
               <p className="text-xs font-semibold text-[#1E242B] dark:text-white truncate">
                 {user.displayName || 'NikZorah Admin'}
               </p>
-              <p className="text-[10px] text-[#64748B] truncate">{user.email}</p>
+              <p className="text-[10px] text-[#64748B] truncate">
+                {serverVerifyInfo?.email || resolveFirebaseUserEmail(user) || PRIMARY_ADMIN_EMAIL}
+              </p>
             </div>
           </div>
           <button
@@ -1531,6 +1564,7 @@ export const AdminDashboardPage: React.FC = () => {
                                 <p className="text-[11px] text-[#64748B] truncate">
                                   <span className="font-mono-tabular">{c.ordersCount}</span>{' '}
                                   {isUr ? 'خریداری' : c.ordersCount === 1 ? 'Purchase' : 'Purchases'} · {c.city || (isUr ? 'پاکستان' : 'Pakistan')}
+                                  {c.email ? ` · ${c.email}` : ''}
                                 </p>
                               </div>
                             </div>
@@ -1990,6 +2024,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <thead className="bg-[#F8F9FB] dark:bg-[#0D1117] text-start text-[#64748B] border-b border-[#E5E7EB] dark:border-white/10">
                     <tr>
                       <th className="p-3.5 font-medium">{isUr ? 'کسٹمر' : 'Customer'}</th>
+                      <th className="p-3.5 font-medium">{isUr ? 'ای میل' : 'Email'}</th>
                       <th className="p-3.5 font-medium">{isUr ? 'فون' : 'Phone'}</th>
                       <th className="p-3.5 font-medium">{isUr ? 'شہر' : 'City'}</th>
                       <th className="p-3.5 font-medium">{isUr ? 'آرڈرز' : 'Orders'}</th>
@@ -2000,6 +2035,9 @@ export const AdminDashboardPage: React.FC = () => {
                     {topCustomers.map((c) => (
                       <tr key={c.key}>
                         <td className="p-3.5 font-semibold">{c.name}</td>
+                        <td dir="ltr" className="p-3.5 font-mono-tabular text-[#64748B] truncate max-w-[220px]">
+                          {c.email || (isUr ? 'دستیاب نہیں' : 'Email not available')}
+                        </td>
                         <td className="p-3.5 font-mono-tabular text-[#64748B]">{c.phone}</td>
                         <td className="p-3.5 text-[#64748B]">{c.city}</td>
                         <td className="p-3.5 font-mono-tabular">{c.ordersCount}</td>
@@ -2010,7 +2048,7 @@ export const AdminDashboardPage: React.FC = () => {
                     ))}
                     {topCustomers.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="p-8 text-center text-[#64748B]">
+                        <td colSpan={6} className="p-8 text-center text-[#64748B]">
                           {isUr ? 'ابھی تک کوئی کسٹمر آرڈر ریکارڈ نہیں ہوا۔' : 'No customer purchases recorded yet.'}
                         </td>
                       </tr>

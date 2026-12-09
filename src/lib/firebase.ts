@@ -48,10 +48,13 @@ export const googleProvider = new GoogleAuthProvider();
 export const facebookProvider = new FacebookAuthProvider();
 
 import {
+  hasGoogleAuthProvider,
   OFFICIAL_WHATSAPP_LOCAL,
   PRIMARY_ADMIN_EMAIL,
+  resolveFirebaseUserEmail,
 } from '../../shared/businessPolicy';
 
+export { hasGoogleAuthProvider, resolveFirebaseUserEmail };
 export const BOOTSTRAPPED_ADMIN_EMAIL = PRIMARY_ADMIN_EMAIL;
 export const OFFICIAL_WHATSAPP = OFFICIAL_WHATSAPP_LOCAL;
 

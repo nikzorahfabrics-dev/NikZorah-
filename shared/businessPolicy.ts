@@ -278,3 +278,38 @@ export const RETURN_COURIER_POLICY = {
   en: 'Return Courier Charges: For approved change-of-mind exceptions, the customer is responsible for return courier charges. If the mistake is confirmed to be from NikZorah (damaged, defective, or wrong item delivered), NikZorah covers the return courier charges.',
   ur: 'ریٹرن کورئیر چارجز: ذاتی پسند کی تبدیلی یا غیر ضروری واپسی کی صورت میں ریٹرن کورئیر چارجز صارف خود ادا کرے گا۔ اگر غلطی نک زورا کی جانب سے ثابت ہو (خراب، ناقص یا غلط آئٹم موصول ہونے پر)، تو واپسی کے کورئیر چارجز نک زورا برداشت کرے گا۔',
 } as const;
+
+export function hasGoogleAuthProvider(
+  targetUser: { providerData?: ReadonlyArray<{ providerId?: string | null }> | null } | null | undefined
+): boolean {
+  if (!targetUser?.providerData || !Array.isArray(targetUser.providerData)) return false;
+  return targetUser.providerData.some((p) => p?.providerId === 'google.com');
+}
+
+export function resolveFirebaseUserEmail(
+  targetUser:
+    | {
+        email?: string | null;
+        providerData?: ReadonlyArray<{ providerId?: string | null; email?: string | null }> | null;
+      }
+    | null
+    | undefined
+): string {
+  if (!targetUser) return '';
+  if (typeof targetUser.email === 'string' && targetUser.email.trim()) {
+    return targetUser.email.trim();
+  }
+  const providers = Array.isArray(targetUser.providerData) ? targetUser.providerData : [];
+  const googleEntry = providers.find(
+    (p) => p?.providerId === 'google.com' && typeof p.email === 'string' && p.email.trim()
+  );
+  if (googleEntry?.email) {
+    return googleEntry.email.trim();
+  }
+  const anyEntry = providers.find((p) => typeof p?.email === 'string' && p.email.trim());
+  if (anyEntry?.email) {
+    return anyEntry.email.trim();
+  }
+  return '';
+}
+

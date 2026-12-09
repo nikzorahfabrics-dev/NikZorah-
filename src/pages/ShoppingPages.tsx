@@ -25,7 +25,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, resolveFirebaseUserEmail } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
@@ -394,9 +394,13 @@ export const CheckoutPage: React.FC = () => {
   const [selectedAddressId, setSelectedAddressId] = useState<string>(defaultAddr?.id || 'new');
   const [showNewAddressForm, setShowNewAddressForm] = useState<boolean>(savedAddresses.length === 0);
 
+  const resolvedCheckoutEmail =
+    resolveFirebaseUserEmail(user) ||
+    (typeof privateProfile?.email === 'string' ? privateProfile.email.trim() : '');
   const [customerName, setCustomerName] = useState(defaultAddr?.fullName || userAccount?.displayName || '');
   const [phone, setPhone] = useState(defaultAddr?.phone || privateProfile?.phone || '');
-  const [email, setEmail] = useState(privateProfile?.email || user?.email || '');
+  const [email, setEmail] = useState(resolvedCheckoutEmail);
+  const prefilledEmailRef = React.useRef(Boolean(resolvedCheckoutEmail));
   const [city, setCity] = useState(defaultAddr?.city || '');
   const [address, setAddress] = useState(defaultAddr?.address || '');
   const [postalCode, setPostalCode] = useState(defaultAddr?.postalCode || '');
@@ -411,6 +415,13 @@ export const CheckoutPage: React.FC = () => {
   const [appliedCoupon, setAppliedCoupon] = useState<CouponDoc | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [idempotencyKey] = useState(() => `nz_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+
+  useEffect(() => {
+    if (!prefilledEmailRef.current && resolvedCheckoutEmail) {
+      setEmail((prev) => prev || resolvedCheckoutEmail);
+      prefilledEmailRef.current = true;
+    }
+  }, [resolvedCheckoutEmail]);
 
   useEffect(() => {
     if (savedAddresses.length > 0 && selectedAddressId === 'new' && !showNewAddressForm) {

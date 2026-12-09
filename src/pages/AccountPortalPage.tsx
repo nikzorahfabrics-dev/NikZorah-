@@ -28,7 +28,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, resolveFirebaseUserEmail } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
@@ -75,6 +75,11 @@ export const AccountPortalPage: React.FC<{
   } = useApp();
   const isUr = language === 'ur';
   const navigate = useNavigate();
+
+  const authResolvedEmail = resolveFirebaseUserEmail(user);
+  const firestoreProfileEmail =
+    typeof privateProfile?.email === 'string' ? privateProfile.email.trim() : '';
+  const resolvedProfileEmail = authResolvedEmail || firestoreProfileEmail;
 
   const [section, setSection] = useState<AccountSection>(initialSection);
   const [orders, setOrders] = useState<OrderDoc[]>([]);
@@ -137,6 +142,23 @@ export const AccountPortalPage: React.FC<{
     setDisplayName(userAccount?.displayName || user?.displayName || '');
     setPhone(privateProfile?.phone || '');
   }, [userAccount, privateProfile, user]);
+
+  useEffect(() => {
+    if (!user || !privateProfile) return;
+    const existingEmail =
+      typeof privateProfile.email === 'string' ? privateProfile.email.trim() : '';
+    if (!existingEmail && authResolvedEmail) {
+      setDoc(
+        doc(db, 'users', user.uid, 'private', 'profile'),
+        {
+          userId: user.uid,
+          email: authResolvedEmail,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
+  }, [user, privateProfile, authResolvedEmail]);
 
   useEffect(() => {
     if (!user) return;
@@ -274,6 +296,7 @@ export const AccountPortalPage: React.FC<{
         {
           userId: user.uid,
           phone: phone.trim(),
+          ...(resolvedProfileEmail ? { email: resolvedProfileEmail } : {}),
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -450,7 +473,7 @@ export const AccountPortalPage: React.FC<{
     try {
       const ref = await addDoc(collection(db, 'supportTickets'), {
         userId: user.uid,
-        customerName: userAccount?.displayName || user.email || 'Customer',
+        customerName: userAccount?.displayName || resolvedProfileEmail || 'Customer',
         subject: ticketSubject.trim(),
         orderNumber: ticketOrderNum.trim(),
         priority: 'medium',
@@ -603,8 +626,8 @@ export const AccountPortalPage: React.FC<{
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 lg:grid-cols-12 gap-8">
         <aside className="lg:col-span-3 space-y-1.5 bg-white dark:bg-[#161D24] p-4 rounded-xl border border-[#E5E7EB] dark:border-[#26313E] h-fit">
           <div className="pb-3 mb-3 border-b border-[#E5E7EB] dark:border-[#26313E]">
-            <p className="font-semibold text-base truncate">{userAccount?.displayName || user.displayName || user.email}</p>
-            <p dir="ltr" className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">{user.email || user.phoneNumber}</p>
+            <p className="font-semibold text-base truncate">{userAccount?.displayName || user?.displayName || resolvedProfileEmail || 'Customer'}</p>
+            <p dir="ltr" className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">{resolvedProfileEmail || user?.phoneNumber || 'Email not available'}</p>
           </div>
 
           {navItems.map((item) => {
@@ -669,8 +692,8 @@ export const AccountPortalPage: React.FC<{
                     type="text"
                     dir="ltr"
                     disabled
-                    value={user.email || ''}
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] dark:bg-[#1A222B] opacity-75"
+                    value={resolvedProfileEmail || 'Email not available'}
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#E5E7EB] dark:border-[#26313E] bg-[#F8F9FB] dark:bg-[#1A222B] opacity-75 font-mono-tabular"
                   />
                 </div>
                 <div>
