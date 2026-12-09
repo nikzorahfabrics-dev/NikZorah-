@@ -454,7 +454,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       const isMainAdminLogin = tab === 'login' && isMainAdminEmail(targetEmail);
       // Clear any previously signed-in customer/Google identity before authenticating
       // the immutable Main Admin account, so a stale no-email profile cannot persist.
-      if ((isAdminRedirect || isMainAdminLogin) && auth.currentUser && !isSuperAdmin) {
+      if (isMainAdminLogin && auth.currentUser) {
+        // Always discard any persisted customer/anonymous/Google identity before
+        // authenticating the explicit Main Admin credentials. Do not rely on
+        // the possibly stale React admin flag to decide whether the session is safe.
+        await signOut(auth);
+      } else if (isAdminRedirect && auth.currentUser && !isSuperAdmin) {
         await signOut(auth);
       }
 
