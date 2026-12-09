@@ -187,7 +187,6 @@ function formatAuthError(err: unknown, isUr: boolean): {
 }
 
 async function verifyServerAdminSession(firebaseUser: User): Promise<boolean> {
-  if (isMainAdminEmail(firebaseUser.email)) return true;
   try {
     const token = await firebaseUser.getIdToken(true);
     const resp = await fetch('/api/admin/auth/verify', {
@@ -298,6 +297,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       }
       return;
     }
+    // Main Admin signing in through the regular customer login must land in Admin,
+    // not in the customer account page.
+    if (isMainAdminEmail(user.email) && user.emailVerified) {
+      navigate('/admin', { replace: true });
+      return;
+    }
     if (customerVerifiedSession.checked && customerVerifiedSession.verified) {
       navigate(redirectPath, { replace: true });
     }
@@ -336,14 +341,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     setDomainNotice(false);
 
     try {
-      if (isAdminRedirect && auth.currentUser && !isSuperAdmin) {
+      if ((isAdminRedirect || (auth.currentUser && isMainAdminEmail(auth.currentUser.email))) && auth.currentUser && !isSuperAdmin) {
         await signOut(auth);
       }
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await signInWithPopup(auth, provider);
 
-      if (isAdminRedirect) {
+      if (isAdminRedirect || isMainAdminEmail(cred.user.email)) {
         const isAllowedAdmin = await verifyServerAdminSession(cred.user);
         if (!isAllowedAdmin) {
           await reportFailedAdminLoginAttempt(cred.user.email || cred.user.uid, 'unauthorized_google_admin_attempt');
@@ -447,8 +452,10 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       }
 
       if (tab === 'login') {
+        // Main Admin credentials use the Admin authentication flow, not customer lockout.
+        const isMainAdminLogin = isMainAdminEmail(targetEmail);
         // Step 1: Pre-check customer lockout
-        if (!isAdminRedirect) {
+        if (!isAdminRedirect && !isMainAdminLogin) {
           const lockCheckResp = await fetch('/api/customer/auth/password/check-lockout', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -476,7 +483,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           cred = await signInWithEmailAndPassword(auth, targetEmail, password);
         } catch (authErr) {
           // If login failed, record failed attempt on backend to track wrong password lockout
-          if (!isAdminRedirect) {
+          if (!isAdminRedirect && !isMainAdminLogin) {
             const failResp = await fetch('/api/customer/auth/password/record-failure', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -502,7 +509,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         }
 
         // Admin flow
-        if (isAdminRedirect) {
+        if (isAdminRedirect || isMainAdminEmail(cred.user.email)) {
           const isAllowedAdmin = await verifyServerAdminSession(cred.user);
           if (!isAllowedAdmin) {
             await reportFailedAdminLoginAttempt(cred.user.email || targetEmail, 'unauthorized_email_admin_attempt');
