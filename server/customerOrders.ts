@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import {
   calculateCheckoutBreakdown,
@@ -8,6 +9,7 @@ import {
   fromFirestoreValue,
   toFirestoreValue,
 } from './aiProductAssistant.js';
+import { FieldValue, Timestamp, getAdminFirebaseServices } from './firebaseAdmin.js';
 import {
   validateAuthoritativeCheckout,
   type AuthoritativeProductPriceRecord,
@@ -16,6 +18,74 @@ import {
 import { authenticateVerifiedCustomerSession } from './customerAuthSecurity.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
 import { extractClientIp } from './securityMiddleware.js';
+
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
+
+function isServerFlagTrue(envName: string, defaultValue: boolean): boolean {
+  const raw = process.env[envName];
+  if (typeof raw !== 'string' || !raw.trim()) return defaultValue;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'true' || norm === '1' || norm === 'yes') return true;
+  if (norm === 'false' || norm === '0' || norm === 'no') return false;
+  return defaultValue;
+}
+
+export function resolveAllowedOrderPaymentMethod(requestedRaw: unknown):
+  | { ok: true; paymentMethod: 'COD' | 'BankTransfer' | 'JazzCash' | 'Easypaisa' | 'Card' | 'Raast'; paymentStatus: 'Unpaid' | 'PendingVerification' }
+  | { ok: false; code: string; error: string } {
+  const method = typeof requestedRaw === 'string' && requestedRaw.trim() ? requestedRaw.trim() : 'COD';
+  if (method === 'COD') {
+    if (!isServerFlagTrue('FEATURE_COD', true)) {
+      return { ok: false, code: 'PAYMENT_METHOD_DISABLED', error: 'Cash on Delivery is currently disabled.' };
+    }
+    return { ok: true, paymentMethod: 'COD', paymentStatus: 'Unpaid' };
+  }
+  if (method === 'BankTransfer') {
+    return { ok: true, paymentMethod: 'BankTransfer', paymentStatus: 'PendingVerification' };
+  }
+  const flagMap: Record<string, { enabledEnv: string; credEnvs: string[]; label: string }> = {
+    JazzCash: {
+      enabledEnv: 'FEATURE_JAZZCASH',
+      credEnvs: ['JAZZCASH_MERCHANT_ID', 'JAZZCASH_PASSWORD', 'JAZZCASH_INTEGRITY_SALT'],
+      label: 'JazzCash',
+    },
+    Easypaisa: {
+      enabledEnv: 'FEATURE_EASYPAISA',
+      credEnvs: ['EASYPAISA_STORE_ID', 'EASYPAISA_HASH_KEY'],
+      label: 'Easypaisa',
+    },
+    Card: {
+      enabledEnv: 'FEATURE_STRIPE',
+      credEnvs: ['STRIPE_SECRET_KEY'],
+      label: 'Card (Stripe)',
+    },
+    Raast: {
+      enabledEnv: 'FEATURE_RAAST',
+      credEnvs: ['RAAST_MERCHANT_IBAN'],
+      label: 'Raast',
+    },
+  };
+  const entry = flagMap[method];
+  if (!entry) {
+    return { ok: false, code: 'INVALID_PAYMENT_METHOD', error: `Unsupported payment method "${method}".` };
+  }
+  const enabled = isServerFlagTrue(entry.enabledEnv, false);
+  const configured = entry.credEnvs.every((k) => Boolean((process.env[k] || '').trim()));
+  if (!enabled || !configured) {
+    return {
+      ok: false,
+      code: 'PAYMENT_METHOD_DISABLED',
+      error: `${entry.label} is not active or configured. Use Cash on Delivery (COD) or Bank Transfer.`,
+    };
+  }
+  return {
+    ok: true,
+    paymentMethod: method as 'JazzCash' | 'Easypaisa' | 'Card' | 'Raast',
+    paymentStatus: 'PendingVerification',
+  };
+}
 
 function getFirestoreBaseUrl(): string {
   const projectId = firebaseConfig.projectId;
@@ -558,4 +628,571 @@ export async function handleCustomerOrderCancel(req: Request, res: Response): Pr
     cancellationRequested: true,
     cancellationReason: validation.updatedFields.cancellationReason,
   });
+}
+
+export interface CreateCustomerOrderInput {
+  idempotencyKey?: string;
+  orderType?: string;
+  customerName?: string;
+  phone?: string;
+  email?: string;
+  city?: string;
+  address?: string;
+  postalCode?: string;
+  deliveryInstructions?: string;
+  courier?: string;
+  paymentMethod?: string;
+  paymentReference?: string;
+  couponCode?: string;
+  loyaltyRedeemed?: number;
+  items?: Array<{
+    productId: string;
+    quantity: number;
+    selectedVariant?: string;
+    unitPrice?: number;
+  }>;
+}
+
+export interface OrderCreateTxContext {
+  getIdempotency(keyDocId: string): Promise<{
+    orderId?: string;
+    orderNumber?: string;
+    total?: number;
+    subtotal?: number;
+    discount?: number;
+    deliveryCharges?: number;
+    uid?: string;
+    status?: string;
+  } | null>;
+  getUser(uid: string): Promise<Record<string, unknown> | null>;
+  getProduct(productId: string): Promise<Record<string, unknown> | null>;
+  findCouponByCode(code: string): Promise<Record<string, unknown> | null>;
+  decrementProductStock(productId: string, newStock: number, quantityPurchased: number): void;
+  createOrder(orderId: string, orderData: Record<string, unknown>): void;
+  setIdempotency(keyDocId: string, payload: Record<string, unknown>): void;
+}
+
+export type OrderCreateResult =
+  | {
+      ok: true;
+      replayed: boolean;
+      orderId: string;
+      orderNumber: string;
+      total: number;
+      subtotal: number;
+      discount: number;
+      deliveryCharges: number;
+      paymentMethod: string;
+      paymentStatus: string;
+      orderStatus: 'Pending';
+    }
+  | {
+      ok: false;
+      status: 400 | 403 | 409 | 500 | 503;
+      code: string;
+      error: string;
+    };
+
+export async function executeCreateCustomerOrder(params: {
+  callerUid: string;
+  callerEmail?: string | null;
+  input: CreateCustomerOrderInput;
+  runTransaction: <T>(fn: (tx: OrderCreateTxContext) => Promise<T>) => Promise<T>;
+}): Promise<OrderCreateResult> {
+  const body = params.input || {};
+  const customerName = String(body.customerName || '').trim().slice(0, 120);
+  const phone = String(body.phone || '').trim().slice(0, 32);
+  const email = String(body.email || params.callerEmail || '').trim().slice(0, 200);
+  const city = String(body.city || '').trim().slice(0, 80);
+  const address = String(body.address || '').trim().slice(0, 400);
+  const postalCode = String(body.postalCode || '').trim().slice(0, 20);
+  const deliveryInstructions = String(body.deliveryInstructions || '').trim().slice(0, 400);
+  const courier = String(body.courier || 'TCS Courier').trim().slice(0, 60) || 'TCS Courier';
+  const paymentReference = String(body.paymentReference || '').trim().slice(0, 120);
+  const couponCode = typeof body.couponCode === 'string' ? body.couponCode.trim().toUpperCase().slice(0, 64) : '';
+  const loyaltyRequested = Number(body.loyaltyRedeemed || 0);
+
+  if (customerName.length < 2 || phone.length < 7 || city.length < 2 || address.length < 5) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_DELIVERY_DETAILS',
+      error: 'Valid recipient name, phone number, city, and delivery address are required.',
+    };
+  }
+
+  if (Number.isFinite(loyaltyRequested) && loyaltyRequested > 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'LOYALTY_VERIFICATION_REQUIRED',
+      error: 'Loyalty credit redemption is currently unavailable via direct API override.',
+    };
+  }
+
+  const paymentCheck = resolveAllowedOrderPaymentMethod(body.paymentMethod);
+  if (paymentCheck.ok === false) {
+    return {
+      ok: false,
+      status: 400,
+      code: paymentCheck.code,
+      error: paymentCheck.error,
+    };
+  }
+
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (rawItems.length === 0 || rawItems.length > 50) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_ORDER_ITEMS',
+      error: 'Order must contain between 1 and 50 items.',
+    };
+  }
+
+  const normalizedItems: Array<{
+    productId: string;
+    quantity: number;
+    selectedVariant: string;
+    clientUnitPrice?: number;
+  }> = [];
+  const totalQtyByProduct = new Map<string, number>();
+
+  for (const item of rawItems) {
+    const productId = String(item?.productId || '').trim();
+    const qty = Math.floor(Number(item?.quantity));
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(productId) || !Number.isInteger(qty) || qty < 1 || qty > 500) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_CHECKOUT_ITEM',
+        error: 'Invalid product ID or item quantity.',
+      };
+    }
+    normalizedItems.push({
+      productId,
+      quantity: qty,
+      selectedVariant: String(item?.selectedVariant || '').trim().slice(0, 60),
+      clientUnitPrice: item?.unitPrice !== undefined ? Number(item.unitPrice) : undefined,
+    });
+    totalQtyByProduct.set(productId, (totalQtyByProduct.get(productId) || 0) + qty);
+  }
+
+  const rawIdemp =
+    typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+      ? body.idempotencyKey.trim().slice(0, 128)
+      : '';
+  const idempDocId = rawIdemp
+    ? `idem_${crypto.createHash('sha256').update(`${params.callerUid}:${rawIdemp}`).digest('hex').slice(0, 40)}`
+    : '';
+
+  const requestedOrderType =
+    body.orderType === 'wholesale' || body.orderType === 'reseller' ? body.orderType : 'retail';
+
+  return params.runTransaction<OrderCreateResult>(async (tx) => {
+    // 1. Check persistent idempotency BEFORE stock mutation
+    if (idempDocId) {
+      const existingIdemp = await tx.getIdempotency(idempDocId);
+      if (existingIdemp && existingIdemp.orderId) {
+        return {
+          ok: true,
+          replayed: true,
+          orderId: String(existingIdemp.orderId),
+          orderNumber: String(existingIdemp.orderNumber || ''),
+          total: Number(existingIdemp.total || 0),
+          subtotal: Number(existingIdemp.subtotal || 0),
+          discount: Number(existingIdemp.discount || 0),
+          deliveryCharges: Number(existingIdemp.deliveryCharges || 0),
+          paymentMethod: paymentCheck.paymentMethod,
+          paymentStatus: paymentCheck.paymentStatus,
+          orderStatus: 'Pending',
+        };
+      }
+    }
+
+    // 2. Verify account not deleted + role for non-retail orderType
+    const userDoc = await tx.getUser(params.callerUid);
+    if (userDoc && userDoc.accountStatus === 'deleted') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'ACCOUNT_DELETED',
+        error: 'This account has been permanently deactivated.',
+      };
+    }
+
+    let finalOrderType: 'retail' | 'wholesale' | 'reseller' = 'retail';
+    if (requestedOrderType === 'wholesale') {
+      if (userDoc?.accountType === 'wholesale' && userDoc?.approvalStatus === 'approved') {
+        finalOrderType = 'wholesale';
+      } else {
+        return {
+          ok: false,
+          status: 403,
+          code: 'WHOLESALE_NOT_APPROVED',
+          error: 'Wholesale orders require an approved wholesale account.',
+        };
+      }
+    } else if (requestedOrderType === 'reseller') {
+      if (userDoc?.accountType === 'reseller' && userDoc?.approvalStatus === 'approved') {
+        finalOrderType = 'reseller';
+      } else {
+        return {
+          ok: false,
+          status: 403,
+          code: 'RESELLER_NOT_APPROVED',
+          error: 'Reseller orders require an approved reseller account.',
+        };
+      }
+    }
+
+    // 3. Read all referenced products (all tx reads BEFORE writes)
+    const productDocs = new Map<string, Record<string, unknown>>();
+    for (const productId of totalQtyByProduct.keys()) {
+      const prod = await tx.getProduct(productId);
+      if (!prod) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'PRODUCT_UNAVAILABLE',
+          error: 'One or more items in your cart are no longer available.',
+        };
+      }
+      productDocs.set(productId, prod);
+    }
+
+    const couponDoc = couponCode ? await tx.findCouponByCode(couponCode) : null;
+    if (couponCode) {
+      if (!couponDoc || couponDoc.active !== true) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_COUPON',
+          error: 'Coupon code is invalid or inactive.',
+        };
+      }
+    }
+
+    // 4. Verify availability, prices, and aggregate stock per product
+    const authoritativePriceByPid = new Map<string, number>();
+    const stockUpdates = new Map<string, { newStock: number; qtyPurchased: number }>();
+
+    for (const [productId, totalQty] of totalQtyByProduct.entries()) {
+      const prod = productDocs.get(productId)!;
+      if (prod.published !== true) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'PRODUCT_UNAVAILABLE',
+          error: `Product "${String(prod.nameEn || productId)}" is not published for sale.`,
+        };
+      }
+      const retailPrice = Number(prod.retailPrice ?? 0);
+      const salePrice = typeof prod.salePrice === 'number' ? prod.salePrice : undefined;
+      const effectiveUnitPrice =
+        salePrice && Number.isFinite(salePrice) && salePrice > 0 && salePrice < retailPrice
+          ? Math.max(0, Math.round(salePrice))
+          : Math.max(0, Math.round(retailPrice));
+
+      if (!Number.isFinite(effectiveUnitPrice) || effectiveUnitPrice <= 0) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'PRODUCT_UNAVAILABLE',
+          error: 'Product pricing unavailable.',
+        };
+      }
+
+      authoritativePriceByPid.set(productId, effectiveUnitPrice);
+
+      const isPreOrder = prod.isPreOrder === true;
+      if (!isPreOrder && typeof prod.stockQuantity === 'number') {
+        if (prod.stockQuantity < totalQty) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'INSUFFICIENT_STOCK',
+            error: `Insufficient stock for "${String(prod.nameEn || productId)}".`,
+          };
+        }
+        stockUpdates.set(productId, {
+          newStock: prod.stockQuantity - totalQty,
+          qtyPurchased: totalQty,
+        });
+      }
+    }
+
+    const authoritativeItems: Array<{
+      productId: string;
+      code: string;
+      nameEn: string;
+      nameUr: string;
+      image: string;
+      selectedVariant: string;
+      unitPrice: number;
+      quantity: number;
+      lineTotal: number;
+    }> = [];
+
+    for (const reqItem of normalizedItems) {
+      const prod = productDocs.get(reqItem.productId)!;
+      const unitPrice = authoritativePriceByPid.get(reqItem.productId)!;
+      if (
+        reqItem.clientUnitPrice !== undefined &&
+        Number.isFinite(reqItem.clientUnitPrice) &&
+        Math.round(reqItem.clientUnitPrice) !== unitPrice
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'PRICE_TAMPERING_DETECTED',
+          error: 'Product pricing changed or did not match live catalog prices. Please refresh your cart.',
+        };
+      }
+
+      const firstImg = Array.isArray(prod.images) && typeof prod.images[0] === 'string'
+        ? String(prod.images[0])
+        : typeof prod.image === 'string'
+        ? prod.image
+        : '';
+
+      authoritativeItems.push({
+        productId: reqItem.productId,
+        code: String(prod.code || reqItem.productId).slice(0, 40),
+        nameEn: String(prod.nameEn || 'NikZorah Product').slice(0, 160),
+        nameUr: String(prod.nameUr || '').slice(0, 160),
+        image: firstImg.slice(0, 512),
+        selectedVariant: reqItem.selectedVariant,
+        unitPrice,
+        quantity: reqItem.quantity,
+        lineTotal: unitPrice * reqItem.quantity,
+      });
+    }
+
+    // 5. Server-side coupon discount & breakdown
+    const prelim = calculateCheckoutBreakdown(authoritativeItems, 0, 0);
+    let authoritativeDiscount = 0;
+    if (couponDoc) {
+      const minOrder = Number(couponDoc.minOrderAmount || 0);
+      if (Number.isFinite(minOrder) && minOrder > 0 && prelim.productTotal < minOrder) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_COUPON',
+          error: 'Order does not meet coupon minimum.',
+        };
+      }
+      const discountType = couponDoc.discountType === 'percentage' ? 'percentage' : 'fixed';
+      const val = Number(couponDoc.value || 0);
+      if (!Number.isFinite(val) || val <= 0) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_COUPON',
+          error: 'Invalid coupon configuration.',
+        };
+      }
+      const rawDiscount =
+        discountType === 'percentage'
+          ? Math.round((prelim.productTotal * Math.min(90, val)) / 100)
+          : Math.round(val);
+      authoritativeDiscount = Math.max(0, Math.min(prelim.productTotal, rawDiscount));
+    }
+
+    const breakdown = calculateCheckoutBreakdown(authoritativeItems, authoritativeDiscount, 0);
+
+    // 6. Execute writes: decrement stock, create order, store idempotency record
+    for (const [productId, upd] of stockUpdates.entries()) {
+      tx.decrementProductStock(productId, upd.newStock, upd.qtyPurchased);
+    }
+
+    const orderId = `ord_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const orderNumber = `NZ-${new Date().getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+    const nowIso = new Date().toISOString();
+
+    const orderPayload: Record<string, unknown> = {
+      orderNumber,
+      userId: params.callerUid,
+      orderType: finalOrderType,
+      customerName,
+      phone,
+      email,
+      city,
+      address,
+      postalCode,
+      deliveryInstructions,
+      courier,
+      items: authoritativeItems,
+      totalUnits: breakdown.totalUnits,
+      subtotal: breakdown.productTotal,
+      discount: breakdown.discountAmount,
+      couponCode,
+      loyaltyRedeemed: 0,
+      deliveryCharges: breakdown.deliveryCharges,
+      advanceDeliveryPayment: breakdown.advanceDeliveryPayment,
+      remainingCodAmount: breakdown.remainingCodAmount,
+      total: breakdown.grandTotal,
+      paymentMethod: paymentCheck.paymentMethod,
+      paymentStatus: paymentCheck.paymentStatus,
+      paymentReference,
+      bankProofUrl: '',
+      orderStatus: 'Pending',
+      trackingHistory: [
+        {
+          status: 'Pending',
+          location: 'NikZorah Order Desk',
+          note: 'Order received and awaiting confirmation.',
+          timestamp: nowIso,
+        },
+      ],
+    };
+
+    tx.createOrder(orderId, orderPayload);
+
+    if (idempDocId) {
+      tx.setIdempotency(idempDocId, {
+        uid: params.callerUid,
+        orderId,
+        orderNumber,
+        subtotal: breakdown.productTotal,
+        discount: breakdown.discountAmount,
+        deliveryCharges: breakdown.deliveryCharges,
+        total: breakdown.grandTotal,
+        createdAtIso: nowIso,
+      });
+    }
+
+    return {
+      ok: true,
+      replayed: false,
+      orderId,
+      orderNumber,
+      total: breakdown.grandTotal,
+      subtotal: breakdown.productTotal,
+      discount: breakdown.discountAmount,
+      deliveryCharges: breakdown.deliveryCharges,
+      paymentMethod: paymentCheck.paymentMethod,
+      paymentStatus: paymentCheck.paymentStatus,
+      orderStatus: 'Pending',
+    };
+  });
+}
+
+let createOrderTxRunnerOverride:
+  | (<T>(fn: (tx: OrderCreateTxContext) => Promise<T>) => Promise<T>)
+  | null = null;
+
+export function setCreateOrderTxRunnerForTests(
+  runner: (<T>(fn: (tx: OrderCreateTxContext) => Promise<T>) => Promise<T>) | null
+): void {
+  createOrderTxRunnerOverride = runner;
+}
+
+export async function handleCreateCustomerOrder(req: Request, res: Response): Promise<void> {
+  const auth = await authenticateVerifiedCustomerSession(req);
+  if ('status' in auth) {
+    res.status(auth.status).json({ ok: false, code: auth.code, error: auth.details });
+    return;
+  }
+
+  let runTransaction: <T>(fn: (tx: OrderCreateTxContext) => Promise<T>) => Promise<T>;
+  if (createOrderTxRunnerOverride) {
+    runTransaction = createOrderTxRunnerOverride;
+  } else {
+    const services = getAdminFirebaseServices();
+    if (!services.ok) {
+      res.status(503).json({
+        ok: false,
+        code: 'ORDER_SERVICE_UNAVAILABLE',
+        error: 'Order processing service is temporarily unavailable.',
+      });
+      return;
+    }
+
+    runTransaction = async <T>(fn: (tx: OrderCreateTxContext) => Promise<T>): Promise<T> => {
+      return services.firestore.runTransaction(async (fsTx) => {
+        const ctx: OrderCreateTxContext = {
+          async getIdempotency(keyDocId) {
+            const snap = await fsTx.get(services.firestore.collection('orderIdempotencyKeys').doc(keyDocId));
+            return snap.exists ? ((snap.data() || null) as Record<string, unknown> | null) : null;
+          },
+          async getUser(uid) {
+            const snap = await fsTx.get(services.firestore.collection('users').doc(uid));
+            return snap.exists ? ((snap.data() || null) as Record<string, unknown> | null) : null;
+          },
+          async getProduct(productId) {
+            const snap = await fsTx.get(services.firestore.collection('products').doc(productId));
+            return snap.exists ? ((snap.data() || null) as Record<string, unknown> | null) : null;
+          },
+          async findCouponByCode(code) {
+            const q = services.firestore.collection('coupons').where('code', '==', code).limit(1);
+            const snap = await fsTx.get(q);
+            const first = snap.docs[0];
+            return first ? ((first.data() || null) as Record<string, unknown> | null) : null;
+          },
+          decrementProductStock(productId, _newStock, quantityPurchased) {
+            fsTx.update(services.firestore.collection('products').doc(productId), {
+              stockQuantity: FieldValue.increment(-quantityPurchased),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          createOrder(orderId, orderData) {
+            fsTx.create(services.firestore.collection('orders').doc(orderId), {
+              ...orderData,
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          },
+          setIdempotency(keyDocId, payload) {
+            fsTx.create(services.firestore.collection('orderIdempotencyKeys').doc(keyDocId), {
+              ...payload,
+              expiresAt: Timestamp.fromDate(new Date(Date.now() + 24 * 60 * 60 * 1000)),
+              createdAt: FieldValue.serverTimestamp(),
+            });
+          },
+        };
+        return fn(ctx);
+      });
+    };
+  }
+
+  try {
+    const result = await executeCreateCustomerOrder({
+      callerUid: auth.caller.uid,
+      callerEmail: auth.caller.email,
+      input: (req.body || {}) as CreateCustomerOrderInput,
+      runTransaction,
+    });
+
+    if (result.ok === false) {
+      if (result.code === 'PRICE_TAMPERING_DETECTED') {
+        await defaultSecurityMonitoring.raiseAlert({
+          triggerType: 'security_rule_violation',
+          severity: 'high',
+          actorUid: auth.caller.uid,
+          actorEmail: auth.caller.email || '',
+          targetPath: 'orders/create',
+          clientIp: extractClientIp(req),
+          summary: `Blocked price-tampered checkout attempt by UID ${auth.caller.uid}.`,
+        });
+      }
+      res.status(result.status).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+      });
+      return;
+    }
+
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (err) {
+    if (!isTestRuntime()) {
+      console.error('[Orders] Transactional create failed:', err instanceof Error ? err.message : err);
+    }
+    res.status(500).json({
+      ok: false,
+      code: 'ORDER_CREATE_FAILED',
+      error: 'Unable to create order right now. Please try again.',
+    });
+  }
 }

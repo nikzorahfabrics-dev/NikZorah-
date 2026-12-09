@@ -51,6 +51,7 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../../contexts/AppContext';
 import { auth, db, formatFirestoreErrorMessage, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { apiFetch } from '../../lib/apiClient';
 import { updateProductInventoryStock } from '../../lib/firestore';
 import { AdminReauthModal } from '../../components/admin/AdminReauthModal';
 import { sendAdminAuditEvent } from '../../lib/adminSecurityClient';
@@ -306,7 +307,7 @@ export const AdminDashboardPage: React.FC = () => {
     (async () => {
       try {
         const freshToken = await user.getIdToken(true);
-        const resp = await fetch('/api/admin/auth/verify', {
+        const resp = await apiFetch('/api/admin/auth/verify', {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${freshToken}`,
@@ -336,7 +337,12 @@ export const AdminDashboardPage: React.FC = () => {
         ) {
           setServerVerifyInfo({
             uid: String(data.uid || user.uid),
-            email: String(data.email || user.email || PRIMARY_ADMIN_EMAIL),
+            email: String(
+              data.email ||
+                user.email ||
+                auth.currentUser?.email ||
+                (data.isMainAdmin ? PRIMARY_ADMIN_EMAIL : '')
+            ),
             emailVerified: true,
             isMainAdmin: Boolean(data.isMainAdmin),
             role: String(data.role || (isMainAdmin ? 'main_admin' : 'secondary_admin')),
@@ -383,11 +389,11 @@ export const AdminDashboardPage: React.FC = () => {
     try {
       const token = await activeUser.getIdToken();
       const [alertsResp, delResp] = await Promise.all([
-        fetch('/api/admin/security-alerts', {
+        apiFetch('/api/admin/security-alerts', {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
           cache: 'no-store',
         }),
-        fetch('/api/admin/deletion-requests', {
+        apiFetch('/api/admin/deletion-requests', {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
           cache: 'no-store',
         }),
@@ -560,7 +566,7 @@ export const AdminDashboardPage: React.FC = () => {
       try {
         const token = user ? await user.getIdToken() : '';
         if (!token || cancelledIntegrations) return;
-        const resp = await fetch('/api/integrations/status', {
+        const resp = await apiFetch('/api/integrations/status', {
           headers: {
             Authorization: `Bearer ${token}`,
             Accept: 'application/json',
@@ -1915,7 +1921,7 @@ export const AdminDashboardPage: React.FC = () => {
                         setCustomerExportBusy(fmt);
                         try {
                           const token = await activeUser.getIdToken();
-                          const resp = await fetch('/api/admin/customers/export', {
+                          const resp = await apiFetch('/api/admin/customers/export', {
                             method: 'POST',
                             headers: {
                               'Content-Type': 'application/json',
@@ -2177,7 +2183,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   setStaffSecurityActionId(req.id);
                                   try {
                                     const token = await activeUser.getIdToken();
-                                    const resp = await fetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
+                                    const resp = await apiFetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
                                       method: 'POST',
                                       headers: {
                                         'Content-Type': 'application/json',
@@ -2209,7 +2215,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   setStaffSecurityActionId(req.id);
                                   try {
                                     const token = await activeUser.getIdToken();
-                                    const resp = await fetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
+                                    const resp = await apiFetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
                                       method: 'POST',
                                       headers: {
                                         'Content-Type': 'application/json',
@@ -2247,7 +2253,7 @@ export const AdminDashboardPage: React.FC = () => {
                                     setStaffSecurityActionId(req.id);
                                     try {
                                       const token = await activeUser.getIdToken(true);
-                                      const resp = await fetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/execute`, {
+                                      const resp = await apiFetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/execute`, {
                                         method: 'POST',
                                         headers: {
                                           'Content-Type': 'application/json',
@@ -2340,7 +2346,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   setStaffSecurityActionId(alert.id);
                                   try {
                                     const token = await activeUser.getIdToken();
-                                    const resp = await fetch(`/api/admin/security-alerts/${encodeURIComponent(alert.id)}/decision`, {
+                                    const resp = await apiFetch(`/api/admin/security-alerts/${encodeURIComponent(alert.id)}/decision`, {
                                       method: 'POST',
                                       headers: {
                                         'Content-Type': 'application/json',

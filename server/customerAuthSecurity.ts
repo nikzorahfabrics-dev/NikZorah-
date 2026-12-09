@@ -18,6 +18,7 @@ import {
 } from '../shared/businessPolicy.js';
 import {
   authenticateFirebaseBearer,
+  authenticateProductAdmin,
   firebaseConfig,
   fromFirestoreValue,
   toFirestoreValue,
@@ -1959,7 +1960,6 @@ function handleCustomerPersistenceRouteError(
       verified: false,
       code: err.code,
       error: err.publicMessage,
-      details: err.message,
     });
     return;
   }
@@ -1970,7 +1970,6 @@ function handleCustomerPersistenceRouteError(
       verified: false,
       code: 'SECURITY_CONFIG_ERROR',
       error: 'Customer verification is not configured on this server.',
-      details: msg,
     });
     return;
   }
@@ -1979,7 +1978,6 @@ function handleCustomerPersistenceRouteError(
     verified: false,
     code: 'PERSISTENCE_UNAVAILABLE',
     error: 'Verification service is temporarily unavailable. Please try again shortly.',
-    details: msg,
   });
 }
 
@@ -2336,6 +2334,16 @@ export async function handleCustomerResetLockout(
   req: Request,
   res: Response
 ): Promise<void> {
+  const adminAuth = await authenticateProductAdmin(req);
+  if ('status' in adminAuth) {
+    res.status(adminAuth.status).json({
+      ok: false,
+      code: adminAuth.code,
+      error: adminAuth.details,
+    });
+    return;
+  }
+
   const body = (req.body || {}) as { email?: string; uid?: string };
   const target = String(body.email || body.uid || '').trim();
   if (!target) {

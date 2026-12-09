@@ -24,6 +24,7 @@ import {
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import { SafeImage } from './SafeImage';
 import { DEFAULT_BRAND_LOGO_URL } from './BrandLogo';
 import { buildWhatsAppUrl, OFFICIAL_WHATSAPP_DISPLAY } from './WhatsAppButton';
@@ -445,7 +446,7 @@ export const AiAssistantWidget: React.FC = () => {
     }
 
     try {
-      const res = await fetch('/api/ai/tts', {
+      const res = await apiFetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text.slice(0, 750) }),
@@ -548,7 +549,7 @@ export const AiAssistantWidget: React.FC = () => {
           });
           reader.readAsDataURL(blob);
           const audioBase64 = await base64Promise;
-          const apiRes = await fetch('/api/ai/transcribe', {
+          const apiRes = await apiFetch('/api/ai/transcribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -923,7 +924,7 @@ export const AiAssistantWidget: React.FC = () => {
       const idToken =
         user && user.emailVerified ? await user.getIdToken().catch(() => '') : '';
 
-      const res = await fetch('/api/ai/assistant', {
+      const res = await apiFetch('/api/ai/assistant', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

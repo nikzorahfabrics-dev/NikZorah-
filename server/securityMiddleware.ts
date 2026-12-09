@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { getAdminFirebaseServices } from './firebaseAdmin.js';
 
 function readProjectFirebaseConfig(): { projectId: string } {
   try {
@@ -17,6 +18,10 @@ function readProjectFirebaseConfig(): { projectId: string } {
 }
 
 const projectFirebaseConfig = readProjectFirebaseConfig();
+
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT);
+}
 
 export function buildContentSecurityPolicy(): string {
   return [
@@ -171,7 +176,7 @@ function extractNonAuthoritativeAccountBucketHint(req: Request): string {
 }
 
 export function getRateLimitStoreStatus(): {
-  mode: 'upstash_redis_rest' | 'in_memory_single_instance';
+  mode: 'upstash_redis_rest' | 'firestore_distributed' | 'in_memory_single_instance';
   distributed: boolean;
   note: string;
 } {
@@ -186,10 +191,17 @@ export function getRateLimitStoreStatus(): {
       note: 'Distributed Redis REST sliding counter active across serverless instances.',
     };
   }
+  if (!isTestRuntime() && getAdminFirebaseServices().ok) {
+    return {
+      mode: 'firestore_distributed',
+      distributed: true,
+      note: 'Distributed Firestore transaction rate-limit counter active across serverless instances.',
+    };
+  }
   return {
     mode: 'in_memory_single_instance',
     distributed: false,
-    note: 'Single-instance memory rate limiting active (zero cost). Configure UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN for multi-instance shared Vercel state.',
+    note: 'Single-instance memory rate limiting active. Configure UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN or Firebase Admin credentials for multi-instance shared state.',
   };
 }
 
@@ -221,6 +233,49 @@ async function incrementUpstashCounter(key: string, windowMs: number): Promise<n
   }
 }
 
+export async function incrementFirestoreRateLimitCounter(
+  key: string,
+  windowMs: number
+): Promise<number | null> {
+  if (isTestRuntime()) return null;
+  const services = getAdminFirebaseServices();
+  if (!services.ok) return null;
+
+  try {
+    const now = Date.now();
+    const windowBucket = Math.floor(now / windowMs);
+    const docId = crypto
+      .createHash('sha256')
+      .update(`${key}:${windowBucket}`)
+      .digest('hex')
+      .slice(0, 48);
+    const ref = services.firestore.collection('rateLimitCounters').doc(docId);
+
+    const nextCount = await services.firestore.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists ? (snap.data() as { count?: number } | undefined) : undefined;
+      const current = typeof data?.count === 'number' && Number.isFinite(data.count) ? data.count : 0;
+      const updated = current + 1;
+      tx.set(
+        ref,
+        {
+          count: updated,
+          windowBucket,
+          windowMs,
+          expiresAtMs: (windowBucket + 2) * windowMs,
+          updatedAtMs: now,
+        },
+        { merge: true }
+      );
+      return updated;
+    });
+
+    return Number.isFinite(nextCount) ? nextCount : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface RateLimiterOptions {
   name: string;
   windowMs: number;
@@ -228,6 +283,7 @@ export interface RateLimiterOptions {
   maxEntries?: number;
   scopeByAccount?: boolean;
   scopeByRoute?: boolean;
+  distributedCounterOverride?: (key: string, windowMs: number) => Promise<number | null>;
   onLimitExceeded?: (info: {
     limiterName: string;
     ip: string;
@@ -306,42 +362,54 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
       next();
     };
 
+    const finishWithDistributedCount = (distributedCount: number | null) => {
+      if (distributedCount === null) {
+        finishWithMemory();
+        return;
+      }
+      if (distributedCount > maxRequests) {
+        const retryAfterSec = Math.max(1, Math.ceil(windowMs / 1000));
+        res.setHeader('Retry-After', String(retryAfterSec));
+        res.setHeader('X-RateLimit-Limit', String(maxRequests));
+        res.setHeader('X-RateLimit-Remaining', '0');
+        if (options.onLimitExceeded) {
+          options.onLimitExceeded({
+            limiterName: options.name,
+            ip: clientIp,
+            route: routeKey,
+            hitsInWindow: distributedCount,
+            maxRequests,
+          });
+        }
+        res.status(429).json({
+          success: false,
+          ok: false,
+          code: 'RATE_LIMIT_EXCEEDED',
+          error: 'Too many requests. Please wait a moment and try again.',
+          retryAfterSeconds: retryAfterSec,
+        });
+        return;
+      }
+      res.setHeader('X-RateLimit-Limit', String(maxRequests));
+      res.setHeader('X-RateLimit-Remaining', String(Math.max(0, maxRequests - distributedCount)));
+      next();
+    };
+
+    if (typeof options.distributedCounterOverride === 'function') {
+      void options.distributedCounterOverride(key, windowMs).then(finishWithDistributedCount);
+      return;
+    }
+
     if (
       (process.env.UPSTASH_REDIS_REST_URL || '').trim() &&
       (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim()
     ) {
-      void incrementUpstashCounter(key, windowMs).then((distributedCount) => {
-        if (distributedCount === null) {
-          finishWithMemory();
-          return;
-        }
-        if (distributedCount > maxRequests) {
-          const retryAfterSec = Math.max(1, Math.ceil(windowMs / 1000));
-          res.setHeader('Retry-After', String(retryAfterSec));
-          res.setHeader('X-RateLimit-Limit', String(maxRequests));
-          res.setHeader('X-RateLimit-Remaining', '0');
-          if (options.onLimitExceeded) {
-            options.onLimitExceeded({
-              limiterName: options.name,
-              ip: clientIp,
-              route: routeKey,
-              hitsInWindow: distributedCount,
-              maxRequests,
-            });
-          }
-          res.status(429).json({
-            success: false,
-            ok: false,
-            code: 'RATE_LIMIT_EXCEEDED',
-            error: 'Too many requests. Please wait a moment and try again.',
-            retryAfterSeconds: retryAfterSec,
-          });
-          return;
-        }
-        res.setHeader('X-RateLimit-Limit', String(maxRequests));
-        res.setHeader('X-RateLimit-Remaining', String(Math.max(0, maxRequests - distributedCount)));
-        next();
-      });
+      void incrementUpstashCounter(key, windowMs).then(finishWithDistributedCount);
+      return;
+    }
+
+    if (!isTestRuntime() && getAdminFirebaseServices().ok) {
+      void incrementFirestoreRateLimitCounter(key, windowMs).then(finishWithDistributedCount);
       return;
     }
 
@@ -416,15 +484,16 @@ export async function verifyAppCheckJwt(
   const expectedProjectNumber = (options?.projectNumber || process.env.FIREBASE_PROJECT_NUMBER || '').trim();
   const expectedProjectId = (options?.projectId || projectFirebaseConfig.projectId || '').trim();
   const audList = Array.isArray(payload.aud) ? payload.aud : [];
-  if (expectedProjectNumber || expectedProjectId) {
-    const matchesProject = audList.some(
-      (a) =>
-        (expectedProjectNumber && a === `projects/${expectedProjectNumber}`) ||
-        (expectedProjectId && a === `projects/${expectedProjectId}`)
-    );
-    if (!matchesProject) {
-      return { valid: false, reason: 'App Check audience does not match NikZorah Firebase project.' };
-    }
+  if (!expectedProjectNumber && !expectedProjectId) {
+    return { valid: false, reason: 'Firebase project identity not configured for App Check verification.' };
+  }
+  const matchesProject = audList.some(
+    (a) =>
+      (expectedProjectNumber && a === `projects/${expectedProjectNumber}`) ||
+      (expectedProjectId && a === `projects/${expectedProjectId}`)
+  );
+  if (!matchesProject) {
+    return { valid: false, reason: 'App Check audience does not match NikZorah Firebase project.' };
   }
 
   try {
@@ -461,6 +530,19 @@ export function createAppCheckMiddleware(options?: {
       typeof options?.enforcedOverride === 'boolean' ? options.enforcedOverride : isAppCheckEnforced();
     const rawHeader = req.headers['x-firebase-appcheck'];
     const token = typeof rawHeader === 'string' ? rawHeader.trim() : '';
+
+    if (
+      enforced &&
+      !((process.env.FIREBASE_PROJECT_NUMBER || '').trim() || projectFirebaseConfig.projectId)
+    ) {
+      res.status(503).json({
+        success: false,
+        ok: false,
+        code: 'APP_CHECK_NOT_CONFIGURED',
+        error: 'App verification project configuration is missing on the server.',
+      });
+      return;
+    }
 
     if (!token) {
       if (!enforced) {
@@ -515,10 +597,7 @@ export function createAppCheckMiddleware(options?: {
 // --- CAPTCHA Verification Helper (Optional unless ENFORCE_SIGNUP_CAPTCHA=true) ---
 
 export function isSignupCaptchaEnforced(): boolean {
-  return (
-    String(process.env.ENFORCE_SIGNUP_CAPTCHA || '').trim().toLowerCase() === 'true' &&
-    Boolean((process.env.RECAPTCHA_SECRET_KEY || '').trim())
-  );
+  return String(process.env.ENFORCE_SIGNUP_CAPTCHA || '').trim().toLowerCase() === 'true';
 }
 
 export async function verifyRecaptchaToken(params: {

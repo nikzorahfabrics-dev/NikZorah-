@@ -10,6 +10,7 @@ import type {
 } from '../types/nikzorah';
 import type { AiProductEditUpdates } from '../components/admin/AiProductEditorPanel';
 import { logUploadDiagnostic, parseFetchResponseHeaders } from './uploadDiagnostics';
+import { apiFetch } from '../lib/apiClient';
 
 export interface VisionImageAssignment {
   index: number;
@@ -143,7 +144,7 @@ async function fetchAuthenticatedAi<T>(
     Authorization: `Bearer ${token}`,
   };
 
-  const resp = await fetch(endpoint, {
+  const resp = await apiFetch(endpoint, {
     method,
     headers: requestHeaders,
     ...(method === 'POST' && payload ? { body: JSON.stringify(payload) } : {}),

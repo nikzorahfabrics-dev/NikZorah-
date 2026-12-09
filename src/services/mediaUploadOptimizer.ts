@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { apiFetch, getAppCheckHeaders } from '../lib/apiClient';
 import {
   logUploadDiagnostic,
   parseFetchResponseHeaders,
@@ -27,7 +28,6 @@ const ALLOWED_IMAGE_MIME = new Set([
   'image/webp',
   'image/avif',
   'image/gif',
-  'image/svg+xml',
 ]);
 const ALLOWED_VIDEO_MIME = new Set(['video/mp4', 'video/webm']);
 export type UploadVariantName = 'master' | 'large' | 'card' | 'thumb';
@@ -662,14 +662,6 @@ function sendXhrFormData(
 
     options.signal?.addEventListener('abort', onAbortSignal, { once: true });
 
-    xhr.open('POST', endpoint, true);
-    for (const [k, v] of Object.entries(requestHeaders)) {
-      xhr.setRequestHeader(k, v);
-    }
-    xhr.timeout = options.timeoutMs;
-
-    bumpStallWatchdog();
-
     xhr.upload.onprogress = (ev: ProgressEvent) => {
       if (finished) return;
       bumpStallWatchdog();
@@ -729,7 +721,21 @@ function sendXhrFormData(
       });
     };
 
-    xhr.send(formData);
+    void getAppCheckHeaders()
+      .catch(() => ({} as Record<string, string>))
+      .then((acHeaders) => {
+        if (finished || options.signal?.aborted) return;
+        for (const [k, v] of Object.entries(acHeaders)) {
+          if (v && !requestHeaders[k]) requestHeaders[k] = v;
+        }
+        xhr.open('POST', endpoint, true);
+        for (const [k, v] of Object.entries(requestHeaders)) {
+          xhr.setRequestHeader(k, v);
+        }
+        xhr.timeout = options.timeoutMs;
+        bumpStallWatchdog();
+        xhr.send(formData);
+      });
   });
 }
 
@@ -968,7 +974,7 @@ async function tryCheckDuplicateMedia(
 ): Promise<(NormalizedBackendMediaData & { deduplicated: boolean }) | null> {
   if (!/^[a-f0-9]{64}$/i.test(sha256)) return null;
   try {
-    const res = await fetch('/api/media/check-duplicate', {
+    const res = await apiFetch('/api/media/check-duplicate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1141,7 +1147,7 @@ async function uploadChunkedWithAuthRetry(
   options.onStageChange?.('uploading');
 
   const cleanupRemoteChunks = () => {
-    void fetch(`/api/media/upload-chunk/${encodeURIComponent(uploadId)}`, {
+    void apiFetch(`/api/media/upload-chunk/${encodeURIComponent(uploadId)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
       keepalive: true,
@@ -1335,7 +1341,7 @@ export async function processAndUploadProductImage(
 
       void recordPerformanceMetric({
         metricType: 'image_upload',
-        fileType: uploaded.mimeType || file.type || 'image/svg+xml',
+        fileType: uploaded.mimeType || file.type || 'image/webp',
         bytesOriginal: prepared.originalSizeBytes,
         bytesOptimized: finalBytes,
         durationMs: uploadMs,
@@ -1723,7 +1729,7 @@ export async function cleanupOrphanedProductMedia(
       Accept: 'application/json',
       Authorization: `Bearer ${token}`,
     };
-    const resp = await fetch('/api/media/cleanup', {
+    const resp = await apiFetch('/api/media/cleanup', {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify({ urls: uniqueUrls }),

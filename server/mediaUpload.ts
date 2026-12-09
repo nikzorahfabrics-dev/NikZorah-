@@ -6,7 +6,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Busboy from 'busboy';
 import { authenticateProductAdmin, firebaseConfig, type VerifiedFirebaseUser } from './aiProductAssistant.js';
+import { getAdminFirebaseServices } from './firebaseAdmin.js';
 import { isValidHttpsBlobUrl } from './securityMiddleware.js';
+
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
 
 const __filename =
   typeof import.meta !== 'undefined' && import.meta.url
@@ -18,25 +23,23 @@ export const MAX_IMAGE_BYTES = 18 * 1024 * 1024; // 18 MB untouched original lim
 export const MAX_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB video limit
 export const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // Safe under nginx 32M body limit
 
-const ALLOWED_EXTENSIONS = new Set([
+export const ALLOWED_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
   '.png',
   '.webp',
   '.avif',
   '.gif',
-  '.svg',
   '.mp4',
   '.webm',
 ]);
-const ALLOWED_MIME_TYPES = new Set([
+export const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
   'image/png',
   'image/webp',
   'image/avif',
   'image/gif',
-  'image/svg+xml',
   'video/mp4',
   'video/webm',
 ]);
@@ -115,8 +118,72 @@ const inFlightThumbJobs = new Map<string, Promise<void>>();
 const chunkSessions = new Map<string, ChunkUploadSession>();
 let persistChain: Promise<void> = Promise.resolve();
 
+async function persistMediaRecordToFirestore(record: MediaIndexRecord): Promise<void> {
+  if (isTestRuntime() || !firebaseConfig.projectId) return;
+  const services = getAdminFirebaseServices();
+  if (!services.ok) return;
+  try {
+    await services.firestore.collection('mediaLibrary').doc(record.hash).set(record, { merge: true });
+  } catch {
+    // Non-fatal fallback to disk/in-memory index
+  }
+}
+
+async function lookupMediaRecordFromFirestore(hash: string): Promise<MediaIndexRecord | undefined> {
+  if (isTestRuntime() || !firebaseConfig.projectId || !/^[a-f0-9]{64}$/.test(hash)) return undefined;
+  const services = getAdminFirebaseServices();
+  if (!services.ok) return undefined;
+  try {
+    const snap = await services.firestore.collection('mediaLibrary').doc(hash).get();
+    if (!snap.exists) return undefined;
+    const data = snap.data() as MediaIndexRecord | undefined;
+    if (data && typeof data.hash === 'string' && typeof data.originalUrl === 'string') {
+      mediaIndex.set(data.hash, data);
+      return data;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function listMediaRecordsFromFirestore(limit = 100): Promise<MediaIndexRecord[]> {
+  if (isTestRuntime() || !firebaseConfig.projectId) return [];
+  const services = getAdminFirebaseServices();
+  if (!services.ok) return [];
+  try {
+    const snap = await services.firestore
+      .collection('mediaLibrary')
+      .orderBy('createdAt', 'desc')
+      .limit(limit)
+      .get();
+    const rows: MediaIndexRecord[] = [];
+    for (const docSnap of snap.docs) {
+      const data = docSnap.data() as MediaIndexRecord | undefined;
+      if (data && typeof data.hash === 'string') {
+        mediaIndex.set(data.hash, data);
+        rows.push(data);
+      }
+    }
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
 async function saveChunkSessionMeta(session: ChunkUploadSession): Promise<void> {
-  if (IS_VERCEL) return;
+  chunkSessions.set(session.uploadId, session);
+  if (IS_VERCEL && !isTestRuntime() && firebaseConfig.projectId) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      await services.firestore
+        .collection('mediaUploadChunkSessions')
+        .doc(session.uploadId)
+        .set({ ...session }, { merge: true })
+        .catch(() => undefined);
+    }
+    return;
+  }
   try {
     const metaPath = resolveConfinedPath(TMP_DIR, `chunk_${session.uploadId}.meta.json`);
     await fs.promises.writeFile(metaPath, JSON.stringify(session), 'utf8');
@@ -128,7 +195,24 @@ async function saveChunkSessionMeta(session: ChunkUploadSession): Promise<void> 
 async function loadChunkSessionMeta(uploadId: string): Promise<ChunkUploadSession | undefined> {
   const mem = chunkSessions.get(uploadId);
   if (mem) return mem;
-  if (IS_VERCEL) return undefined;
+  if (IS_VERCEL && !isTestRuntime() && firebaseConfig.projectId) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const snap = await services.firestore.collection('mediaUploadChunkSessions').doc(uploadId).get();
+        if (snap.exists) {
+          const parsed = snap.data() as ChunkUploadSession;
+          if (parsed && parsed.uploadId === uploadId) {
+            chunkSessions.set(uploadId, parsed);
+            return parsed;
+          }
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
   try {
     const metaPath = resolveConfinedPath(TMP_DIR, `chunk_${uploadId}.meta.json`);
     if (fs.existsSync(metaPath)) {
@@ -146,13 +230,69 @@ async function loadChunkSessionMeta(uploadId: string): Promise<ChunkUploadSessio
 
 async function deleteChunkSessionMeta(uploadId: string): Promise<void> {
   chunkSessions.delete(uploadId);
-  if (IS_VERCEL) return;
+  if (IS_VERCEL && !isTestRuntime() && firebaseConfig.projectId) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      await services.firestore.collection('mediaUploadChunkSessions').doc(uploadId).delete().catch(() => undefined);
+      const chunksSnap = await services.firestore
+        .collection('mediaUploadChunks')
+        .where('uploadId', '==', uploadId)
+        .limit(128)
+        .get()
+        .catch(() => null);
+      if (chunksSnap) {
+        for (const docSnap of chunksSnap.docs) {
+          await docSnap.ref.delete().catch(() => undefined);
+        }
+      }
+    }
+    return;
+  }
   try {
     const metaPath = resolveConfinedPath(TMP_DIR, `chunk_${uploadId}.meta.json`);
     await fs.promises.unlink(metaPath).catch(() => {});
   } catch {
     // Ignore cleanup errors
   }
+}
+
+async function storeRemoteChunkPart(uploadId: string, chunkIndex: number, buf: Buffer): Promise<void> {
+  if (!IS_VERCEL || isTestRuntime()) return;
+  const services = getAdminFirebaseServices();
+  if (!services.ok) {
+    throw new Error('Chunk persistence requires Firestore Admin SDK in serverless environment.');
+  }
+  const SLICE_BYTES = 450_000;
+  const sliceCount = Math.max(1, Math.ceil(buf.length / SLICE_BYTES));
+  for (let s = 0; s < sliceCount; s += 1) {
+    const slice = buf.subarray(s * SLICE_BYTES, (s + 1) * SLICE_BYTES);
+    await services.firestore
+      .collection('mediaUploadChunks')
+      .doc(`${uploadId}_c${String(chunkIndex).padStart(4, '0')}_s${String(s).padStart(4, '0')}`)
+      .set({
+        uploadId,
+        chunkIndex,
+        sliceIndex: s,
+        dataB64: slice.toString('base64'),
+        createdAt: Date.now(),
+      });
+  }
+}
+
+async function reassembleRemoteChunksToFile(uploadId: string, destPath: string): Promise<void> {
+  const services = getAdminFirebaseServices();
+  if (!services.ok) {
+    throw new Error('Admin SDK unavailable to reassemble uploaded chunks.');
+  }
+  const snap = await services.firestore
+    .collection('mediaUploadChunks')
+    .where('uploadId', '==', uploadId)
+    .get();
+  const docs = snap.docs
+    .map((d) => d.data() as { chunkIndex: number; sliceIndex: number; dataB64: string })
+    .sort((a, b) => a.chunkIndex - b.chunkIndex || a.sliceIndex - b.sliceIndex);
+  const buffers = docs.map((d) => Buffer.from(d.dataB64, 'base64'));
+  await fs.promises.writeFile(destPath, Buffer.concat(buffers));
 }
 
 function logDiag(stage: string, meta: Record<string, unknown>): void {
@@ -352,14 +492,6 @@ export function detectMagicMediaType(header: Buffer): MagicDetection | null {
     }
     if (boxType === 'wide' || boxType === 'free' || boxType === 'moov') {
       return { kind: 'video', mimeType: 'video/mp4', canonicalExt: '.mp4' };
-    }
-  }
-
-  // SVG vector XML: UTF-8 text without NUL bytes containing <svg or <?xml ... <svg
-  if (!header.includes(0x00)) {
-    const headText = header.toString('utf8').replace(/^\uFEFF/, '').trimStart();
-    if (/^<svg(?:\s|>|$)/i.test(headText) || (/^<\?xml[\s>]/i.test(headText) && /<svg(?:\s|>|$)/i.test(headText))) {
-      return { kind: 'image', mimeType: 'image/svg+xml', canonicalExt: '.svg' };
     }
   }
 
@@ -627,7 +759,7 @@ function isAllowedOrigin(req: Request): string | null {
       }
     }
 
-    const extraAllowedHosts = String(process.env.ALLOWED_CORS_ORIGINS || '')
+    const extraAllowedHosts = `${process.env.CORS_ALLOWED_ORIGINS || ''},${process.env.ALLOWED_CORS_ORIGINS || ''}`
       .split(',')
       .map((entry) => {
         const trimmed = entry.trim();
@@ -684,7 +816,7 @@ export function mediaCorsMiddleware(req: Request, res: Response, next: NextFunct
     res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Firebase-AppCheck');
   }
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -795,25 +927,18 @@ async function finalizeTempUploadToStorage(params: {
   let effectiveSha256 = params.sha256;
   let effectiveSizeBytes = params.sizeBytes;
 
-  if (params.magic.canonicalExt === '.svg') {
-    const rawSvg = await fs.promises.readFile(params.tempPath);
-    const sanitizedSvg = sanitizeSvgBuffer(rawSvg);
-    if (!sanitizedSvg) {
-      await fs.promises.unlink(params.tempPath).catch(() => {});
-      throw new Error('SVG vector file is malformed or contains unsupported executable markup.');
-    }
-    if (!sanitizedSvg.equals(rawSvg)) {
-      await fs.promises.writeFile(params.tempPath, sanitizedSvg);
-      effectiveSizeBytes = sanitizedSvg.length;
-      effectiveSha256 = crypto.createHash('sha256').update(sanitizedSvg).digest('hex');
-    }
+  if (params.magic.canonicalExt === '.svg' || params.magic.mimeType === 'image/svg+xml') {
+    await fs.promises.unlink(params.tempPath).catch(() => {});
+    throw new Error('SVG uploads are disabled by security policy.');
   }
 
-  const existing = mediaIndex.get(effectiveSha256);
+  let existing = mediaIndex.get(effectiveSha256);
+  if (!existing) {
+    existing = await lookupMediaRecordFromFirestore(effectiveSha256);
+  }
   const skipAsyncThumb =
     params.variant === 'thumb' ||
     params.variant === 'card' ||
-    params.magic.canonicalExt === '.svg' ||
     params.magic.canonicalExt === '.gif';
 
   if (existing) {
@@ -891,6 +1016,7 @@ async function finalizeTempUploadToStorage(params: {
     };
 
     mediaIndex.set(effectiveSha256, record);
+    await persistMediaRecordToFirestore(record);
     void persistIndexStrict().catch(() => {});
     logDiag('Storage upload completed', {
       provider,
@@ -937,6 +1063,7 @@ async function finalizeTempUploadToStorage(params: {
   };
 
   mediaIndex.set(effectiveSha256, record);
+  await persistMediaRecordToFirestore(record);
   try {
     await persistIndexStrict();
   } catch (err) {
@@ -1073,10 +1200,21 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
     const { displayName, safeStem, ext } = sanitizeDisplayAndStem(info.filename || 'upload');
     const declaredMime = (info.mimeType || '').toLowerCase().trim();
 
-    const looksLikeImgExt = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.svg'].includes(ext);
+    const looksLikeImgExt = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'].includes(ext);
     const looksLikeVidExt = ['.mp4', '.webm'].includes(ext);
     const looksLikeImgMime = declaredMime.startsWith('image/') && ALLOWED_MIME_TYPES.has(declaredMime);
     const looksLikeVidMime = declaredMime.startsWith('video/') && ALLOWED_MIME_TYPES.has(declaredMime);
+
+    if (ext === '.svg' || declaredMime === 'image/svg+xml') {
+      streamRejected = true;
+      fileStream.resume();
+      abortWithError(
+        415,
+        'UNSUPPORTED_MEDIA_TYPE',
+        `SVG uploads ("${displayName}") are rejected by security policy. Allowed formats: JPG, JPEG, PNG, WEBP, AVIF, GIF, MP4, WEBM.`
+      );
+      return;
+    }
 
     if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_MIME_TYPES.has(declaredMime)) {
       streamRejected = true;
@@ -1084,7 +1222,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
       abortWithError(
         415,
         'UNSUPPORTED_MEDIA_TYPE',
-        `Unsupported file "${displayName}". Allowed formats: JPG, JPEG, PNG, WEBP, AVIF, GIF, SVG, MP4, WEBM.`
+        `Unsupported file "${displayName}". Allowed formats: JPG, JPEG, PNG, WEBP, AVIF, GIF, MP4, WEBM.`
       );
       return;
     }
@@ -1183,7 +1321,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
           headerChunks.push(slice);
           headerBytesLen += slice.length;
 
-          if (!magicVerified && ext !== '.svg' && declaredMime !== 'image/svg+xml' && headerBytesLen >= 16) {
+          if (!magicVerified && headerBytesLen >= 16) {
             const combined = Buffer.concat(headerChunks);
             magicVerified = detectMagicMediaType(combined);
             if (!magicVerified) {
@@ -1192,7 +1330,7 @@ export async function handleMediaUpload(req: Request, res: Response): Promise<vo
               abortWithError(
                 415,
                 'INVALID_FILE_SIGNATURE',
-                `Invalid file content for "${displayName}". Magic bytes do not match a valid JPG, PNG, WEBP, AVIF, GIF, SVG, MP4, or WEBM file.`
+                `Invalid file content for "${displayName}". Magic bytes do not match a valid JPG, PNG, WEBP, AVIF, GIF, MP4, or WEBM file.`
               );
               resolve();
               return;
@@ -1433,6 +1571,15 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
       let session = await loadChunkSessionMeta(uploadId);
       if (chunkIndex === 0 && !session) {
         const { displayName, safeStem, ext } = sanitizeDisplayAndStem(rawFileName);
+        if (ext === '.svg' || declaredMime === 'image/svg+xml') {
+          sendJsonError(
+            res,
+            415,
+            'UNSUPPORTED_MEDIA_TYPE',
+            `SVG uploads ("${displayName}") are rejected by security policy. Allowed: JPG, JPEG, PNG, WEBP, MP4, WEBM.`
+          );
+          return;
+        }
         if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_MIME_TYPES.has(declaredMime)) {
           sendJsonError(
             res,
@@ -1506,7 +1653,11 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
         session.magicVerified = magic;
       }
 
-      await fs.promises.appendFile(session.partPath, chunkBuf);
+      if (IS_VERCEL && !isTestRuntime()) {
+        await storeRemoteChunkPart(uploadId, chunkIndex, chunkBuf);
+      } else {
+        await fs.promises.appendFile(session.partPath, chunkBuf);
+      }
       session.bytesReceived += chunkBuf.length;
       session.nextChunkIndex += 1;
       await saveChunkSessionMeta(session);
@@ -1524,7 +1675,10 @@ export async function handleMediaChunkUpload(req: Request, res: Response): Promi
         return;
       }
 
-      // Final chunk arrived — compute SHA-256 and finalize atomically
+      // Final chunk arrived — reassemble if on serverless, compute SHA-256 and finalize atomically
+      if (IS_VERCEL && !isTestRuntime()) {
+        await reassembleRemoteChunksToFile(uploadId, session.partPath);
+      }
       await deleteChunkSessionMeta(uploadId);
       const sha256 = await new Promise<string>((resolve, reject) => {
         const h = crypto.createHash('sha256');
@@ -1600,6 +1754,9 @@ export async function handleCheckDuplicateMedia(req: Request, res: Response): Pr
     existing = mediaIndex.get(cleanHash);
   }
   if (!existing) {
+    existing = await lookupMediaRecordFromFirestore(cleanHash);
+  }
+  if (!existing) {
     res.json({ success: true, ok: true, exists: false });
     return;
   }
@@ -1654,6 +1811,9 @@ export async function handleGetMediaStatus(req: Request, res: Response): Promise
     existing = mediaIndex.get(cleanHash);
   }
   if (!existing) {
+    existing = await lookupMediaRecordFromFirestore(cleanHash);
+  }
+  if (!existing) {
     sendJsonError(res, 404, 'MEDIA_NOT_FOUND', 'Media record not found.');
     return;
   }
@@ -1666,6 +1826,7 @@ export async function handleListMedia(req: Request, res: Response): Promise<void
   if (!caller) return;
 
   syncIndexFromDisk();
+  await listMediaRecordsFromFirestore(100);
   const items = Array.from(mediaIndex.values())
     .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1))
     .slice(0, 100);
@@ -1755,10 +1916,6 @@ export function createMediaServingRouter(): Router {
         else if (ext === '.webp') res.setHeader('Content-Type', 'image/webp');
         else if (ext === '.avif') res.setHeader('Content-Type', 'image/avif');
         else if (ext === '.gif') res.setHeader('Content-Type', 'image/gif');
-        else if (ext === '.svg') {
-          res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-          res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-        }
         else if (ext === '.jpg' || ext === '.jpeg') res.setHeader('Content-Type', 'image/jpeg');
       },
     })

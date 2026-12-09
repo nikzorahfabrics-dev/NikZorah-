@@ -13,6 +13,7 @@ import {
   toSafeSecurityStateDocId,
 } from '../server/customerAuthSecurity.js';
 import {
+  ADMIN_SESSION_MAX_AGE_SEC,
   CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS,
   CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS,
   CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS,
@@ -467,11 +468,8 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
     assert.equal('code' in (verified.session as any), false);
   });
 
-  await t.test('20. Admin authentication has no 8-hour session expiration restriction', () => {
-    // Admin access continues via Firebase ID token refresh and explicit revocation
-    // Confirm no 8-hour session limit constant exists in businessPolicy
-    const adminMaxAge = 120; // 120-second reauth for sensitive Main Admin ops only
-    assert.equal(adminMaxAge, 120);
+  await t.test('20. Admin authentication enforces an 8-hour session limit while preserving 7-day customer TTL', () => {
+    assert.equal(ADMIN_SESSION_MAX_AGE_SEC, 8 * 3600);
     // Customer 7-day session duration is 604,800,000 ms
     assert.equal(CUSTOMER_VERIFIED_SESSION_TTL_MS, 7 * 24 * 60 * 60 * 1000);
   });

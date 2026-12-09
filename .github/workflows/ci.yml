@@ -1,0 +1,69 @@
+name: CI Verification & Security Rules
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-build-unit-security:
+    name: Typecheck, Rules Lint, Build & Unit/Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: ESLint Firestore Security Rules
+        run: npx eslint firestore.rules
+
+      - name: Build production Vite bundle
+        run: npm run build
+
+      - name: Run unit test suites
+        run: npm run test:unit
+
+      - name: Run security test suites
+        run: npm run test:security
+
+  firebase-emulator-rules:
+    name: Firebase Firestore & Storage Rules Emulator Suites
+    runs-on: ubuntu-latest
+    needs: lint-build-unit-security
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 17 for Firebase Emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies and Firebase CLI
+        run: |
+          npm ci
+          npm install -g firebase-tools
+
+      - name: Run Firestore & Storage Emulator tests
+        run: |
+          firebase emulators:exec --only firestore,storage --project demo-nikzorah-test \
+            "npx tsx --test tests/security.step1.emulator.test.ts tests/storage.rules.test.ts"

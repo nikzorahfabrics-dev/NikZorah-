@@ -17,8 +17,8 @@ import {
   OFFICIAL_WHATSAPP,
   OperationType,
 } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import {
-  isMainAdminEmail,
   PUBLIC_SUPPORT_EMAIL,
   RETAIL_ONLY_MODE,
   sanitizePublicSupportEmail,
@@ -395,7 +395,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       const token = await current.getIdToken();
-      const resp = await fetch('/api/customer/auth/session', {
+      const resp = await apiFetch('/api/customer/auth/session', {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -437,9 +437,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         !resolvedVerified &&
         !data.locked &&
         data.code !== 'ACCOUNT_DELETED' &&
-        !isMainAdminEmail(current.email)
+        data.code !== 'ADMIN_SEPARATE_LOGIN'
       ) {
-        const estResp = await fetch('/api/customer/auth/session/establish', {
+        const estResp = await apiFetch('/api/customer/auth/session/establish', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -531,33 +531,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      let activeUser: User | null = firebaseUser;
-      try {
-        if (isMainAdminEmail(firebaseUser.email)) {
-          await firebaseUser.reload();
-          await firebaseUser.getIdToken(true);
-          activeUser = auth.currentUser || firebaseUser;
-        }
-      } catch (err) {
-        const code = (err as { code?: string })?.code || '';
-        if (
-          code.includes('user-token-expired') ||
-          code.includes('id-token-revoked') ||
-          code.includes('user-disabled') ||
-          code.includes('user-not-found')
-        ) {
-          await signOut(auth).catch(() => {});
-          setUser(null);
-          setAuthReady(true);
-          setAuthRevision((r) => r + 1);
-          setUserAccount(null);
-          setPrivateProfile(null);
-          setStaffRole(null);
-          setServerAdminStatus(null);
-          setCustomerVerifiedSession({ checked: true, verified: false });
-          return;
-        }
-      }
+      const activeUser: User | null = firebaseUser;
 
       setUser(activeUser);
       setAuthReady(true);
@@ -691,7 +665,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const token = await user.getIdToken();
         if (cancelled) return;
-        const resp = await fetch('/api/admin/auth/verify', {
+        const resp = await apiFetch('/api/admin/auth/verify', {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -724,15 +698,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } catch {
         if (!cancelled) {
-          setServerAdminStatus((prev) =>
-            prev && prev.uid === user.uid
-              ? prev
-              : {
-                  uid: user.uid,
-                  authorized: isMainAdminEmail(user.email),
-                  isMainAdmin: isMainAdminEmail(user.email),
-                }
-          );
+          setServerAdminStatus({
+            uid: user.uid,
+            authorized: false,
+            isMainAdmin: false,
+          });
         }
       }
     })();
@@ -751,16 +721,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const isMainAdmin = useMemo(() => {
-    if (!user?.emailVerified) return false;
-    if (isMainAdminEmail(user.email)) return true;
     return Boolean(serverAdminVerified && serverAdminStatus?.isMainAdmin);
-  }, [user, authRevision, serverAdminVerified, serverAdminStatus]);
+  }, [serverAdminVerified, serverAdminStatus]);
 
   const isSuperAdmin = useMemo(() => {
-    if (!user?.emailVerified) return false;
-    if (isMainAdminEmail(user.email)) return true;
     return serverAdminVerified;
-  }, [user, authRevision, serverAdminVerified]);
+  }, [serverAdminVerified]);
 
   const isAnyStaff = useMemo(() => {
     return isSuperAdmin;
@@ -1121,11 +1087,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         summary: 'Admin signed out cleanly',
         result: 'success',
       });
+      const token = await active.getIdToken().catch(() => '');
+      if (token) {
+        await apiFetch('/api/admin/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'same-origin',
+        }).catch(() => {});
+      }
     }
-    await fetch('/api/customer/auth/logout', {
+    await apiFetch('/api/customer/auth/logout', {
       method: 'POST',
       credentials: 'same-origin',
     }).catch(() => {});
+    setServerAdminStatus(null);
     await signOut(auth);
     setCustomerVerifiedSession({ checked: true, verified: false });
     showToast(language === 'ur' ? 'آپ سائن آؤٹ ہو چکے ہیں' : 'Signed out successfully', 'info');

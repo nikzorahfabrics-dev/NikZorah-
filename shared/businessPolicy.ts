@@ -9,6 +9,7 @@ export const MAX_SECONDARY_ADMINS = 3;
 
 export const CUSTOMER_VERIFIED_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const ADMIN_REAUTH_MAX_AGE_SEC = 120;
+export const ADMIN_SESSION_MAX_AGE_SEC = 8 * 3600; // 8 hours max Admin session lifetime
 export const CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS = 60 * 60 * 1000; // 1 hour
 export const CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS = 3;

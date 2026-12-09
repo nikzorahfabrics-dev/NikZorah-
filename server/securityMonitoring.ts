@@ -25,6 +25,10 @@ import { FieldValue, Timestamp, getAdminFirebaseServices } from './firebaseAdmin
 import { readAdminRegistry } from './adminTeam.js';
 import { extractClientIp, getSecurityPostureConfigStatus } from './securityMiddleware.js';
 
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
+
 export type SecuritySeverity = 'low' | 'medium' | 'high' | 'critical';
 
 export interface SecurityLogEntry {
@@ -253,6 +257,9 @@ export class SecurityMonitoringStore {
   private readonly dedupeAlertAt = new Map<string, number>();
   private readonly breakers = new Map<SensitiveFeatureKey, FeatureBreakerState>();
   private readonly anomalyBurstByIpFeature = new Map<string, number[]>();
+  private readonly pendingWrites = new Set<Promise<void>>();
+  private hydratedAtMs = 0;
+  private hydratingPromise: Promise<void> | null = null;
   private lastHash = 'GENESIS';
 
   constructor(options?: { nowFn?: () => number }) {
@@ -267,6 +274,206 @@ export class SecurityMonitoringStore {
         updatedAtIso: nowIso,
         updatedByEmail: PRIMARY_ADMIN_EMAIL,
       });
+    }
+  }
+
+  private trackWrite(promise: Promise<unknown>): void {
+    const wrapped = promise.then(() => undefined, () => undefined);
+    this.pendingWrites.add(wrapped);
+    void wrapped.finally(() => {
+      this.pendingWrites.delete(wrapped);
+    });
+  }
+
+  public async flushPersistence(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.allSettled(Array.from(this.pendingWrites));
+  }
+
+  public async ensureHydrated(force = false): Promise<void> {
+    if (isTestRuntime() || !firebaseConfig.projectId) return;
+    const now = this.nowFn();
+    if (!force && this.hydratedAtMs > 0 && now - this.hydratedAtMs < 30_000) {
+      return;
+    }
+    if (this.hydratingPromise) {
+      return this.hydratingPromise;
+    }
+
+    const services = getAdminFirebaseServices();
+    if (!services.ok) return;
+
+    this.hydratingPromise = (async () => {
+      try {
+        // 1. Hydrate feature circuit breakers
+        const controlsSnap = await services.firestore.collection('securityControls').get();
+        for (const docSnap of controlsSnap.docs) {
+          const key = docSnap.id as SensitiveFeatureKey;
+          if (!SENSITIVE_FEATURE_KEYS.includes(key)) continue;
+          const d = docSnap.data() || {};
+          this.breakers.set(key, {
+            feature: key,
+            enabled: d.enabled !== false,
+            trippedAutomatically: Boolean(d.trippedAutomatically),
+            reason: String(d.reason || 'Operating normally'),
+            updatedAtIso:
+              d.updatedAt && typeof d.updatedAt.toDate === 'function'
+                ? d.updatedAt.toDate().toISOString()
+                : String(d.updatedAtIso || new Date().toISOString()),
+            updatedByEmail: String(d.updatedByEmail || PRIMARY_ADMIN_EMAIL),
+          });
+        }
+
+        // 2. Hydrate recent security logs if local ring buffer is empty on cold start
+        if (this.logs.length === 0) {
+          const logsSnap = await services.firestore
+            .collection('securityLogs')
+            .orderBy('createdAt', 'desc')
+            .limit(100)
+            .get();
+          const hydratedLogs: SecurityLogEntry[] = logsSnap.docs
+            .map((docSnap) => {
+              const d = docSnap.data() || {};
+              const createdAtIso =
+                d.createdAt && typeof d.createdAt.toDate === 'function'
+                  ? d.createdAt.toDate().toISOString()
+                  : String(d.createdAtIso || new Date().toISOString());
+              const retainUntilIso =
+                d.retainUntil && typeof d.retainUntil.toDate === 'function'
+                  ? d.retainUntil.toDate().toISOString()
+                  : String(d.retainUntilIso || '');
+              return {
+                logId: String(d.logId || docSnap.id),
+                eventType: String(d.eventType || 'security_event'),
+                severity: (d.severity as SecuritySeverity) || 'low',
+                actorUid: String(d.actorUid || ''),
+                actorEmail: String(d.actorEmail || ''),
+                targetPath: String(d.targetPath || ''),
+                ipHint: String(d.ipHint || ''),
+                summary: String(d.summary || ''),
+                outcome: (d.outcome as SecurityLogEntry['outcome']) || 'alert',
+                retentionDays: Number(d.retentionDays || SECURITY_LOG_RETENTION_DAYS),
+                createdAtIso,
+                retainUntilIso,
+                prevHash: String(d.prevHash || ''),
+                entryHash: String(d.entryHash || ''),
+              };
+            })
+            .reverse();
+          if (hydratedLogs.length > 0) {
+            this.logs.push(...hydratedLogs);
+            const newest = hydratedLogs[hydratedLogs.length - 1];
+            if (newest?.entryHash) {
+              this.lastHash = newest.entryHash;
+            }
+          }
+        }
+
+        // 3. Hydrate open/recent security alerts on cold start
+        if (this.alerts.length === 0) {
+          const alertsSnap = await services.firestore
+            .collection('securityAlerts')
+            .orderBy('createdAt', 'desc')
+            .limit(60)
+            .get();
+          for (const docSnap of alertsSnap.docs) {
+            const d = docSnap.data() || {};
+            const createdAtIso =
+              d.createdAt && typeof d.createdAt.toDate === 'function'
+                ? d.createdAt.toDate().toISOString()
+                : String(d.createdAtIso || new Date().toISOString());
+            const summary = String(d.summary || '');
+            const triggerType = String(d.triggerType || d.alertType || 'security_event');
+            const severity = (d.severity as SecuritySeverity) || 'medium';
+            const wa = buildSanitizedWhatsAppAlertShare({ triggerType, severity, summary, createdAtIso });
+            this.alerts.push({
+              id: docSnap.id,
+              triggerType,
+              severity,
+              summary,
+              actorEmail: String(d.actorEmail || 'system'),
+              actorUid: String(d.actorUid || 'system'),
+              targetPath: String(d.targetPath || ''),
+              ipHint: String(d.ipHint || 'unknown'),
+              recipientEmails: Array.isArray(d.recipientEmails)
+                ? d.recipientEmails.map(String)
+                : [PRIMARY_ADMIN_EMAIL],
+              emailStatus:
+                d.emailStatus === 'sent_webhook' || d.emailStatus === 'webhook_failed'
+                  ? d.emailStatus
+                  : 'admin_center_only',
+              whatsappManualUrl: String(d.whatsappManualUrl || wa.url),
+              whatsappManualText: String(d.whatsappManualText || wa.text),
+              occurrences: Number(d.occurrences || 1),
+              createdAtIso,
+              status:
+                d.status === 'reviewed' || d.status === 'dismissed' ? d.status : 'open',
+            });
+          }
+        }
+
+        this.hydratedAtMs = this.nowFn();
+      } catch {
+        // Keep in-memory state available on transient Firestore outages
+      } finally {
+        this.hydratingPromise = null;
+      }
+    })();
+
+    return this.hydratingPromise;
+  }
+
+  public async persistFeatureControl(state: FeatureBreakerState, idToken?: string): Promise<void> {
+    if (!firebaseConfig.projectId) return;
+    if (!isTestRuntime()) {
+      const services = getAdminFirebaseServices();
+      if (services.ok) {
+        try {
+          await services.firestore.collection('securityControls').doc(state.feature).set(
+            {
+              feature: state.feature,
+              enabled: state.enabled,
+              trippedAutomatically: state.trippedAutomatically,
+              reason: state.reason,
+              updatedAtIso: state.updatedAtIso,
+              updatedByEmail: state.updatedByEmail,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          return;
+        } catch {
+          // Fall back cleanly if REST token provided
+        }
+      }
+    }
+
+    if (idToken) {
+      await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: getDocName('securityControls', state.feature),
+                fields: {
+                  feature: toFirestoreValue(state.feature),
+                  enabled: toFirestoreValue(state.enabled),
+                  trippedAutomatically: toFirestoreValue(state.trippedAutomatically),
+                  reason: toFirestoreValue(state.reason),
+                  updatedAtIso: toFirestoreValue(state.updatedAtIso),
+                  updatedByEmail: toFirestoreValue(state.updatedByEmail),
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      }).catch(() => undefined);
     }
   }
 
@@ -319,30 +526,31 @@ export class SecurityMonitoringStore {
 
     if (firebaseConfig.projectId) {
       let wroteViaAdminSdk = false;
-      if (!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
+      if (!isTestRuntime()) {
         const services = getAdminFirebaseServices();
         if (services.ok) {
           wroteViaAdminSdk = true;
-          void services.firestore
-            .collection('securityLogs')
-            .doc(fullEntry.logId)
-            .create({
-              logId: fullEntry.logId,
-              eventType: fullEntry.eventType,
-              severity: fullEntry.severity,
-              actorUid: fullEntry.actorUid,
-              actorEmail: fullEntry.actorEmail,
-              targetPath: fullEntry.targetPath,
-              ipHint: fullEntry.ipHint,
-              summary: fullEntry.summary,
-              outcome: fullEntry.outcome,
-              retentionDays: fullEntry.retentionDays,
-              retainUntil: Timestamp.fromDate(new Date(fullEntry.retainUntilIso)),
-              prevHash: fullEntry.prevHash,
-              entryHash: fullEntry.entryHash,
-              createdAt: FieldValue.serverTimestamp(),
-            })
-            .catch(() => undefined);
+          this.trackWrite(
+            services.firestore
+              .collection('securityLogs')
+              .doc(fullEntry.logId)
+              .create({
+                logId: fullEntry.logId,
+                eventType: fullEntry.eventType,
+                severity: fullEntry.severity,
+                actorUid: fullEntry.actorUid,
+                actorEmail: fullEntry.actorEmail,
+                targetPath: fullEntry.targetPath,
+                ipHint: fullEntry.ipHint,
+                summary: fullEntry.summary,
+                outcome: fullEntry.outcome,
+                retentionDays: fullEntry.retentionDays,
+                retainUntil: Timestamp.fromDate(new Date(fullEntry.retainUntilIso)),
+                prevHash: fullEntry.prevHash,
+                entryHash: fullEntry.entryHash,
+                createdAt: FieldValue.serverTimestamp(),
+              })
+          );
         }
       }
 
@@ -362,25 +570,27 @@ export class SecurityMonitoringStore {
           prevHash: toFirestoreValue(fullEntry.prevHash),
           entryHash: toFirestoreValue(fullEntry.entryHash),
         };
-        void fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${params.idToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            writes: [
-              {
-                update: {
-                  name: getDocName('securityLogs', fullEntry.logId),
-                  fields,
+        this.trackWrite(
+          fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${params.idToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              writes: [
+                {
+                  update: {
+                    name: getDocName('securityLogs', fullEntry.logId),
+                    fields,
+                  },
+                  currentDocument: { exists: false },
+                  updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
                 },
-                currentDocument: { exists: false },
-                updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-              },
-            ],
-          }),
-        }).catch(() => undefined);
+              ],
+            }),
+          })
+        );
       }
     }
 
@@ -521,6 +731,65 @@ export class SecurityMonitoringStore {
       idToken: params.idToken,
     });
 
+    if (firebaseConfig.projectId) {
+      let wroteAlert = false;
+      if (!isTestRuntime()) {
+        const services = getAdminFirebaseServices();
+        if (services.ok) {
+          wroteAlert = true;
+          await services.firestore
+            .collection('securityAlerts')
+            .doc(alert.id)
+            .set({
+              alertType: alert.triggerType,
+              triggerType: alert.triggerType,
+              severity: alert.severity,
+              actorEmail: alert.actorEmail,
+              actorUid: alert.actorUid,
+              targetPath: alert.targetPath,
+              ipHint: alert.ipHint,
+              summary: alert.summary,
+              status: alert.status,
+              recipientEmails: alert.recipientEmails,
+              emailStatus: alert.emailStatus,
+              occurrences: alert.occurrences,
+              createdAtIso: alert.createdAtIso,
+              createdAt: FieldValue.serverTimestamp(),
+            })
+            .catch(() => undefined);
+        }
+      }
+      if (!wroteAlert && params.idToken) {
+        await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${params.idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: getDocName('securityAlerts', alert.id),
+                  fields: {
+                    alertType: toFirestoreValue(alert.triggerType),
+                    severity: toFirestoreValue(alert.severity),
+                    actorEmail: toFirestoreValue(alert.actorEmail),
+                    actorUid: toFirestoreValue(alert.actorUid),
+                    summary: toFirestoreValue(alert.summary),
+                    status: toFirestoreValue(alert.status),
+                  },
+                },
+                currentDocument: { exists: false },
+                updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+            ],
+          }),
+        }).catch(() => undefined);
+      }
+    }
+
+    await this.flushPersistence();
     return alert;
   }
 
@@ -554,6 +823,7 @@ export class SecurityMonitoringStore {
       updatedByEmail: scrubSensitiveSecurityText(params.actorEmail || 'system_guard', 160),
     };
     this.breakers.set(params.feature, state);
+    this.trackWrite(this.persistFeatureControl(state, params.idToken));
 
     void this.raiseAlert({
       triggerType: 'api_abuse_burst',
@@ -618,6 +888,7 @@ export class SecurityMonitoringStore {
       updatedByEmail: params.caller.email,
     };
     this.breakers.set(params.feature, nextState);
+    this.trackWrite(this.persistFeatureControl(nextState, params.caller.idToken));
 
     this.recordLog({
       eventType: 'api_abuse_burst',
@@ -665,18 +936,27 @@ export function requireFeatureEnabled(
   store: SecurityMonitoringStore = defaultSecurityMonitoring
 ): RequestHandler {
   return (_req: Request, res: Response, next: NextFunction): void => {
-    if (!store.isFeatureEnabled(feature)) {
-      res.status(503).json({
-        success: false,
-        ok: false,
-        code: 'FEATURE_TEMPORARILY_PAUSED',
-        feature,
-        error:
-          'This sensitive feature is temporarily paused for security review. Storefront browsing remains available.',
-      });
+    const check = () => {
+      if (!store.isFeatureEnabled(feature)) {
+        res.status(503).json({
+          success: false,
+          ok: false,
+          code: 'FEATURE_TEMPORARILY_PAUSED',
+          feature,
+          error:
+            'This sensitive feature is temporarily paused for security review. Storefront browsing remains available.',
+        });
+        return;
+      }
+      next();
+    };
+
+    if (isTestRuntime()) {
+      check();
       return;
     }
-    next();
+
+    void store.ensureHydrated().catch(() => undefined).then(check);
   };
 }
 
@@ -684,46 +964,94 @@ export async function handleGetSecurityLogs(req: Request, res: Response): Promis
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
 
+  await defaultSecurityMonitoring.ensureHydrated(true);
+
   let secondaryEmails: string[] = [];
   let firestoreLogs: SecurityLogEntry[] = [];
   if (firebaseConfig.projectId) {
     const reg = await readAdminRegistry(caller.idToken).catch(() => null);
     if (reg) secondaryEmails = reg.secondaryAdminEmails;
 
-    try {
-      const resp = await fetch(
-        `${getFirestoreBaseUrl()}/documents/securityLogs?pageSize=80`,
-        { headers: { Authorization: `Bearer ${caller.idToken}` } }
-      );
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
-        };
-        firestoreLogs = (data.documents || []).map((doc) => {
-          const parsed: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(doc.fields || {})) {
-            parsed[k] = fromFirestoreValue(v);
-          }
-          return {
-            logId: String(parsed.logId || doc.name?.split('/').pop() || ''),
-            eventType: String(parsed.eventType || 'security_event'),
-            severity: (parsed.severity as SecuritySeverity) || 'low',
-            actorUid: String(parsed.actorUid || ''),
-            actorEmail: String(parsed.actorEmail || ''),
-            targetPath: String(parsed.targetPath || ''),
-            ipHint: String(parsed.ipHint || ''),
-            summary: String(parsed.summary || ''),
-            outcome: (parsed.outcome as SecurityLogEntry['outcome']) || 'alert',
-            retentionDays: Number(parsed.retentionDays || SECURITY_LOG_RETENTION_DAYS),
-            createdAtIso: String(parsed.createdAt || new Date().toISOString()),
-            retainUntilIso: String(parsed.retainUntil || ''),
-            prevHash: String(parsed.prevHash || ''),
-            entryHash: String(parsed.entryHash || ''),
-          };
-        });
+    let readViaAdminSdk = false;
+    if (!isTestRuntime()) {
+      const services = getAdminFirebaseServices();
+      if (services.ok) {
+        readViaAdminSdk = true;
+        try {
+          const snap = await services.firestore
+            .collection('securityLogs')
+            .orderBy('createdAt', 'desc')
+            .limit(80)
+            .get();
+          firestoreLogs = snap.docs.map((docSnap) => {
+            const parsed = docSnap.data() || {};
+            const createdIso =
+              parsed.createdAt && typeof parsed.createdAt.toDate === 'function'
+                ? parsed.createdAt.toDate().toISOString()
+                : String(parsed.createdAtIso || new Date().toISOString());
+            const retainIso =
+              parsed.retainUntil && typeof parsed.retainUntil.toDate === 'function'
+                ? parsed.retainUntil.toDate().toISOString()
+                : String(parsed.retainUntilIso || '');
+            return {
+              logId: String(parsed.logId || docSnap.id),
+              eventType: String(parsed.eventType || 'security_event'),
+              severity: (parsed.severity as SecuritySeverity) || 'low',
+              actorUid: String(parsed.actorUid || ''),
+              actorEmail: String(parsed.actorEmail || ''),
+              targetPath: String(parsed.targetPath || ''),
+              ipHint: String(parsed.ipHint || ''),
+              summary: String(parsed.summary || ''),
+              outcome: (parsed.outcome as SecurityLogEntry['outcome']) || 'alert',
+              retentionDays: Number(parsed.retentionDays || SECURITY_LOG_RETENTION_DAYS),
+              createdAtIso: createdIso,
+              retainUntilIso: retainIso,
+              prevHash: String(parsed.prevHash || ''),
+              entryHash: String(parsed.entryHash || ''),
+            };
+          });
+        } catch {
+          firestoreLogs = [];
+        }
       }
-    } catch {
-      firestoreLogs = [];
+    }
+
+    if (!readViaAdminSdk) {
+      try {
+        const resp = await fetch(
+          `${getFirestoreBaseUrl()}/documents/securityLogs?pageSize=80`,
+          { headers: { Authorization: `Bearer ${caller.idToken}` } }
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
+          };
+          firestoreLogs = (data.documents || []).map((doc) => {
+            const parsed: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(doc.fields || {})) {
+              parsed[k] = fromFirestoreValue(v);
+            }
+            return {
+              logId: String(parsed.logId || doc.name?.split('/').pop() || ''),
+              eventType: String(parsed.eventType || 'security_event'),
+              severity: (parsed.severity as SecuritySeverity) || 'low',
+              actorUid: String(parsed.actorUid || ''),
+              actorEmail: String(parsed.actorEmail || ''),
+              targetPath: String(parsed.targetPath || ''),
+              ipHint: String(parsed.ipHint || ''),
+              summary: String(parsed.summary || ''),
+              outcome: (parsed.outcome as SecurityLogEntry['outcome']) || 'alert',
+              retentionDays: Number(parsed.retentionDays || SECURITY_LOG_RETENTION_DAYS),
+              createdAtIso: String(parsed.createdAt || new Date().toISOString()),
+              retainUntilIso: String(parsed.retainUntil || ''),
+              prevHash: String(parsed.prevHash || ''),
+              entryHash: String(parsed.entryHash || ''),
+            };
+          });
+        }
+      } catch {
+        firestoreLogs = [];
+      }
     }
   }
 
@@ -841,6 +1169,7 @@ export async function handlePruneExpiredSecurityLogs(req: Request, res: Response
     outcome: 'allowed',
     idToken: caller.idToken,
   });
+  await defaultSecurityMonitoring.flushPersistence();
 
   res.json({
     ok: true,
@@ -854,6 +1183,8 @@ export async function handleGetFeatureControls(req: Request, res: Response): Pro
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
 
+  await defaultSecurityMonitoring.ensureHydrated(true);
+
   res.json({
     ok: true,
     isMainAdmin: caller.isMainAdmin === true || isMainAdminEmail(caller.email),
@@ -865,6 +1196,8 @@ export async function handleGetFeatureControls(req: Request, res: Response): Pro
 export async function handleUpdateFeatureControl(req: Request, res: Response): Promise<void> {
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
+
+  await defaultSecurityMonitoring.ensureHydrated();
 
   const body = (req.body || {}) as {
     feature?: SensitiveFeatureKey;
@@ -887,6 +1220,9 @@ export async function handleUpdateFeatureControl(req: Request, res: Response): P
     return;
   }
 
+  await defaultSecurityMonitoring.persistFeatureControl(result.state, caller.idToken);
+  await defaultSecurityMonitoring.flushPersistence();
+
   res.json({
     ok: true,
     control: result.state,
@@ -896,6 +1232,8 @@ export async function handleUpdateFeatureControl(req: Request, res: Response): P
 export async function handleManualSecurityReviewSnapshot(req: Request, res: Response): Promise<void> {
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
+
+  await defaultSecurityMonitoring.ensureHydrated(true);
 
   const posture = getSecurityPostureConfigStatus();
   const chain = verifySecurityLogChain(defaultSecurityMonitoring.getChronologicalLogs());
@@ -912,6 +1250,7 @@ export async function handleManualSecurityReviewSnapshot(req: Request, res: Resp
     outcome: 'allowed',
     idToken: caller.idToken,
   });
+  await defaultSecurityMonitoring.flushPersistence();
 
   res.json({
     ok: true,

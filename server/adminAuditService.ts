@@ -17,6 +17,10 @@ import { FieldValue, getAdminFirebaseServices } from './firebaseAdmin.js';
 import { extractClientIp } from './securityMiddleware.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
 
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
+
 export interface SecurityAlertItem {
   id: string;
   alertType: string;
@@ -267,6 +271,67 @@ export function trackFailedAdminLoginSignal(email: string, clientIp: string): {
   return { escalated: false, attemptsInWindow: list.length };
 }
 
+export async function trackFailedAdminLoginSignalPersistent(
+  email: string,
+  clientIp: string
+): Promise<{ escalated: boolean; attemptsInWindow: number }> {
+  const local = trackFailedAdminLoginSignal(email, clientIp);
+  if (isTestRuntime() || !firebaseConfig.projectId) {
+    return local;
+  }
+
+  const services = getAdminFirebaseServices();
+  if (!services.ok) {
+    return local;
+  }
+
+  const now = Date.now();
+  const cutoff = now - 15 * 60 * 1000;
+  const bucketKey = crypto
+    .createHash('sha256')
+    .update(`${String(email || '').toLowerCase().slice(0, 120)}|${clientIp}`)
+    .digest('hex')
+    .slice(0, 40);
+
+  let count = local.attemptsInWindow;
+  try {
+    const docRef = services.firestore.collection('adminLoginAttemptBuckets').doc(bucketKey);
+    count = await services.firestore.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      const existingRaw = snap.exists && Array.isArray(snap.data()?.timestamps)
+        ? (snap.data()?.timestamps as number[])
+        : [];
+      const kept = existingRaw.filter((ts) => typeof ts === 'number' && ts > cutoff);
+      kept.push(now);
+      tx.set(docRef, {
+        timestamps: kept.slice(-25),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return kept.length;
+    });
+  } catch {
+    count = local.attemptsInWindow;
+  }
+
+  if (count >= 3 && !local.escalated) {
+    await defaultSecurityMonitoring.raiseAlert({
+      triggerType: 'auth_failure_burst',
+      severity: count >= 5 ? 'high' : 'medium',
+      actorEmail: String(email || 'unknown').slice(0, 120),
+      actorUid: 'unauthenticated',
+      clientIp,
+      targetPath: 'admin/login',
+      summary: `Repeated failed Admin sign-in attempts detected (${count} in 15m). Manual Main Admin review recommended.`,
+    });
+    return { escalated: true, attemptsInWindow: count };
+  }
+
+  if (local.escalated) {
+    await defaultSecurityMonitoring.flushPersistence();
+  }
+  return { escalated: count >= 3, attemptsInWindow: Math.max(count, local.attemptsInWindow) };
+}
+
 export async function handleAdminReauthCheck(req: Request, res: Response): Promise<void> {
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
@@ -353,7 +418,7 @@ export async function handleRecordFailedAdminLoginAttempt(
   const body = (req.body || {}) as { attemptedEmail?: string; reason?: string };
   const clientIp = extractClientIp(req);
   const cleanEmail = sanitizeAuditSummary(body.attemptedEmail || 'unknown', 120);
-  const sig = trackFailedAdminLoginSignal(cleanEmail, clientIp);
+  const sig = await trackFailedAdminLoginSignalPersistent(cleanEmail, clientIp);
   res.json({
     recorded: true,
     escalated: sig.escalated,
@@ -366,43 +431,92 @@ export async function handleGetSecurityAlerts(req: Request, res: Response): Prom
 
   let firestoreAlerts: SecurityAlertItem[] = [];
   if (firebaseConfig.projectId) {
-    try {
-      const url = `${getFirestoreBaseUrl()}/documents/securityAlerts?pageSize=50`;
-      const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${caller.idToken}` },
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
-        };
-        firestoreAlerts = (data.documents || []).map((doc) => {
-          const out: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(doc.fields || {})) {
-            out[k] = fromFirestoreValue(v);
-          }
-          const id = doc.name?.split('/').pop() || '';
-          return {
-            id,
-            alertType: String(out.alertType || 'admin_anomaly'),
-            severity:
-              out.severity === 'high' || out.severity === 'low' ? out.severity : 'medium',
-            actorEmail: String(out.actorEmail || ''),
-            actorUid: String(out.actorUid || ''),
-            summary: String(out.summary || ''),
-            status:
-              out.status === 'reviewed' || out.status === 'dismissed' ? out.status : 'open',
-            createdAtIso: String(out.createdAt || new Date().toISOString()),
-            reviewedByEmail:
-              typeof out.reviewedByEmail === 'string' ? out.reviewedByEmail : undefined,
-            reviewedAtIso:
-              typeof out.reviewedAt === 'string' ? out.reviewedAt : undefined,
-            resolutionNote:
-              typeof out.resolutionNote === 'string' ? out.resolutionNote : undefined,
-          };
-        });
+    let readViaAdminSdk = false;
+    if (!isTestRuntime()) {
+      const services = getAdminFirebaseServices();
+      if (services.ok) {
+        readViaAdminSdk = true;
+        try {
+          const snap = await services.firestore
+            .collection('securityAlerts')
+            .orderBy('createdAt', 'desc')
+            .limit(50)
+            .get();
+          firestoreAlerts = snap.docs.map((docSnap) => {
+            const out = docSnap.data() || {};
+            const createdIso =
+              out.createdAt && typeof out.createdAt.toDate === 'function'
+                ? out.createdAt.toDate().toISOString()
+                : String(out.createdAtIso || new Date().toISOString());
+            const reviewedIso =
+              out.reviewedAt && typeof out.reviewedAt.toDate === 'function'
+                ? out.reviewedAt.toDate().toISOString()
+                : typeof out.reviewedAt === 'string'
+                ? out.reviewedAt
+                : undefined;
+            return {
+              id: docSnap.id,
+              alertType: String(out.alertType || out.triggerType || 'admin_anomaly'),
+              severity:
+                out.severity === 'high' || out.severity === 'low' ? out.severity : 'medium',
+              actorEmail: String(out.actorEmail || ''),
+              actorUid: String(out.actorUid || ''),
+              summary: String(out.summary || ''),
+              status:
+                out.status === 'reviewed' || out.status === 'dismissed' ? out.status : 'open',
+              createdAtIso: createdIso,
+              reviewedByEmail:
+                typeof out.reviewedByEmail === 'string' ? out.reviewedByEmail : undefined,
+              reviewedAtIso: reviewedIso,
+              resolutionNote:
+                typeof out.resolutionNote === 'string' ? out.resolutionNote : undefined,
+            };
+          });
+        } catch {
+          firestoreAlerts = [];
+        }
       }
-    } catch {
-      firestoreAlerts = [];
+    }
+
+    if (!readViaAdminSdk) {
+      try {
+        const url = `${getFirestoreBaseUrl()}/documents/securityAlerts?pageSize=50`;
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${caller.idToken}` },
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
+          };
+          firestoreAlerts = (data.documents || []).map((doc) => {
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(doc.fields || {})) {
+              out[k] = fromFirestoreValue(v);
+            }
+            const id = doc.name?.split('/').pop() || '';
+            return {
+              id,
+              alertType: String(out.alertType || 'admin_anomaly'),
+              severity:
+                out.severity === 'high' || out.severity === 'low' ? out.severity : 'medium',
+              actorEmail: String(out.actorEmail || ''),
+              actorUid: String(out.actorUid || ''),
+              summary: String(out.summary || ''),
+              status:
+                out.status === 'reviewed' || out.status === 'dismissed' ? out.status : 'open',
+              createdAtIso: String(out.createdAt || new Date().toISOString()),
+              reviewedByEmail:
+                typeof out.reviewedByEmail === 'string' ? out.reviewedByEmail : undefined,
+              reviewedAtIso:
+                typeof out.reviewedAt === 'string' ? out.reviewedAt : undefined,
+              resolutionNote:
+                typeof out.resolutionNote === 'string' ? out.resolutionNote : undefined,
+            };
+          });
+        }
+      } catch {
+        firestoreAlerts = [];
+      }
     }
   }
 
@@ -455,33 +569,55 @@ export async function handleDecideSecurityAlert(req: Request, res: Response): Pr
   }
 
   if (firebaseConfig.projectId) {
-    await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${caller.idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        writes: [
-          {
-            update: {
-              name: getDocName('securityAlerts', alertId),
-              fields: {
-                status: toFirestoreValue(nextStatus),
-                reviewedByEmail: toFirestoreValue(caller.email),
-                resolutionNote: toFirestoreValue(note),
-              },
+    let updatedViaAdminSdk = false;
+    if (!isTestRuntime()) {
+      const services = getAdminFirebaseServices();
+      if (services.ok) {
+        updatedViaAdminSdk = true;
+        await services.firestore
+          .collection('securityAlerts')
+          .doc(alertId)
+          .set(
+            {
+              status: nextStatus,
+              reviewedByEmail: caller.email,
+              resolutionNote: note,
+              reviewedAt: FieldValue.serverTimestamp(),
             },
-            currentDocument: { exists: true },
-            updateMask: { fieldPaths: ['status', 'reviewedByEmail', 'resolutionNote'] },
-            updateTransforms: [{ fieldPath: 'reviewedAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-        ],
-      }),
-    }).catch(() => undefined);
+            { merge: true }
+          )
+          .catch(() => undefined);
+      }
+    }
+    if (!updatedViaAdminSdk) {
+      await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${caller.idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: getDocName('securityAlerts', alertId),
+                fields: {
+                  status: toFirestoreValue(nextStatus),
+                  reviewedByEmail: toFirestoreValue(caller.email),
+                  resolutionNote: toFirestoreValue(note),
+                },
+              },
+              currentDocument: { exists: true },
+              updateMask: { fieldPaths: ['status', 'reviewedByEmail', 'resolutionNote'] },
+              updateTransforms: [{ fieldPath: 'reviewedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      }).catch(() => undefined);
+    }
   }
 
-  void recordServerAdminAudit({
+  await recordServerAdminAudit({
     idToken: caller.idToken,
     action: 'security_alert_decision',
     caller,

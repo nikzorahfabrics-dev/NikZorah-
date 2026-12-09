@@ -26,6 +26,7 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { SafeImage } from '../components/SafeImage';
@@ -625,7 +626,7 @@ export const CheckoutPage: React.FC = () => {
 
       const idToken = await user.getIdToken();
       if (!customerVerifiedSession.verified) {
-        const estResp = await fetch('/api/customer/auth/session/establish', {
+        const estResp = await apiFetch('/api/customer/auth/session/establish', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -639,7 +640,7 @@ export const CheckoutPage: React.FC = () => {
         }
         await refreshCustomerVerificationSession();
       }
-      const valRes = await fetch('/api/orders/validate-checkout', {
+      const valRes = await apiFetch('/api/orders/validate-checkout', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -665,7 +666,7 @@ export const CheckoutPage: React.FC = () => {
 
       const orderNumber = `NZ-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-      const initRes = await fetch('/api/payments/initiate', {
+      const initRes = await apiFetch('/api/payments/initiate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -683,46 +684,45 @@ export const CheckoutPage: React.FC = () => {
 
       const resolvedMethod: PaymentMethod =
         initRes?.codFallback ? 'COD' : paymentMethod;
-      const initialPaymentStatus =
-        resolvedMethod === 'COD' ? 'Unpaid' : 'PendingVerification';
 
-      const docRef = await addDoc(collection(db, 'orders'), {
-        orderNumber,
-        userId: user.uid,
-        orderType: 'retail',
-        customerName: customerName.trim(),
-        phone: phone.trim(),
-        email: email.trim(),
-        city: city.trim(),
-        address: address.trim(),
-        postalCode: postalCode.trim(),
-        deliveryInstructions: deliveryInstructions.trim(),
-        courier: courier.slice(0, 60),
-        items: revalidatedItems,
-        totalUnits: valData.totalUnits ?? checkoutBreakdown.totalUnits,
-        subtotal: valData.subtotal,
-        discount: valData.discount,
-        couponCode: appliedCoupon?.code || '',
-        deliveryCharges: valData.deliveryCharges,
-        advanceDeliveryPayment: valData.advanceDeliveryPayment ?? checkoutBreakdown.advanceDeliveryPayment,
-        remainingCodAmount: valData.remainingCodAmount ?? checkoutBreakdown.remainingCodAmount,
-        total: valData.total,
-        paymentMethod: resolvedMethod,
-        paymentStatus: initialPaymentStatus,
-        paymentReference: paymentReference.trim().slice(0, 120),
-        bankProofUrl: '',
-        orderStatus: 'Pending',
-        trackingHistory: [
-          {
-            status: 'Pending',
-            location: 'NikZorah Order Desk',
-            note: 'Order received and awaiting confirmation.',
-            timestamp: new Date().toISOString(),
-          },
-        ],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const createOrderRes = await apiFetch('/api/orders/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          idempotencyKey,
+          orderType: 'retail',
+          customerName: customerName.trim(),
+          phone: phone.trim(),
+          email: email.trim(),
+          city: city.trim(),
+          address: address.trim(),
+          postalCode: postalCode.trim(),
+          deliveryInstructions: deliveryInstructions.trim(),
+          courier: courier.slice(0, 60),
+          couponCode: appliedCoupon?.code || '',
+          paymentMethod: resolvedMethod,
+          paymentReference: paymentReference.trim().slice(0, 120),
+          items: revalidatedItems.map((i) => ({
+            productId: i.productId,
+            selectedVariant: i.variant || i.color || '',
+            unitPrice: i.unitPrice,
+            quantity: i.quantity,
+          })),
+        }),
       });
+      const createdOrderData = (await createOrderRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        orderId?: string;
+        orderNumber?: string;
+        error?: string;
+      };
+      if (!createOrderRes.ok || !createdOrderData.ok || !createdOrderData.orderId) {
+        throw new Error(createdOrderData.error || (isUr ? 'آرڈر محفوظ نہیں ہو سکا۔' : 'Unable to place order.'));
+      }
 
       if (marketingConsent !== Boolean(privateProfile?.marketingConsent)) {
         await setDoc(
@@ -746,8 +746,9 @@ export const CheckoutPage: React.FC = () => {
       }
 
       clearCart();
-      showToast(isUr ? `آرڈر ${orderNumber} کامیابی سے دے دیا گیا!` : `Order ${orderNumber} placed!`, 'success');
-      navigate(`/order-confirmation/${docRef.id}`);
+      const confirmedNumber = createdOrderData.orderNumber || orderNumber;
+      showToast(isUr ? `آرڈر ${confirmedNumber} کامیابی سے دے دیا گیا!` : `Order ${confirmedNumber} placed!`, 'success');
+      navigate(`/order-confirmation/${createdOrderData.orderId}`);
     } catch (err: any) {
       if (err?.message?.includes('Missing or insufficient permissions')) {
         handleFirestoreError(err, OperationType.CREATE, 'orders');

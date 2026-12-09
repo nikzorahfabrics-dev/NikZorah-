@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { getAdminFirebaseServices } from './firebaseAdmin.js';
 import {
   classifyGeminiApiError,
   generateContentWithVisionFallback,
@@ -19,6 +21,7 @@ import {
   handleRegenerateDescriptions,
   handleRetryAiProductJob,
   handleTranslateMissingFields,
+  revokeAdminSession,
   verifyFirebaseIdToken,
   verifyProductAdminCaller,
 } from './aiProductAssistant.js';
@@ -77,6 +80,7 @@ import {
 } from './adminProducts.js';
 import {
   authenticateVerifiedCustomerSession,
+  clearCustomerSessionCookie,
   handleCustomerCheckPasswordLockout,
   handleCustomerEstablishSession,
   handleCustomerGetSession,
@@ -97,6 +101,7 @@ import {
   recordSuspiciousAdminSignal,
 } from './adminAuditService.js';
 import {
+  handleCreateCustomerOrder,
   handleCustomerOrderCancel,
   handleCustomerOrderUpdate,
 } from './customerOrders.js';
@@ -148,6 +153,94 @@ const speechAiClient = process.env.GEMINI_API_KEY
 
 // In-memory idempotency cache for preventing duplicate checkout submissions
 const recentOrderNonces = new Map<string, number>();
+
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
+
+function resolveAllowedApiOrigin(req: Request): string | null {
+  const origin = req.headers.origin;
+  if (!origin) return null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    const originHost = parsed.hostname.toLowerCase();
+    const rawForwarded = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim()
+      .split(':')[0]
+      .toLowerCase();
+    const reqHost = (req.get('host') || '').split(':')[0].toLowerCase();
+    let configuredAppHost = '';
+    if (process.env.APP_URL) {
+      try {
+        configuredAppHost = new URL(process.env.APP_URL).hostname.toLowerCase();
+      } catch {
+        configuredAppHost = '';
+      }
+    }
+    const extraAllowedHosts = `${process.env.CORS_ALLOWED_ORIGINS || ''},${process.env.ALLOWED_CORS_ORIGINS || ''}`
+      .split(',')
+      .map((entry) => {
+        const trimmed = entry.trim();
+        if (!trimmed) return '';
+        try {
+          return new URL(trimmed).hostname.toLowerCase();
+        } catch {
+          return trimmed.split(':')[0].toLowerCase();
+        }
+      })
+      .filter(Boolean);
+
+    const isLocalHost =
+      process.env.NODE_ENV !== 'production' &&
+      (originHost === 'localhost' || originHost === '127.0.0.1');
+
+    if (
+      (rawForwarded && originHost === rawForwarded) ||
+      (reqHost && originHost === reqHost) ||
+      (configuredAppHost && originHost === configuredAppHost) ||
+      extraAllowedHosts.includes(originHost) ||
+      isLocalHost
+    ) {
+      return origin;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function apiCorsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  if (req.path.startsWith('/media') || req.path === '/ai/assistant/upload-image') {
+    next();
+    return;
+  }
+  const allowedOrigin = resolveAllowedApiOrigin(req);
+  if (allowedOrigin === '') {
+    res.status(403).json({
+      success: false,
+      ok: false,
+      code: 'CROSS_ORIGIN_REJECTED',
+      error: 'Cross-origin request rejected by server CORS policy.',
+    });
+    return;
+  }
+  if (allowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Firebase-AppCheck');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+}
 
 function isServerFlagEnabled(envName: string, defaultValue: boolean): boolean {
   const raw = process.env[envName];
@@ -329,6 +422,7 @@ export function createApiApp(): Express {
   const app = express();
   app.set('trust proxy', 1);
   app.use(securityHeadersMiddleware);
+  app.use('/api', apiCorsMiddleware);
   const rawVerify = (req: Request, _res: Response, buf: Buffer) => {
     (req as Request & { rawBody?: Buffer }).rawBody = buf;
   };
@@ -1064,6 +1158,36 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     });
   });
 
+  app.post('/api/admin/auth/logout', authLimiter, async (req: Request, res: Response) => {
+    const authResult = await authenticateProductAdmin(req);
+    if ('status' in authResult) {
+      res.status(authResult.status).json({
+        ok: false,
+        code: authResult.code,
+        error: authResult.details,
+      });
+      return;
+    }
+    const { revokedAtSec } = await revokeAdminSession(authResult.caller);
+    clearCustomerSessionCookie(req, res);
+    defaultSecurityMonitoring.recordLog({
+      eventType: 'admin_logout',
+      severity: 'low',
+      actorUid: authResult.caller.uid,
+      actorEmail: authResult.caller.email || '',
+      targetPath: 'admin/session',
+      clientIp: extractClientIp(req),
+      outcome: 'allowed',
+      summary: 'Admin server session revoked on logout.',
+    });
+    await defaultSecurityMonitoring.flushPersistence();
+    res.json({
+      ok: true,
+      revoked: true,
+      revokedAtSec,
+    });
+  });
+
   // Optional CAPTCHA verification for registration/recovery (only enforced when ENFORCE_SIGNUP_CAPTCHA=true)
   app.post('/api/auth/verify-captcha', recoveryLimiter, async (req: Request, res: Response) => {
     const body = (req.body || {}) as { token?: string };
@@ -1103,6 +1227,8 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.get('/api/admin/backups', handleListBackups);
   app.post('/api/admin/backups/export', handleExportBackupSnapshot);
   app.post('/api/admin/backups/restore', handleMainAdminRestoreBackup);
+  app.get('/api/admin/backups/cron', recoveryLimiter, handleDailyBackupCronHook);
+  app.post('/api/admin/backups/cron', recoveryLimiter, handleDailyBackupCronHook);
   app.post('/api/cron/daily-backup', recoveryLimiter, handleDailyBackupCronHook);
 
   // Admin Account Deletion Governance & Customer Data Export Logging
@@ -1120,9 +1246,21 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/customer/auth/logout', handleCustomerLogout);
   app.post('/api/customer/auth/session/logout', handleCustomerLogout);
 
-  // Backward compatibility shims for customer challenge verification
-  app.post('/api/customer/auth/challenge/start', otpLimiter, handleStartCustomerVerificationChallenge);
-  app.post('/api/customer/auth/challenge/verify', otpLimiter, handleVerifyCustomerChallenge);
+  // Retired OTP HTTP endpoints (passwordless / wrong-password lockout & Firebase verification only)
+  app.post('/api/customer/auth/challenge/start', otpLimiter, (_req: Request, res: Response) => {
+    res.status(410).json({
+      ok: false,
+      code: 'OTP_FLOW_RETIRED',
+      error: 'OTP challenge endpoints have been retired. Sign in with Email+Password or Google.',
+    });
+  });
+  app.post('/api/customer/auth/challenge/verify', otpLimiter, (_req: Request, res: Response) => {
+    res.status(410).json({
+      ok: false,
+      code: 'OTP_FLOW_RETIRED',
+      error: 'OTP challenge endpoints have been retired. Sign in with Email+Password or Google.',
+    });
+  });
 
   // Customer Account Deletion Request Routes
   app.post('/api/account/deletion-request', recoveryLimiter, handleCustomerSubmitDeletionRequest);
@@ -1170,6 +1308,9 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.get('/api/media/list', mediaCorsMiddleware, handleListMedia);
   app.use('/media', createMediaServingRouter());
 
+  // Server-side Transactional Order Creation (Atomic Stock Decrement & Authoritative Pricing)
+  app.post('/api/orders/create', requireFeatureEnabled('checkoutWrites'), checkoutLimiter, handleCreateCustomerOrder);
+
   // Server-side Authoritative Checkout Validation & Idempotency Guard (Verified Customer Sessions Only - Guest Checkout Disabled)
   app.post('/api/orders/validate-checkout', requireFeatureEnabled('checkoutWrites'), checkoutLimiter, async (req: Request, res: Response) => {
     const auth = await authenticateVerifiedCustomerSession(req);
@@ -1203,6 +1344,35 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
           .status(409)
           .json({ error: 'Duplicate order submission blocked. Your previous request is already being processed.' });
         return;
+      }
+      if (!isTestRuntime()) {
+        const services = getAdminFirebaseServices();
+        if (services.ok) {
+          const nonceDocId = crypto.createHash('sha256').update(scopedNonce).digest('hex');
+          const nonceRef = services.firestore.collection('checkoutNonces').doc(nonceDocId);
+          try {
+            const isDuplicate = await services.firestore.runTransaction(async (tx) => {
+              const snap = await tx.get(nonceRef);
+              if (snap.exists && Number(snap.data()?.expiresAtMs || 0) > now) {
+                return true;
+              }
+              tx.set(nonceRef, {
+                uid: auth.caller.uid,
+                createdAtMs: now,
+                expiresAtMs: now + 60_000,
+              });
+              return false;
+            });
+            if (isDuplicate) {
+              res
+                .status(409)
+                .json({ error: 'Duplicate order submission blocked. Your previous request is already being processed.' });
+              return;
+            }
+          } catch {
+            // Fall through to in-memory nonce tracking if Firestore is unavailable
+          }
+        }
       }
       if (recentOrderNonces.size >= MAX_ORDER_NONCES) {
         const oldestKey = recentOrderNonces.keys().next().value;
@@ -1369,14 +1539,18 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   // Official WhatsApp Business Cloud API Webhook Verification & Send Module
   app.get('/api/whatsapp/webhook', (req: Request, res: Response) => {
     const mode = req.query['hub.mode'];
-    const token = req.query['hub.verify_token'];
+    const token = typeof req.query['hub.verify_token'] === 'string' ? req.query['hub.verify_token'] : '';
     const challenge = req.query['hub.challenge'];
+    const expected = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '';
 
-    if (
-      mode === 'subscribe' &&
-      process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN &&
-      token === process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN
-    ) {
+    const tokenBuf = Buffer.from(token, 'utf8');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const tokenMatches =
+      Boolean(expected) &&
+      tokenBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(tokenBuf, expectedBuf);
+
+    if (mode === 'subscribe' && tokenMatches) {
       res.status(200).send(challenge);
       return;
     }

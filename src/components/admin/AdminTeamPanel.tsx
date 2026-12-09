@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
+import { apiFetch } from '../../lib/apiClient';
 import { useApp } from '../../contexts/AppContext';
 import { AdminReauthModal } from './AdminReauthModal';
 import {
@@ -104,7 +105,7 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setErrorBanner(null);
     try {
       const token = await activeUser.getIdToken();
-      const resp = await fetch('/api/admin/team', {
+      const resp = await apiFetch('/api/admin/team', {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -147,7 +148,7 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setErrorBanner(null);
     try {
       const token = await activeUser.getIdToken(true);
-      const resp = await fetch('/api/admin/team/requests', {
+      const resp = await apiFetch('/api/admin/team/requests', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -197,7 +198,7 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setErrorBanner(null);
     try {
       const token = await activeUser.getIdToken(true);
-      const resp = await fetch(`/api/admin/team/requests/${encodeURIComponent(requestId)}/decision`, {
+      const resp = await apiFetch(`/api/admin/team/requests/${encodeURIComponent(requestId)}/decision`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -245,7 +246,7 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setErrorBanner(null);
     try {
       const token = await activeUser.getIdToken(true);
-      const resp = await fetch('/api/admin/team/members/remove', {
+      const resp = await apiFetch('/api/admin/team/members/remove', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

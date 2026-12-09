@@ -25,11 +25,13 @@ import {
 } from '../server/adminAuditService.js';
 import {
   firebaseConfig,
+  resetAdminSessionRevocationsForTests,
   verifyRecentAdminReauth,
   type VerifiedFirebaseUser,
 } from '../server/aiProductAssistant.js';
 import {
   ADMIN_REAUTH_MAX_AGE_SEC,
+  ADMIN_SESSION_MAX_AGE_SEC,
   CUSTOMER_LOCKOUT_FIRST_MS,
   CUSTOMER_LOCKOUT_SECOND_MS,
   CUSTOMER_VERIFIED_SESSION_TTL_MS,
@@ -83,11 +85,22 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     await stopTestServer();
   });
 
-  await t.test('1. All Part 2 protected endpoints fail closed with HTTP 401 when unauthenticated', async () => {
-    const endpoints: Array<{ method: string; path: string; body?: unknown }> = [
-      { method: 'GET', path: '/api/customer/auth/session' },
+  await t.test('1. All Part 2 protected endpoints fail closed with HTTP 401 (or 410 for retired OTP routes) when unauthenticated', async () => {
+    const retiredOtpEndpoints: Array<{ method: string; path: string; body: unknown }> = [
       { method: 'POST', path: '/api/customer/auth/challenge/start', body: { flowId: 'flow_123456', flowType: 'login', channel: 'email' } },
       { method: 'POST', path: '/api/customer/auth/challenge/verify', body: { challengeId: 'nzchg_abc' } },
+    ];
+    for (const ep of retiredOtpEndpoints) {
+      const resp = await fetch(`${baseUrl}${ep.path}`, {
+        method: ep.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(ep.body),
+      });
+      assert.equal(resp.status, 410, `${ep.method} ${ep.path} must return HTTP 410 OTP_FLOW_RETIRED`);
+    }
+
+    const endpoints: Array<{ method: string; path: string; body?: unknown }> = [
+      { method: 'GET', path: '/api/customer/auth/session' },
       { method: 'POST', path: '/api/orders/order123/customer-update', body: { customerName: 'Alice' } },
       { method: 'POST', path: '/api/orders/order123/customer-cancel', body: { reason: 'Changed mind' } },
       { method: 'GET', path: '/api/account/deletion-request' },
@@ -578,10 +591,12 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     if (!priceTamper.ok) assert.equal(priceTamper.code, 'PRICE_TAMPERING_DETECTED');
   });
 
-  await t.test('11. Authenticated Admins stay signed in past 8h (24h / 7d) without timeout while RBAC & 120s destructive reauth remain enforced', async () => {
+  await t.test('11. Authenticated Admins enforce 8-hour session limit & server-side logout revocation while preserving RBAC & 120s reauth', async () => {
+    resetAdminSessionRevocationsForTests();
     const nowSec = Math.floor(Date.now() / 1000);
+    assert.equal(ADMIN_SESSION_MAX_AGE_SEC, 8 * 3600);
 
-    // Live /api/admin/auth/verify check with signed RS256 Firebase ID tokens whose auth_time is > 8 hours old
+    // Live /api/admin/auth/verify check with signed RS256 Firebase ID tokens
     const testKid = 'part2-admin-session-kid';
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
       modulusLength: 2048,
@@ -598,6 +613,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
       email: string;
       emailVerified?: boolean;
       authTime: number;
+      iat?: number;
       expOffsetSec?: number;
     }): string => {
       const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: testKid, typ: 'JWT' })).toString('base64url');
@@ -608,7 +624,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
           sub: claims.uid,
           email: claims.email,
           email_verified: claims.emailVerified ?? true,
-          iat: nowSec - 10,
+          iat: claims.iat ?? nowSec - 10,
           auth_time: claims.authTime,
           exp: nowSec + (claims.expOffsetSec ?? 3600),
           firebase: { sign_in_provider: 'password' },
@@ -632,22 +648,48 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
         return origFetch(input, init);
       }) as typeof globalThis.fetch;
 
-      // Main Admin signed in 10 hours ago, 24 hours ago, and 7 days ago -> still authorized with no 8-hour limit
+      // Fresh Main Admin session (< 8 hours) succeeds
+      const freshSessionToken = signToken({
+        uid: 'main_admin_uid',
+        email: PRIMARY_ADMIN_EMAIL,
+        authTime: nowSec - 3600,
+      });
+      const freshResp = await origFetch(`${baseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${freshSessionToken}` },
+      });
+      assert.equal(freshResp.status, 200);
+      const freshBody = (await freshResp.json()) as { authorized?: boolean; isMainAdmin?: boolean };
+      assert.equal(freshBody.authorized, true);
+      assert.equal(freshBody.isMainAdmin, true);
+
+      // Expired Main Admin sessions (> 8 hours) fail closed with 401 ADMIN_SESSION_EXPIRED
       for (const ageHours of [10, 24, 24 * 7]) {
-        const longSessionToken = signToken({
+        const expiredSessionToken = signToken({
           uid: 'main_admin_uid',
           email: PRIMARY_ADMIN_EMAIL,
           authTime: nowSec - ageHours * 3600,
         });
         const resp = await origFetch(`${baseUrl}/api/admin/auth/verify`, {
-          headers: { Authorization: `Bearer ${longSessionToken}` },
+          headers: { Authorization: `Bearer ${expiredSessionToken}` },
         });
-        assert.equal(resp.status, 200, `Expected Admin session aged ${ageHours}h to remain valid`);
-        const body = (await resp.json()) as { authorized?: boolean; isMainAdmin?: boolean; code?: string };
-        assert.equal(body.authorized, true);
-        assert.equal(body.isMainAdmin, true);
-        assert.notEqual(body.code, 'ADMIN_SESSION_EXPIRED');
+        assert.equal(resp.status, 401, `Expected Admin session aged ${ageHours}h to expire after 8h`);
+        const body = (await resp.json()) as { authorized?: boolean; code?: string };
+        assert.equal(body.authorized, false);
+        assert.equal(body.code, 'ADMIN_SESSION_EXPIRED');
       }
+
+      // Calling POST /api/admin/auth/logout revokes the active session
+      const logoutResp = await origFetch(`${baseUrl}/api/admin/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${freshSessionToken}` },
+      });
+      assert.equal(logoutResp.status, 200);
+      const postLogoutVerify = await origFetch(`${baseUrl}/api/admin/auth/verify`, {
+        headers: { Authorization: `Bearer ${freshSessionToken}` },
+      });
+      assert.equal(postLogoutVerify.status, 401);
+      const postLogoutBody = (await postLogoutVerify.json()) as { code?: string };
+      assert.equal(postLogoutBody.code, 'ADMIN_SESSION_REVOKED');
 
       // Security remains strict: non-admin email with any session age is rejected (403)
       const nonAdminToken = signToken({

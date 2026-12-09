@@ -29,6 +29,7 @@ import {
 } from 'firebase/firestore';
 import { useApp } from '../contexts/AppContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import { getLocalizedProductTitle, getProductCardThumbUrl } from '../lib/i18nHelpers';
 import { resolveCartProductNameEn } from '../lib/cartUtils';
 import { SafeImage } from '../components/SafeImage';
@@ -199,7 +200,7 @@ export const AccountPortalPage: React.FC<{
     (async () => {
       try {
         const token = await user.getIdToken();
-        const resp = await fetch('/api/account/deletion-request', {
+        const resp = await apiFetch('/api/account/deletion-request', {
           method: 'GET',
           headers: { Authorization: `Bearer ${token}` },
           credentials: 'same-origin',
@@ -312,7 +313,7 @@ export const AccountPortalPage: React.FC<{
       const reasonText = actionReason.trim().slice(0, 400);
       if (activeActionOrder.type === 'cancel') {
         const token = await user.getIdToken();
-        const resp = await fetch(`/api/orders/${encodeURIComponent(activeActionOrder.id)}/customer-cancel`, {
+        const resp = await apiFetch(`/api/orders/${encodeURIComponent(activeActionOrder.id)}/customer-cancel`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -369,7 +370,7 @@ export const AccountPortalPage: React.FC<{
     setSavingOrderEdit(true);
     try {
       const token = await user.getIdToken();
-      const resp = await fetch(`/api/orders/${encodeURIComponent(editingOrder.id)}/customer-update`, {
+      const resp = await apiFetch(`/api/orders/${encodeURIComponent(editingOrder.id)}/customer-update`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -412,7 +413,7 @@ export const AccountPortalPage: React.FC<{
     setSubmittingDeletion(true);
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/account/deletion-request', {
+      const resp = await apiFetch('/api/account/deletion-request', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

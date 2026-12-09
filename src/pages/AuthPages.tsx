@@ -25,6 +25,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { isMainAdminEmail, CUSTOMER_PASSWORD_MIN_LENGTH } from '../../shared/businessPolicy';
 import { useApp } from '../contexts/AppContext';
@@ -187,10 +188,12 @@ function formatAuthError(err: unknown, isUr: boolean): {
 }
 
 async function verifyServerAdminSession(firebaseUser: User): Promise<boolean> {
-  if (isMainAdminEmail(firebaseUser.email)) return true;
   try {
+    if (!firebaseUser.email) {
+      await firebaseUser.reload().catch(() => {});
+    }
     const token = await firebaseUser.getIdToken(true);
-    const resp = await fetch('/api/admin/auth/verify', {
+    const resp = await apiFetch('/api/admin/auth/verify', {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -199,8 +202,11 @@ async function verifyServerAdminSession(firebaseUser: User): Promise<boolean> {
       cache: 'no-store',
     });
     if (!resp.ok) return false;
-    const data = (await resp.json().catch(() => ({}))) as { authorized?: boolean };
-    return data.authorized === true;
+    const data = (await resp.json().catch(() => ({}))) as {
+      authorized?: boolean;
+      emailVerified?: boolean;
+    };
+    return data.authorized === true && data.emailVerified === true;
   } catch {
     return false;
   }
@@ -292,9 +298,9 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
   // Automatic redirect once authenticated and verified
   useEffect(() => {
     if (!authReady || !user) return;
-    if (isAdminRedirect) {
+    if (isAdminRedirect || isSuperAdmin) {
       if (isSuperAdmin) {
-        navigate(redirectPath, { replace: true });
+        navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
       }
       return;
     }
@@ -305,12 +311,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
 
   // Try establishing session automatically for signed-in non-admin customers when cookie is missing
   useEffect(() => {
-    if (!authReady || !user || isAdminRedirect) return;
+    if (!authReady || !user || isAdminRedirect || isSuperAdmin || isMainAdminEmail(user.email)) return;
     if (customerVerifiedSession.checked && !customerVerifiedSession.verified && !customerVerifiedSession.locked) {
       (async () => {
         try {
           const idToken = await user.getIdToken();
-          const resp = await fetch('/api/customer/auth/session/establish', {
+          const resp = await apiFetch('/api/customer/auth/session/establish', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -326,7 +332,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         }
       })();
     }
-  }, [authReady, user, isAdminRedirect, customerVerifiedSession.checked, customerVerifiedSession.verified, customerVerifiedSession.locked, refreshCustomerVerificationSession]);
+  }, [authReady, user, isAdminRedirect, isSuperAdmin, customerVerifiedSession.checked, customerVerifiedSession.verified, customerVerifiedSession.locked, refreshCustomerVerificationSession]);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);
@@ -337,38 +343,65 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
 
     try {
       if (isAdminRedirect && auth.currentUser && !isSuperAdmin) {
+        await apiFetch('/api/customer/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+        }).catch(() => {});
         await signOut(auth);
       }
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await signInWithPopup(auth, provider);
+      if (!cred.user.email) {
+        await cred.user.reload().catch(() => {});
+      }
+      const resolvedUser = auth.currentUser || cred.user;
+      const resolvedEmail = resolvedUser.email || '';
+      const isMainAdminAccount = isMainAdminEmail(resolvedEmail);
 
-      if (isAdminRedirect) {
-        const isAllowedAdmin = await verifyServerAdminSession(cred.user);
+      if (isAdminRedirect || isMainAdminAccount) {
+        if (!resolvedEmail) {
+          const missingEmailMsg = isUr
+            ? 'آپ کے گوگل اکاؤنٹ سے ای میل حاصل نہیں ہو سکی۔ برائے مہربانی مجاز ایڈمن ای میل استعمال کریں۔'
+            : 'Unable to verify an email address for this Google sign-in.';
+          setErrorMsg(missingEmailMsg);
+          showToast(missingEmailMsg, 'error');
+          return;
+        }
+        await apiFetch('/api/customer/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+        }).catch(() => {});
+
+        const isAllowedAdmin = await verifyServerAdminSession(resolvedUser);
         if (!isAllowedAdmin) {
-          await reportFailedAdminLoginAttempt(cred.user.email || cred.user.uid, 'unauthorized_google_admin_attempt');
+          await reportFailedAdminLoginAttempt(
+            resolvedEmail || resolvedUser.uid,
+            'unauthorized_google_admin_attempt'
+          );
           const deniedMsg = isUr
-            ? `اکاؤنٹ ${cred.user.email || cred.user.uid} ایڈمن پینل کے لیے مجاز نہیں ہے۔ صرف مجاز ایڈمن اکاؤنٹ سے سائن ان کریں۔`
-            : `Account ${cred.user.email || cred.user.uid} is not authorized for Admin access. Sign in with the authorized Admin account.`;
+            ? `اکاؤنٹ ${resolvedEmail || resolvedUser.uid} ایڈمن پینل کے لیے مجاز نہیں ہے۔ صرف مجاز ایڈمن اکاؤنٹ سے سائن ان کریں۔`
+            : `Account ${resolvedEmail || resolvedUser.uid} is not authorized for Admin access. Sign in with the authorized Admin account.`;
           setErrorMsg(deniedMsg);
           showToast(deniedMsg, 'error');
           return;
         }
-        await sendAdminAuditEvent(cred.user, {
+        await sendAdminAuditEvent(resolvedUser, {
           action: 'admin_login',
           targetPath: 'admin/session',
-          summary: `Admin signed in with Google (${cred.user.email})`,
+          summary: `Admin signed in with Google (${resolvedEmail})`,
           result: 'success',
         });
+        await refreshCustomerVerificationSession();
         showToast(isUr ? 'نک زورا میں خوش آمدید۔' : 'Welcome to NikZorah Admin.', 'success');
-        navigate(redirectPath, { replace: true });
+        navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
         return;
       }
 
       // Customer Google Sign-In: Google accounts have verified email by definition.
       // Establish 7-day verified session immediately without any OTP!
-      const idToken = await cred.user.getIdToken();
-      const estResp = await fetch('/api/customer/auth/session/establish', {
+      const idToken = await resolvedUser.getIdToken();
+      const estResp = await apiFetch('/api/customer/auth/session/establish', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -449,7 +482,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
       if (tab === 'login') {
         // Step 1: Pre-check customer lockout
         if (!isAdminRedirect) {
-          const lockCheckResp = await fetch('/api/customer/auth/password/check-lockout', {
+          const lockCheckResp = await apiFetch('/api/customer/auth/password/check-lockout', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: targetEmail }),
@@ -476,8 +509,8 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           cred = await signInWithEmailAndPassword(auth, targetEmail, password);
         } catch (authErr) {
           // If login failed, record failed attempt on backend to track wrong password lockout
-          if (!isAdminRedirect) {
-            const failResp = await fetch('/api/customer/auth/password/record-failure', {
+          if (!isAdminRedirect && !isMainAdminEmail(targetEmail)) {
+            const failResp = await apiFetch('/api/customer/auth/password/record-failure', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ email: targetEmail }),
@@ -501,32 +534,47 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           throw authErr;
         }
 
-        // Admin flow
-        if (isAdminRedirect) {
-          const isAllowedAdmin = await verifyServerAdminSession(cred.user);
+        if (!cred.user.email) {
+          await cred.user.reload().catch(() => {});
+        }
+        const resolvedUser = auth.currentUser || cred.user;
+        const resolvedEmail = resolvedUser.email || targetEmail;
+        const isMainAdminAccount = isMainAdminEmail(resolvedEmail);
+
+        // Admin flow (both explicit /login?redirect=/admin and Main Admin signing in on /login)
+        if (isAdminRedirect || isMainAdminAccount) {
+          await apiFetch('/api/customer/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+          }).catch(() => {});
+          const isAllowedAdmin = await verifyServerAdminSession(resolvedUser);
           if (!isAllowedAdmin) {
-            await reportFailedAdminLoginAttempt(cred.user.email || targetEmail, 'unauthorized_email_admin_attempt');
+            await reportFailedAdminLoginAttempt(
+              resolvedEmail || resolvedUser.uid,
+              'unauthorized_email_admin_attempt'
+            );
             const deniedMsg = isUr
-              ? `اکاؤنٹ ${cred.user.email || cred.user.uid} ایڈمن پینل کے لیے مجاز نہیں ہے۔ صرف مجاز ایڈمن اکاؤنٹ سے سائن ان کریں۔`
-              : `Account ${cred.user.email || cred.user.uid} is not authorized for Admin access. Sign in with the authorized Admin account.`;
+              ? `اکاؤنٹ ${resolvedEmail || resolvedUser.uid} ایڈمن پینل کے لیے مجاز نہیں ہے۔ صرف مجاز ایڈمن اکاؤنٹ سے سائن ان کریں۔`
+              : `Account ${resolvedEmail || resolvedUser.uid} is not authorized for Admin access. Sign in with the authorized Admin account.`;
             setErrorMsg(deniedMsg);
             showToast(deniedMsg, 'error');
             return;
           }
-          await sendAdminAuditEvent(cred.user, {
+          await sendAdminAuditEvent(resolvedUser, {
             action: 'admin_login',
             targetPath: 'admin/session',
-            summary: `Admin signed in with Email/Password (${cred.user.email})`,
+            summary: `Admin signed in with Email/Password (${resolvedEmail})`,
             result: 'success',
           });
+          await refreshCustomerVerificationSession();
           showToast(isUr ? 'نک زورا میں خوش آمدید۔' : 'Welcome back to NikZorah Admin.', 'success');
-          navigate(redirectPath, { replace: true });
+          navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
           return;
         }
 
         // Customer flow: establish 7-day session (no email verification required)
         const idToken = await cred.user.getIdToken();
-        const estResp = await fetch('/api/customer/auth/session/establish', {
+        const estResp = await apiFetch('/api/customer/auth/session/establish', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -573,7 +621,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             captchaToken = await grecaptcha.execute(captchaSiteKey, { action: 'signup' }).catch(() => '');
           }
         }
-        const captchaResp = await fetch('/api/auth/verify-captcha', {
+        const captchaResp = await apiFetch('/api/auth/verify-captcha', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
@@ -596,7 +644,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
         }
 
         const idToken = await cred.user.getIdToken();
-        const estResp = await fetch('/api/customer/auth/session/establish', {
+        const estResp = await apiFetch('/api/customer/auth/session/establish', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -652,20 +700,12 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     setResetSending(true);
     try {
       await sendPasswordResetEmail(auth, targetEmail);
-      // Reset lockout counter upon sending verified recovery request
-      await fetch('/api/customer/auth/password/reset-lockout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: targetEmail }),
-      }).catch(() => {});
 
       const msg = isUr
         ? `اگر اس ای میل (${targetEmail}) سے اکاؤنٹ موجود ہے تو پاس ورڈ ری سیٹ لنک بھیج دیا گیا ہے۔ برائے مہربانی ان باکس اور اسپیم چیک کریں۔`
         : `If an account exists for ${targetEmail}, a password reset link has been sent. Check your inbox and spam folder.`;
       setResetMessage(msg);
       showToast(msg, 'success');
-      setLockoutSeconds(0);
-      setAttemptsRemaining(null);
     } catch (err) {
       const { message, isUnauthorizedDomain } = formatAuthError(err, isUr);
       setErrorMsg(message);

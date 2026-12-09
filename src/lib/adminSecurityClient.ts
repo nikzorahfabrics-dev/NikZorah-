@@ -1,4 +1,5 @@
 import type { User } from 'firebase/auth';
+import { apiFetch } from './apiClient';
 
 export type ClientAdminAuditAction =
   | 'admin_login'
@@ -27,7 +28,7 @@ export async function sendAdminAuditEvent(
   if (!firebaseUser) return;
   try {
     const token = await firebaseUser.getIdToken();
-    await fetch('/api/admin/audit/event', {
+    await apiFetch('/api/admin/audit/event', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -47,7 +48,7 @@ export async function reportFailedAdminLoginAttempt(
 ): Promise<void> {
   if (!attemptedEmail.trim()) return;
   try {
-    await fetch('/api/admin/audit/failed-login', {
+    await apiFetch('/api/admin/audit/failed-login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
@@ -70,7 +71,7 @@ export async function checkServerAdminRecentReauth(
   }
   try {
     const token = await firebaseUser.getIdToken(forceRefreshToken);
-    const resp = await fetch('/api/admin/reauth-check', {
+    const resp = await apiFetch('/api/admin/reauth-check', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

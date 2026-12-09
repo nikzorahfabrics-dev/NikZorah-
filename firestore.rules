@@ -1047,17 +1047,9 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (resource.data.userId == request.auth.uid || isOrderStaff() || isAccountantStaff() || isSupportStaff());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isOrderStaff() || isAccountantStaff() || isSupportStaff());
-      allow create: if isValidId(orderId) && isVerified() && isAccountNotDeleted() && isValidOrder(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().orderStatus == 'Pending'
-        && incoming().paymentStatus in ['Unpaid', 'PendingVerification']
-        && (
-          incoming().orderType == 'retail' ||
-          (incoming().orderType == 'wholesale' && isApprovedWholesale()) ||
-          (incoming().orderType == 'reseller' && isApprovedReseller())
-        )
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+      // Order creation is strictly server-side via Admin SDK POST /api/orders/create
+      // to guarantee atomic stock decrement and authoritative pricing/status enforcement.
+      allow create: if false;
       allow update: if isValidId(orderId) && isVerified() && isValidOrder(incoming())
         && incoming().userId == existing().userId
         && incoming().orderNumber == existing().orderNumber

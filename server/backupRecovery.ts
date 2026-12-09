@@ -21,7 +21,34 @@ import {
   defaultSecurityMonitoring,
   scrubSensitiveSecurityText,
 } from './securityMonitoring.js';
+import { FieldValue, Timestamp, getAdminFirebaseServices } from './firebaseAdmin.js';
 import { extractClientIp } from './securityMiddleware.js';
+
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
+
+function normalizeFirestoreAdminValue(val: unknown): unknown {
+  if (val === null || val === undefined) return val;
+  if (Array.isArray(val)) return val.map(normalizeFirestoreAdminValue);
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'object') {
+    const maybeTs = val as { toDate?: () => Date };
+    if (typeof maybeTs.toDate === 'function') {
+      try {
+        return maybeTs.toDate().toISOString();
+      } catch {
+        return new Date().toISOString();
+      }
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = normalizeFirestoreAdminValue(v);
+    }
+    return out;
+  }
+  return val;
+}
 
 export const BACKUP_EXPORT_COLLECTIONS = [
   'categories',
@@ -310,6 +337,21 @@ async function fetchCollectionDocsMap(
   idToken: string
 ): Promise<Record<string, Record<string, unknown>>> {
   if (!firebaseConfig.projectId) return {};
+
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      const docs: Record<string, Record<string, unknown>> = {};
+      const snap = await services.firestore.collection(collectionName).get();
+      for (const docSnap of snap.docs) {
+        const normalized = normalizeFirestoreAdminValue(docSnap.data() || {}) as Record<string, unknown>;
+        docs[docSnap.id] = stripSecretFieldsFromDoc(normalized);
+      }
+      return docs;
+    }
+  }
+
+  if (!idToken) return {};
   const docs: Record<string, Record<string, unknown>> = {};
   let pageToken = '';
   let guard = 0;
@@ -384,14 +426,47 @@ export async function createCollectionBackupBundle(params: {
 
 async function persistBackupMetadata(
   idToken: string,
-  meta: BackupMetadataItem
+  meta: BackupMetadataItem,
+  extra?: { storageLocation?: string; chunkCount?: number }
 ): Promise<void> {
   backupHistoryBuffer.unshift(meta);
   if (backupHistoryBuffer.length > 100) {
     backupHistoryBuffer.length = 100;
   }
-  if (!firebaseConfig.projectId || !idToken) return;
+  if (!firebaseConfig.projectId) return;
 
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        await services.firestore
+          .collection('databaseBackups')
+          .doc(meta.backupId)
+          .set({
+            backupId: meta.backupId,
+            retentionDays: meta.retentionDays,
+            retainUntil: Timestamp.fromDate(new Date(meta.retainUntilIso)),
+            createdAtIso: meta.createdAtIso,
+            retainUntilIso: meta.retainUntilIso,
+            checksumSha256: meta.checksumSha256,
+            collectionsIncluded: meta.collectionsIncluded,
+            totalRecords: meta.totalRecords,
+            status: meta.status,
+            encryptedExport: meta.encryptedExport,
+            triggeredByEmail: meta.triggeredByEmail,
+            errorSummary: scrubSensitiveSecurityText(meta.errorSummary || '', 280),
+            ...(extra?.storageLocation ? { storageLocation: extra.storageLocation } : {}),
+            ...(typeof extra?.chunkCount === 'number' ? { chunkCount: extra.chunkCount } : {}),
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        return;
+      } catch {
+        // Fall back to REST if idToken supplied
+      }
+    }
+  }
+
+  if (!idToken) return;
   await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
     method: 'POST',
     headers: {
@@ -424,45 +499,175 @@ async function persistBackupMetadata(
   }).catch(() => undefined);
 }
 
+async function persistEncryptedBackupArchive(
+  backupId: string,
+  retainUntilIso: string,
+  envelope: ReturnType<typeof encryptBackupBundle>
+): Promise<{ storageLocation: string; chunkCount: number }> {
+  const serialized = JSON.stringify(envelope);
+  const blobToken = (process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+  if (blobToken) {
+    try {
+      const resp = await fetch(
+        `https://blob.vercel-storage.com/nikzorah/backups/${encodeURIComponent(backupId)}.enc.json`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${blobToken}`,
+            'x-api-version': '7',
+            'x-content-type': 'application/json',
+            'x-add-random-suffix': '0',
+            'content-type': 'application/json',
+          },
+          body: serialized,
+        }
+      );
+      if (resp.ok) {
+        const parsed = (await resp.json().catch(() => ({}))) as { url?: string };
+        if (parsed.url) {
+          return { storageLocation: `vercel_blob:${parsed.url}`, chunkCount: 1 };
+        }
+      }
+    } catch {
+      // Fall back to Firestore archive chunks below
+    }
+  }
+
+  const services = getAdminFirebaseServices();
+  if (!services.ok) {
+    throw new Error('Admin Firestore SDK unavailable to persist encrypted backup archive.');
+  }
+
+  // Split serialized encrypted envelope into <= 600 KB Firestore-safe document chunks
+  const CHUNK_SIZE = 600_000;
+  const totalChunks = Math.max(1, Math.ceil(serialized.length / CHUNK_SIZE));
+  const retainTs = Timestamp.fromDate(new Date(retainUntilIso));
+  for (let i = 0; i < totalChunks; i += 1) {
+    const chunkSlice = serialized.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+    await services.firestore
+      .collection('databaseBackupArchives')
+      .doc(`${backupId}_chunk_${i}`)
+      .set({
+        backupId,
+        chunkIndex: i,
+        totalChunks,
+        checksumSha256: envelope.checksumSha256,
+        payloadChunk: chunkSlice,
+        retainUntil: retainTs,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+  }
+  return { storageLocation: 'firestore_databaseBackupArchives', chunkCount: totalChunks };
+}
+
+async function pruneExpiredBackupsAndArchives(): Promise<number> {
+  if (isTestRuntime() || !firebaseConfig.projectId) return 0;
+  const services = getAdminFirebaseServices();
+  if (!services.ok) return 0;
+
+  const nowTs = Timestamp.fromDate(new Date());
+  let deleted = 0;
+  try {
+    const expiredSnap = await services.firestore
+      .collection('databaseBackups')
+      .where('retainUntil', '<', nowTs)
+      .limit(50)
+      .get();
+    for (const docSnap of expiredSnap.docs) {
+      const backupId = docSnap.id;
+      const chunksSnap = await services.firestore
+        .collection('databaseBackupArchives')
+        .where('backupId', '==', backupId)
+        .limit(100)
+        .get();
+      for (const chunkDoc of chunksSnap.docs) {
+        await chunkDoc.ref.delete().catch(() => undefined);
+      }
+      await docSnap.ref.delete().catch(() => undefined);
+      deleted += 1;
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+  return deleted;
+}
+
 export async function handleListBackups(req: Request, res: Response): Promise<void> {
   const caller = await verifyProductAdminCaller(req, res);
   if (!caller) return;
 
   let firestoreBackups: BackupMetadataItem[] = [];
   if (firebaseConfig.projectId) {
-    try {
-      const resp = await fetch(
-        `${getFirestoreBaseUrl()}/documents/databaseBackups?pageSize=60`,
-        { headers: { Authorization: `Bearer ${caller.idToken}` } }
-      );
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
-        };
-        firestoreBackups = (data.documents || []).map((doc) => {
-          const out: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(doc.fields || {})) {
-            out[k] = fromFirestoreValue(v);
-          }
-          return {
-            backupId: String(out.backupId || doc.name?.split('/').pop() || ''),
-            createdAtIso: String(out.createdAt || new Date().toISOString()),
-            retainUntilIso: String(out.retainUntil || ''),
-            retentionDays: Number(out.retentionDays || BACKUP_RETENTION_DAYS),
-            checksumSha256: String(out.checksumSha256 || ''),
-            collectionsIncluded: Array.isArray(out.collectionsIncluded)
-              ? out.collectionsIncluded.map(String)
-              : [],
-            totalRecords: Number(out.totalRecords || 0),
-            status: out.status === 'failed' ? 'failed' : 'completed',
-            encryptedExport: Boolean(out.encryptedExport),
-            triggeredByEmail: String(out.triggeredByEmail || ''),
-            errorSummary: typeof out.errorSummary === 'string' ? out.errorSummary : undefined,
-          };
-        });
+    let readViaAdminSdk = false;
+    if (!isTestRuntime()) {
+      const services = getAdminFirebaseServices();
+      if (services.ok) {
+        readViaAdminSdk = true;
+        try {
+          const snap = await services.firestore
+            .collection('databaseBackups')
+            .orderBy('createdAt', 'desc')
+            .limit(60)
+            .get();
+          firestoreBackups = snap.docs.map((docSnap) => {
+            const out = normalizeFirestoreAdminValue(docSnap.data() || {}) as Record<string, unknown>;
+            return {
+              backupId: String(out.backupId || docSnap.id),
+              createdAtIso: String(out.createdAt || out.createdAtIso || new Date().toISOString()),
+              retainUntilIso: String(out.retainUntil || out.retainUntilIso || ''),
+              retentionDays: Number(out.retentionDays || BACKUP_RETENTION_DAYS),
+              checksumSha256: String(out.checksumSha256 || ''),
+              collectionsIncluded: Array.isArray(out.collectionsIncluded)
+                ? out.collectionsIncluded.map(String)
+                : [],
+              totalRecords: Number(out.totalRecords || 0),
+              status: out.status === 'failed' ? 'failed' : 'completed',
+              encryptedExport: Boolean(out.encryptedExport),
+              triggeredByEmail: String(out.triggeredByEmail || ''),
+              errorSummary: typeof out.errorSummary === 'string' && out.errorSummary ? out.errorSummary : undefined,
+            };
+          });
+        } catch {
+          firestoreBackups = [];
+        }
       }
-    } catch {
-      firestoreBackups = [];
+    }
+
+    if (!readViaAdminSdk) {
+      try {
+        const resp = await fetch(
+          `${getFirestoreBaseUrl()}/documents/databaseBackups?pageSize=60`,
+          { headers: { Authorization: `Bearer ${caller.idToken}` } }
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
+          };
+          firestoreBackups = (data.documents || []).map((doc) => {
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(doc.fields || {})) {
+              out[k] = fromFirestoreValue(v);
+            }
+            return {
+              backupId: String(out.backupId || doc.name?.split('/').pop() || ''),
+              createdAtIso: String(out.createdAt || new Date().toISOString()),
+              retainUntilIso: String(out.retainUntil || ''),
+              retentionDays: Number(out.retentionDays || BACKUP_RETENTION_DAYS),
+              checksumSha256: String(out.checksumSha256 || ''),
+              collectionsIncluded: Array.isArray(out.collectionsIncluded)
+                ? out.collectionsIncluded.map(String)
+                : [],
+              totalRecords: Number(out.totalRecords || 0),
+              status: out.status === 'failed' ? 'failed' : 'completed',
+              encryptedExport: Boolean(out.encryptedExport),
+              triggeredByEmail: String(out.triggeredByEmail || ''),
+              errorSummary: typeof out.errorSummary === 'string' ? out.errorSummary : undefined,
+            };
+          });
+        }
+      } catch {
+        firestoreBackups = [];
+      }
     }
   }
 
@@ -472,6 +677,10 @@ export async function handleListBackups(req: Request, res: Response): Promise<vo
   }
   const merged = Array.from(byId.values()).sort((a, b) =>
     b.createdAtIso.localeCompare(a.createdAtIso)
+  );
+
+  const cronConfigured = Boolean(
+    (process.env.BACKUP_CRON_SECRET || '').trim() || (process.env.CRON_SECRET || '').trim()
   );
 
   res.json({
@@ -484,9 +693,9 @@ export async function handleListBackups(req: Request, res: Response): Promise<vo
     infrastructureStatus: {
       automatedManagedFirestoreDailyBackup: false,
       reason:
-        'Native Firestore Point-in-Time Recovery / automated GCP scheduled daily exports require a Firebase Blaze (pay-as-you-go) billing plan. Zero-cost SHA-256 checksummed & optionally AES-256-GCM encrypted backup exports with 30-day retention tracking and protected Main-Admin restore are active.',
+        'Scheduled Vercel Cron encrypted backup export (/api/admin/backups/cron) with 30-day retention tracking and protected Main-Admin restore is active when CRON_SECRET/BACKUP_CRON_SECRET and BACKUP_EXPORT_PASSPHRASE are configured.',
       encryptionEnvConfigured: Boolean((process.env.BACKUP_EXPORT_PASSPHRASE || '').trim()),
-      cronSecretConfigured: Boolean((process.env.BACKUP_CRON_SECRET || '').trim()),
+      cronSecretConfigured: cronConfigured,
     },
   });
 }
@@ -550,7 +759,9 @@ export async function handleExportBackupSnapshot(req: Request, res: Response): P
       idToken: caller.idToken,
     });
 
-    void recordServerAdminAudit({
+    await defaultSecurityMonitoring.flushPersistence();
+
+    await recordServerAdminAudit({
       idToken: caller.idToken,
       action: 'backup_export',
       caller,
@@ -582,7 +793,7 @@ export async function handleExportBackupSnapshot(req: Request, res: Response): P
     };
     await persistBackupMetadata(caller.idToken, failMeta);
 
-    void defaultSecurityMonitoring.raiseAlert({
+    await defaultSecurityMonitoring.raiseAlert({
       triggerType: 'backup_failure',
       severity: 'high',
       actorUid: caller.uid,
@@ -609,9 +820,18 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
     selectedBackupDate?: string;
     explicitConfirm?: boolean;
     confirmPhrase?: string;
+    confirmationPhrase?: string;
     targetCollections?: unknown[];
     decryptPassphrase?: string;
+    decryptionPassphrase?: string;
     bundle?: Partial<BackupDocumentBundle> & {
+      encrypted?: boolean;
+      saltB64?: string;
+      ivB64?: string;
+      authTagB64?: string;
+      ciphertextB64?: string;
+    };
+    encryptedEnvelope?: Partial<BackupDocumentBundle> & {
       encrypted?: boolean;
       saltB64?: string;
       ivB64?: string;
@@ -620,17 +840,25 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
     };
   };
 
-  let resolvedBundle: Partial<BackupDocumentBundle> | null = body.bundle || null;
+  const normalizedConfirmPhrase =
+    typeof body.confirmPhrase === 'string' && body.confirmPhrase.trim()
+      ? body.confirmPhrase
+      : body.confirmationPhrase;
+  const normalizedDecryptPassphrase =
+    typeof body.decryptPassphrase === 'string' && body.decryptPassphrase.trim()
+      ? body.decryptPassphrase.trim()
+      : typeof body.decryptionPassphrase === 'string' && body.decryptionPassphrase.trim()
+      ? body.decryptionPassphrase.trim()
+      : '';
+
+  let resolvedBundle: Partial<BackupDocumentBundle> | null = body.bundle || body.encryptedEnvelope || null;
   if (
     resolvedBundle &&
     'encrypted' in resolvedBundle &&
     resolvedBundle.encrypted === true &&
     typeof (resolvedBundle as { ciphertextB64?: string }).ciphertextB64 === 'string'
   ) {
-    const passphrase =
-      typeof body.decryptPassphrase === 'string' && body.decryptPassphrase.trim()
-        ? body.decryptPassphrase.trim()
-        : (process.env.BACKUP_EXPORT_PASSPHRASE || '').trim();
+    const passphrase = normalizedDecryptPassphrase || (process.env.BACKUP_EXPORT_PASSPHRASE || '').trim();
     if (!passphrase) {
       res.status(400).json({
         ok: false,
@@ -661,13 +889,13 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
     caller,
     selectedBackupDate: body.selectedBackupDate,
     explicitConfirm: body.explicitConfirm,
-    confirmPhrase: body.confirmPhrase,
+    confirmPhrase: normalizedConfirmPhrase,
     targetCollections: body.targetCollections,
     bundle: resolvedBundle,
   });
 
   if (check.ok === false) {
-    void defaultSecurityMonitoring.raiseAlert({
+    await defaultSecurityMonitoring.raiseAlert({
       triggerType: 'restore_operation',
       severity: 'high',
       actorUid: caller.uid,
@@ -707,52 +935,88 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
       triggeredByEmail: caller.email,
     });
 
-    // Step 8: Controlled writes per selected safe collection
-    const writes: Array<Record<string, unknown>> = [];
-    for (const col of check.safeCollections) {
-      const colDocs = check.bundleCollections[col] || {};
-      for (const [docId, docFieldsRaw] of Object.entries(colDocs)) {
-        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId) || !docFieldsRaw || typeof docFieldsRaw !== 'object') {
-          continue;
-        }
-        const cleaned = stripSecretFieldsFromDoc(docFieldsRaw);
-        delete cleaned.updatedAt;
-        const fields: Record<string, unknown> = {};
-        const transforms: Array<{ fieldPath: string; setToServerValue: string }> = [
-          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-        ];
-        for (const [k, v] of Object.entries(cleaned)) {
-          if (k === 'createdAt') {
-            if (typeof v === 'string' && !Number.isNaN(Date.parse(v))) {
-              fields[k] = { timestampValue: new Date(v).toISOString() };
-            }
+    // Step 8: Controlled writes per selected safe collection (Admin SDK first in production)
+    const services = !isTestRuntime() ? getAdminFirebaseServices() : { ok: false as const };
+    let restoredDocCount = 0;
+
+    if (services.ok) {
+      let batch = services.firestore.batch();
+      let batchOps = 0;
+      for (const col of check.safeCollections) {
+        const colDocs = check.bundleCollections[col] || {};
+        for (const [docId, docFieldsRaw] of Object.entries(colDocs)) {
+          if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId) || !docFieldsRaw || typeof docFieldsRaw !== 'object') {
             continue;
           }
-          fields[k] = toFirestoreValue(v);
+          const cleaned = stripSecretFieldsFromDoc(docFieldsRaw);
+          delete cleaned.updatedAt;
+          if (typeof cleaned.createdAt === 'string' && !Number.isNaN(Date.parse(cleaned.createdAt))) {
+            cleaned.createdAt = Timestamp.fromDate(new Date(cleaned.createdAt));
+          } else {
+            delete cleaned.createdAt;
+          }
+          cleaned.updatedAt = FieldValue.serverTimestamp();
+          batch.set(services.firestore.collection(col).doc(docId), cleaned, { merge: true });
+          batchOps += 1;
+          restoredDocCount += 1;
+          if (batchOps >= 400) {
+            await batch.commit();
+            batch = services.firestore.batch();
+            batchOps = 0;
+          }
         }
-        writes.push({
-          update: {
-            name: getDocName(col, docId),
-            fields,
-          },
-          updateTransforms: transforms,
-        });
       }
-    }
+      if (batchOps > 0) {
+        await batch.commit();
+      }
+    } else {
+      const writes: Array<Record<string, unknown>> = [];
+      for (const col of check.safeCollections) {
+        const colDocs = check.bundleCollections[col] || {};
+        for (const [docId, docFieldsRaw] of Object.entries(colDocs)) {
+          if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId) || !docFieldsRaw || typeof docFieldsRaw !== 'object') {
+            continue;
+          }
+          const cleaned = stripSecretFieldsFromDoc(docFieldsRaw);
+          delete cleaned.updatedAt;
+          const fields: Record<string, unknown> = {};
+          const transforms: Array<{ fieldPath: string; setToServerValue: string }> = [
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ];
+          for (const [k, v] of Object.entries(cleaned)) {
+            if (k === 'createdAt') {
+              if (typeof v === 'string' && !Number.isNaN(Date.parse(v))) {
+                fields[k] = { timestampValue: new Date(v).toISOString() };
+              }
+              continue;
+            }
+            fields[k] = toFirestoreValue(v);
+          }
+          writes.push({
+            update: {
+              name: getDocName(col, docId),
+              fields,
+            },
+            updateTransforms: transforms,
+          });
+        }
+      }
+      restoredDocCount = writes.length;
 
-    if (firebaseConfig.projectId && writes.length > 0) {
-      for (let i = 0; i < writes.length; i += 400) {
-        const chunk = writes.slice(i, i + 400);
-        const commitResp = await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${caller.idToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ writes: chunk }),
-        });
-        if (!commitResp.ok) {
-          throw new Error(`Firestore restore commit rejected (HTTP ${commitResp.status}).`);
+      if (firebaseConfig.projectId && writes.length > 0) {
+        for (let i = 0; i < writes.length; i += 400) {
+          const chunk = writes.slice(i, i + 400);
+          const commitResp = await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${caller.idToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ writes: chunk }),
+          });
+          if (!commitResp.ok) {
+            throw new Error(`Firestore restore commit rejected (HTTP ${commitResp.status}).`);
+          }
         }
       }
     }
@@ -774,7 +1038,7 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
       requestedByEmail: caller.email,
       preRestoreBackupId: preRestoreSnapshot.backupId,
       preRestoreChecksumSha256: preRestoreSnapshot.checksumSha256,
-      restoredCount: writes.length,
+      restoredCount: restoredDocCount,
       verifiedCount,
       status: 'completed',
       createdAtIso: new Date().toISOString(),
@@ -783,55 +1047,75 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
 
     // Step 10: Persist restore approval & execution audit + raise alert
     if (firebaseConfig.projectId) {
-      await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${caller.idToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          writes: [
-            {
-              update: {
-                name: getDocName('backupRestoreRequests', restoreId),
-                fields: {
-                  restoreId: toFirestoreValue(restoreId),
-                  selectedBackupId: toFirestoreValue(auditEntry.selectedBackupId),
-                  selectedBackupDate: toFirestoreValue(auditEntry.selectedBackupDate),
-                  targetCollections: toFirestoreValue(auditEntry.targetCollections),
-                  requestedByEmail: toFirestoreValue(caller.email),
-                  preRestoreBackupId: toFirestoreValue(preRestoreSnapshot.backupId),
-                  preRestoreChecksumSha256: toFirestoreValue(preRestoreSnapshot.checksumSha256),
-                  restoredCount: toFirestoreValue(writes.length),
-                  verifiedCount: toFirestoreValue(verifiedCount),
-                  status: toFirestoreValue('completed'),
+      if (services.ok) {
+        await services.firestore
+          .collection('backupRestoreRequests')
+          .doc(restoreId)
+          .set({
+            restoreId,
+            selectedBackupId: auditEntry.selectedBackupId,
+            selectedBackupDate: auditEntry.selectedBackupDate,
+            targetCollections: auditEntry.targetCollections,
+            requestedByEmail: caller.email,
+            preRestoreBackupId: preRestoreSnapshot.backupId,
+            preRestoreChecksumSha256: preRestoreSnapshot.checksumSha256,
+            restoredCount: restoredDocCount,
+            verifiedCount,
+            status: 'completed',
+            createdAt: FieldValue.serverTimestamp(),
+          })
+          .catch(() => undefined);
+      } else {
+        await fetch(`${getFirestoreBaseUrl()}/documents:commit`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${caller.idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: getDocName('backupRestoreRequests', restoreId),
+                  fields: {
+                    restoreId: toFirestoreValue(restoreId),
+                    selectedBackupId: toFirestoreValue(auditEntry.selectedBackupId),
+                    selectedBackupDate: toFirestoreValue(auditEntry.selectedBackupDate),
+                    targetCollections: toFirestoreValue(auditEntry.targetCollections),
+                    requestedByEmail: toFirestoreValue(caller.email),
+                    preRestoreBackupId: toFirestoreValue(preRestoreSnapshot.backupId),
+                    preRestoreChecksumSha256: toFirestoreValue(preRestoreSnapshot.checksumSha256),
+                    restoredCount: toFirestoreValue(restoredDocCount),
+                    verifiedCount: toFirestoreValue(verifiedCount),
+                    status: toFirestoreValue('completed'),
+                  },
                 },
+                currentDocument: { exists: false },
+                updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
               },
-              currentDocument: { exists: false },
-              updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-            },
-          ],
-        }),
-      }).catch(() => undefined);
+            ],
+          }),
+        }).catch(() => undefined);
+      }
     }
 
-    void defaultSecurityMonitoring.raiseAlert({
+    await defaultSecurityMonitoring.raiseAlert({
       triggerType: 'restore_operation',
       severity: 'high',
       actorUid: caller.uid,
       actorEmail: caller.email,
       targetPath: `backupRestoreRequests/${restoreId}`,
       clientIp: extractClientIp(req),
-      summary: `Main Admin executed protected restore ${restoreId} across [${check.safeCollections.join(', ')}] (${writes.length} docs). Pre-restore snapshot: ${preRestoreSnapshot.backupId}.`,
+      summary: `Main Admin executed protected restore ${restoreId} across [${check.safeCollections.join(', ')}] (${restoredDocCount} docs). Pre-restore snapshot: ${preRestoreSnapshot.backupId}.`,
       idToken: caller.idToken,
     });
 
-    void recordServerAdminAudit({
+    await recordServerAdminAudit({
       idToken: caller.idToken,
       action: 'backup_restore',
       caller,
       targetPath: `backupRestoreRequests/${restoreId}`,
-      summary: `Restored ${writes.length} documents across ${check.safeCollections.join(', ')}. Safety snapshot: ${preRestoreSnapshot.backupId}.`,
+      summary: `Restored ${restoredDocCount} documents across ${check.safeCollections.join(', ')}. Safety snapshot: ${preRestoreSnapshot.backupId}.`,
       result: 'success',
     });
 
@@ -846,7 +1130,7 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
     });
   } catch (err) {
     const errSummary = scrubSensitiveSecurityText(err instanceof Error ? err.message : 'Restore failed');
-    void defaultSecurityMonitoring.raiseAlert({
+    await defaultSecurityMonitoring.raiseAlert({
       triggerType: 'restore_operation',
       severity: 'critical',
       actorUid: caller.uid,
@@ -866,30 +1150,159 @@ export async function handleMainAdminRestoreBackup(req: Request, res: Response):
 }
 
 export async function handleDailyBackupCronHook(req: Request, res: Response): Promise<void> {
-  const configuredSecret = (process.env.BACKUP_CRON_SECRET || '').trim();
-  if (!configuredSecret) {
+  const configuredSecrets = [process.env.BACKUP_CRON_SECRET, process.env.CRON_SECRET]
+    .map((s) => (s || '').trim())
+    .filter(Boolean);
+
+  if (configuredSecrets.length === 0) {
     res.status(503).json({
       ok: false,
       code: 'CRON_BACKUP_DISABLED',
       error:
-        'Automated cron backup hook is disabled because BACKUP_CRON_SECRET is not configured.',
+        'Automated cron backup hook is disabled because neither CRON_SECRET nor BACKUP_CRON_SECRET is configured.',
     });
     return;
   }
 
   const authHeader = String(req.headers.authorization || '').trim();
-  const expected = `Bearer ${configuredSecret}`;
   const aBuf = Buffer.from(authHeader, 'utf8');
-  const eBuf = Buffer.from(expected, 'utf8');
-  if (aBuf.length !== eBuf.length || !crypto.timingSafeEqual(aBuf, eBuf)) {
+  const authorized = configuredSecrets.some((secret) => {
+    const eBuf = Buffer.from(`Bearer ${secret}`, 'utf8');
+    return aBuf.length === eBuf.length && crypto.timingSafeEqual(aBuf, eBuf);
+  });
+
+  if (!authorized) {
     res.status(401).json({ ok: false, code: 'UNAUTHORIZED_CRON', error: 'Invalid cron authorization.' });
     return;
   }
 
-  res.json({
-    ok: true,
-    note: 'Cron hook verified. On Firebase Spark plan without service-account credentials, export checksummed snapshots directly from Main Admin Security & Recovery panel or configure GCP managed export on Blaze plan.',
-    retentionDays: BACKUP_RETENTION_DAYS,
-    checkedAtIso: new Date().toISOString(),
-  });
+  const passphrase = (process.env.BACKUP_EXPORT_PASSPHRASE || '').trim();
+  if (passphrase.length < 8) {
+    await defaultSecurityMonitoring.raiseAlert({
+      triggerType: 'backup_failure',
+      severity: 'high',
+      actorUid: 'system_cron',
+      actorEmail: 'cron@nikzorah',
+      targetPath: 'databaseBackups/cron',
+      clientIp: extractClientIp(req),
+      summary:
+        'Scheduled daily backup skipped safely because BACKUP_EXPORT_PASSPHRASE is missing or shorter than 8 characters (plaintext archive blocked).',
+    });
+    res.status(503).json({
+      ok: false,
+      code: 'BACKUP_ENCRYPTION_REQUIRED',
+      error:
+        'Scheduled backup requires BACKUP_EXPORT_PASSPHRASE (>= 8 characters) so archives are never stored in plaintext.',
+    });
+    return;
+  }
+
+  if (isTestRuntime()) {
+    const mockBundle = await createCollectionBackupBundle({ idToken: '', collections: [] });
+    const encrypted = encryptBackupBundle(mockBundle, passphrase);
+    const meta: BackupMetadataItem = {
+      backupId: mockBundle.backupId,
+      createdAtIso: mockBundle.createdAtIso,
+      retainUntilIso: mockBundle.retainUntilIso,
+      retentionDays: BACKUP_RETENTION_DAYS,
+      checksumSha256: encrypted.checksumSha256,
+      collectionsIncluded: [...BACKUP_EXPORT_COLLECTIONS],
+      totalRecords: 0,
+      status: 'completed',
+      encryptedExport: true,
+      triggeredByEmail: 'system_cron',
+    };
+    await persistBackupMetadata('', meta);
+    res.json({
+      ok: true,
+      backupId: mockBundle.backupId,
+      checksumSha256: encrypted.checksumSha256,
+      encrypted: true,
+      totalRecords: 0,
+      prunedCount: 0,
+      retentionDays: BACKUP_RETENTION_DAYS,
+      checkedAtIso: new Date().toISOString(),
+    });
+    return;
+  }
+
+  try {
+    const bundle = await createCollectionBackupBundle({ idToken: '' });
+    const encrypted = encryptBackupBundle(bundle, passphrase);
+    const totalRecords = Object.values(bundle.recordCounts).reduce((a, b) => a + b, 0);
+    const archiveDest = await persistEncryptedBackupArchive(
+      bundle.backupId,
+      bundle.retainUntilIso,
+      encrypted
+    );
+
+    const meta: BackupMetadataItem = {
+      backupId: bundle.backupId,
+      createdAtIso: bundle.createdAtIso,
+      retainUntilIso: bundle.retainUntilIso,
+      retentionDays: BACKUP_RETENTION_DAYS,
+      checksumSha256: bundle.checksumSha256,
+      collectionsIncluded: Object.keys(bundle.collections),
+      totalRecords,
+      status: 'completed',
+      encryptedExport: true,
+      triggeredByEmail: 'system_cron',
+    };
+    await persistBackupMetadata('', meta, archiveDest);
+    const prunedCount = await pruneExpiredBackupsAndArchives();
+
+    defaultSecurityMonitoring.recordLog({
+      eventType: 'backup_failure',
+      severity: 'low',
+      actorUid: 'system_cron',
+      actorEmail: 'system_cron',
+      targetPath: `databaseBackups/${bundle.backupId}`,
+      clientIp: extractClientIp(req),
+      summary: `Scheduled encrypted daily backup ${bundle.backupId} completed (${totalRecords} records, pruned=${prunedCount}).`,
+      outcome: 'allowed',
+    });
+    await defaultSecurityMonitoring.flushPersistence();
+
+    res.json({
+      ok: true,
+      backupId: bundle.backupId,
+      checksumSha256: bundle.checksumSha256,
+      encrypted: true,
+      totalRecords,
+      prunedCount,
+      storageLocation: archiveDest.storageLocation,
+      retentionDays: BACKUP_RETENTION_DAYS,
+      checkedAtIso: new Date().toISOString(),
+    });
+  } catch (err) {
+    const failedId = `bkp_cron_fail_${Date.now()}`;
+    const errSummary = scrubSensitiveSecurityText(err instanceof Error ? err.message : 'Cron backup failed');
+    await persistBackupMetadata('', {
+      backupId: failedId,
+      createdAtIso: new Date().toISOString(),
+      retainUntilIso: new Date(Date.now() + BACKUP_RETENTION_MS).toISOString(),
+      retentionDays: BACKUP_RETENTION_DAYS,
+      checksumSha256: '0'.repeat(64),
+      collectionsIncluded: [...BACKUP_EXPORT_COLLECTIONS],
+      totalRecords: 0,
+      status: 'failed',
+      encryptedExport: false,
+      triggeredByEmail: 'system_cron',
+      errorSummary: errSummary,
+    });
+    await defaultSecurityMonitoring.raiseAlert({
+      triggerType: 'backup_failure',
+      severity: 'critical',
+      actorUid: 'system_cron',
+      actorEmail: 'system_cron',
+      targetPath: `databaseBackups/${failedId}`,
+      clientIp: extractClientIp(req),
+      summary: `Scheduled daily backup ${failedId} failed: ${errSummary}`,
+    });
+    res.status(500).json({
+      ok: false,
+      code: 'CRON_BACKUP_FAILED',
+      error: 'Scheduled encrypted backup failed. Main Admin security alert recorded.',
+    });
+  }
 }

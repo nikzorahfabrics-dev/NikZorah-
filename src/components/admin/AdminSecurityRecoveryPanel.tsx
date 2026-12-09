@@ -18,6 +18,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
+import { apiFetch } from '../../lib/apiClient';
 import { useApp } from '../../contexts/AppContext';
 import { AdminReauthModal } from './AdminReauthModal';
 import {
@@ -201,9 +202,9 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
       const token = await active.getIdToken();
       const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
       const [logsRes, controlsRes, backupsRes] = await Promise.all([
-        fetch('/api/admin/security/logs', { headers, cache: 'no-store' }),
-        fetch('/api/admin/security/feature-controls', { headers, cache: 'no-store' }),
-        fetch('/api/admin/backups', { headers, cache: 'no-store' }),
+        apiFetch('/api/admin/security/logs', { headers, cache: 'no-store' }),
+        apiFetch('/api/admin/security/feature-controls', { headers, cache: 'no-store' }),
+        apiFetch('/api/admin/backups', { headers, cache: 'no-store' }),
       ]);
       if (logsRes.ok) {
         setLogsPayload((await logsRes.json()) as SecurityLogsApiPayload);
@@ -247,7 +248,7 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
     if (!active) return;
     try {
       const token = await active.getIdToken();
-      const resp = await fetch('/api/admin/security/run-review-snapshot', {
+      const resp = await apiFetch('/api/admin/security/run-review-snapshot', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -287,7 +288,7 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
         setBusyExport(true);
         try {
           const token = await active.getIdToken(true);
-          const resp = await fetch('/api/admin/backups/export', {
+          const resp = await apiFetch('/api/admin/backups/export', {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${token}`,
@@ -354,18 +355,13 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
         const token = await active.getIdToken(true);
         const bodyPayload: Record<string, unknown> = {
           selectedBackupDate: restoreBackupDate.trim(),
-          confirmationPhrase: restoreConfirmPhrase.trim(),
+          confirmPhrase: restoreConfirmPhrase.trim(),
           targetCollections: restoreCollections,
-          decryptionPassphrase: restorePassphrase.trim() || undefined,
+          decryptPassphrase: restorePassphrase.trim() || undefined,
+          bundle: restoreJsonPayload,
         };
-        const rawObj = restoreJsonPayload as Record<string, unknown>;
-        if (rawObj && rawObj.encrypted === true && rawObj.algorithm === 'aes-256-gcm') {
-          bodyPayload.encryptedEnvelope = rawObj;
-        } else {
-          bodyPayload.bundle = rawObj;
-        }
 
-        const resp = await fetch('/api/admin/backups/restore', {
+        const resp = await apiFetch('/api/admin/backups/restore', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -625,7 +621,7 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
                           const active = auth.currentUser || user;
                           if (!active) return;
                           const token = await active.getIdToken(true);
-                          const resp = await fetch('/api/admin/security/feature-controls', {
+                          const resp = await apiFetch('/api/admin/security/feature-controls', {
                             method: 'POST',
                             headers: {
                               Authorization: `Bearer ${token}`,
@@ -826,7 +822,7 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
                       const active = auth.currentUser || user;
                       if (!active) return;
                       const token = await active.getIdToken(true);
-                      const resp = await fetch('/api/admin/security/logs/prune-expired', {
+                      const resp = await apiFetch('/api/admin/security/logs/prune-expired', {
                         method: 'POST',
                         headers: {
                           Authorization: `Bearer ${token}`,

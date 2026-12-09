@@ -21,6 +21,7 @@ import type { AiProductJobStatus } from '../src/types/nikzorah';
 import {
   ADMIN_NOTIFICATION_EMAIL,
   ADMIN_REAUTH_MAX_AGE_SEC,
+  ADMIN_SESSION_MAX_AGE_SEC,
   MAX_ADMINS,
   MAX_SECONDARY_ADMINS,
   PRIMARY_ADMIN_EMAIL,
@@ -505,7 +506,110 @@ export type ProductAdminAuthResult =
       details: string;
     };
 
-export async function authenticateProductAdmin(req: Request): Promise<ProductAdminAuthResult> {
+interface AdminSessionRevocationState {
+  revokedAtSec: number;
+  revokedTokenHashes: string[];
+}
+
+const adminSessionRevocations = new Map<string, AdminSessionRevocationState>();
+
+function hashAdminToken(idToken: string): string {
+  return crypto.createHash('sha256').update(idToken).digest('hex');
+}
+
+export function resetAdminSessionRevocationsForTests(): void {
+  adminSessionRevocations.clear();
+}
+
+export async function revokeAdminSession(
+  caller: Pick<VerifiedFirebaseUser, 'uid' | 'email' | 'authTime' | 'idToken'>
+): Promise<{ revokedAtSec: number }> {
+  const revokedAtSec = Math.floor(Date.now() / 1000);
+  const tokenHash = hashAdminToken(caller.idToken);
+  const prev = adminSessionRevocations.get(caller.uid);
+  const nextHashes = Array.from(
+    new Set([...(prev?.revokedTokenHashes || []), tokenHash])
+  ).slice(-20);
+
+  adminSessionRevocations.set(caller.uid, {
+    revokedAtSec: Math.max(prev?.revokedAtSec || 0, revokedAtSec),
+    revokedTokenHashes: nextHashes,
+  });
+
+  if (!isNodeTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        await services.auth.revokeRefreshTokens(caller.uid).catch(() => undefined);
+        await services.firestore.collection('adminRevokedSessions').doc(caller.uid).set(
+          {
+            uid: caller.uid,
+            email: caller.email || '',
+            revokedAtSec: Math.max(prev?.revokedAtSec || 0, revokedAtSec),
+            revokedTokenHashes: nextHashes,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('[ADMIN_SESSION_REVOCATION_PERSIST_WARN]', err);
+      }
+    }
+  }
+
+  return { revokedAtSec };
+}
+
+async function isAdminSessionRevoked(caller: VerifiedFirebaseUser): Promise<boolean> {
+  const tokenHash = hashAdminToken(caller.idToken);
+  const cached = adminSessionRevocations.get(caller.uid);
+  if (cached) {
+    if (cached.revokedTokenHashes.includes(tokenHash)) return true;
+    if (caller.authTime < cached.revokedAtSec) return true;
+  }
+
+  if (!isNodeTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const snap = await services.firestore
+          .collection('adminRevokedSessions')
+          .doc(caller.uid)
+          .get();
+        if (snap.exists) {
+          const data = (snap.data() || {}) as {
+            revokedAtSec?: number;
+            revokedTokenHashes?: unknown;
+          };
+          const remoteRevokedAtSec =
+            typeof data.revokedAtSec === 'number' && Number.isFinite(data.revokedAtSec)
+              ? data.revokedAtSec
+              : 0;
+          const remoteHashes = Array.isArray(data.revokedTokenHashes)
+            ? data.revokedTokenHashes.filter((v): v is string => typeof v === 'string')
+            : [];
+          adminSessionRevocations.set(caller.uid, {
+            revokedAtSec: Math.max(cached?.revokedAtSec || 0, remoteRevokedAtSec),
+            revokedTokenHashes: Array.from(
+              new Set([...(cached?.revokedTokenHashes || []), ...remoteHashes])
+            ).slice(-20),
+          });
+          if (remoteHashes.includes(tokenHash)) return true;
+          if (caller.authTime < remoteRevokedAtSec) return true;
+        }
+      } catch {
+        // Ignore transient lookup failures; 8-hour TTL still bounds lifetime
+      }
+    }
+  }
+
+  return false;
+}
+
+export async function authenticateProductAdmin(
+  req: Request,
+  nowSec: number = Math.floor(Date.now() / 1000)
+): Promise<ProductAdminAuthResult> {
   const authHeader = req.headers.authorization || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   if (!match) {
@@ -551,28 +655,26 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
     };
   }
 
-  // Slot 1: Immutable Main Admin
+  let authorizedRole: 'main_admin' | 'secondary_admin' | null = null;
   if (isMainAdminEmail(caller.email)) {
-    const authorizedCaller: VerifiedFirebaseUser = {
-      ...caller,
-      isMainAdmin: true,
-      adminRole: 'main_admin',
-    };
-    return { ok: true, caller: authorizedCaller, diagnostics: toSafeTokenDiagnostics(authorizedCaller) };
+    authorizedRole = 'main_admin';
+  } else {
+    // Slots 2-4: Approved Secondary Admins (Firestore adminConfig/registry or ADDITIONAL_ADMIN_EMAILS env)
+    const registryCheck = await fetchSecondaryAdminsFromRegistryForCaller(caller.idToken);
+    const envCheck = parseAdditionalAdminEmailsFromEnv(process.env.ADDITIONAL_ADMIN_EMAILS);
+    const combinedSecondary = normalizeSecondaryAdminList([
+      ...registryCheck.emails,
+      ...envCheck.emails,
+    ]);
+    const isApprovedSecondary =
+      registryCheck.emails.includes(caller.email) ||
+      (combinedSecondary.includes(caller.email) && combinedSecondary.length <= MAX_SECONDARY_ADMINS);
+    if (isApprovedSecondary) {
+      authorizedRole = 'secondary_admin';
+    }
   }
 
-  // Slots 2-4: Approved Secondary Admins (Firestore adminConfig/registry or ADDITIONAL_ADMIN_EMAILS env)
-  const registryCheck = await fetchSecondaryAdminsFromRegistryForCaller(caller.idToken);
-  const envCheck = parseAdditionalAdminEmailsFromEnv(process.env.ADDITIONAL_ADMIN_EMAILS);
-  const combinedSecondary = normalizeSecondaryAdminList([
-    ...registryCheck.emails,
-    ...envCheck.emails,
-  ]);
-  const isApprovedSecondary =
-    registryCheck.emails.includes(caller.email) ||
-    (combinedSecondary.includes(caller.email) && combinedSecondary.length <= MAX_SECONDARY_ADMINS);
-
-  if (!isApprovedSecondary) {
+  if (!authorizedRole) {
     console.warn('[ADMIN_AUTH_DENIED]', { uid: caller.uid });
     return {
       ok: false,
@@ -582,10 +684,28 @@ export async function authenticateProductAdmin(req: Request): Promise<ProductAdm
     };
   }
 
+  if (!caller.authTime || nowSec - caller.authTime > ADMIN_SESSION_MAX_AGE_SEC) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'ADMIN_SESSION_EXPIRED',
+      details: 'Admin session expired after 8 hours. Please sign in again.',
+    };
+  }
+
+  if (await isAdminSessionRevoked(caller)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'ADMIN_SESSION_REVOKED',
+      details: 'Admin session has been signed out. Please sign in again.',
+    };
+  }
+
   const authorizedCaller: VerifiedFirebaseUser = {
     ...caller,
-    isMainAdmin: false,
-    adminRole: 'secondary_admin',
+    isMainAdmin: authorizedRole === 'main_admin',
+    adminRole: authorizedRole,
   };
   return { ok: true, caller: authorizedCaller, diagnostics: toSafeTokenDiagnostics(authorizedCaller) };
 }
