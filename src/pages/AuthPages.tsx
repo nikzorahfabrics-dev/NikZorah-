@@ -295,19 +295,43 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
     }
   }, [customerVerifiedSession.locked, customerVerifiedSession.remainingSeconds]);
 
-  // Automatic redirect once authenticated and verified
+  // Main Admin accounts must never be redirected through the customer session.
+  // Re-check the server directly while AppContext is refreshing its Admin state.
   useEffect(() => {
     if (!authReady || !user) return;
-    if (isAdminRedirect || isSuperAdmin) {
+    const isMainAdminUser = isMainAdminEmail(user.email);
+
+    if (isAdminRedirect || isSuperAdmin || isMainAdminUser) {
       if (isSuperAdmin) {
         navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
+        return;
+      }
+
+      if (isMainAdminUser) {
+        let cancelled = false;
+        void verifyServerAdminSession(user).then((allowed) => {
+          if (cancelled) return;
+          if (allowed) {
+            navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
+          } else {
+            setErrorMsg(
+              isUr
+                ? 'مین ایڈمن کی سرور تصدیق مکمل نہیں ہوئی۔ براہ کرم اسی مجاز ای میل سے دوبارہ سائن اِن کریں۔'
+                : 'Main Admin server verification failed. Please sign in again with the authorized email.'
+            );
+          }
+        });
+        return () => {
+          cancelled = true;
+        };
       }
       return;
     }
+
     if (customerVerifiedSession.checked && customerVerifiedSession.verified) {
       navigate(redirectPath, { replace: true });
     }
-  }, [authReady, user, isAdminRedirect, isSuperAdmin, customerVerifiedSession, navigate, redirectPath]);
+  }, [authReady, user, isAdminRedirect, isSuperAdmin, customerVerifiedSession, navigate, redirectPath, isUr]);
 
   // Try establishing session automatically for signed-in non-admin customers when cookie is missing
   useEffect(() => {
