@@ -366,7 +366,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
           result: 'success',
         });
         showToast(isUr ? 'نک زورا میں خوش آمدید۔' : 'Welcome to NikZorah Admin.', 'success');
-        navigate(redirectPath, { replace: true });
+        navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
         return;
       }
 
@@ -527,7 +527,7 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
             result: 'success',
           });
           showToast(isUr ? 'نک زورا میں خوش آمدید۔' : 'Welcome back to NikZorah Admin.', 'success');
-          navigate(redirectPath, { replace: true });
+          navigate(isAdminRedirect ? redirectPath : '/admin', { replace: true });
           return;
         }
 
