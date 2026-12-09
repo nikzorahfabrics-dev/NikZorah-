@@ -723,16 +723,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       } catch {
+        // Fail closed: a network/API failure must never grant Admin privileges
+        // based only on the client-side email claim.
         if (!cancelled) {
-          setServerAdminStatus((prev) =>
-            prev && prev.uid === user.uid
-              ? prev
-              : {
-                  uid: user.uid,
-                  authorized: isMainAdminEmail(user.email),
-                  isMainAdmin: isMainAdminEmail(user.email),
-                }
-          );
+          setServerAdminStatus({
+            uid: user.uid,
+            authorized: false,
+            isMainAdmin: false,
+          });
         }
       }
     })();
@@ -750,17 +748,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       serverAdminStatus.authorized
   );
 
-  const isMainAdmin = useMemo(() => {
-    if (!user?.emailVerified) return false;
-    if (isMainAdminEmail(user.email)) return true;
-    return Boolean(serverAdminVerified && serverAdminStatus?.isMainAdmin);
-  }, [user, authRevision, serverAdminVerified, serverAdminStatus]);
+  const isMainAdmin = useMemo(
+    () => Boolean(serverAdminVerified && serverAdminStatus?.isMainAdmin),
+    [serverAdminVerified, serverAdminStatus]
+  );
 
-  const isSuperAdmin = useMemo(() => {
-    if (!user?.emailVerified) return false;
-    if (isMainAdminEmail(user.email)) return true;
-    return serverAdminVerified;
-  }, [user, authRevision, serverAdminVerified]);
+  const isSuperAdmin = useMemo(
+    () => serverAdminVerified,
+    [serverAdminVerified]
+  );
 
   const isAnyStaff = useMemo(() => {
     return isSuperAdmin;
