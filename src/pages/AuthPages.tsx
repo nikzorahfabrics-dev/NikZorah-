@@ -451,13 +451,14 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab }> = ({ initialTab = 'log
 
     setLoading(true);
     try {
-      if (isAdminRedirect && auth.currentUser && !isSuperAdmin) {
+      const isMainAdminLogin = tab === 'login' && isMainAdminEmail(targetEmail);
+      // Clear any previously signed-in customer/Google identity before authenticating
+      // the immutable Main Admin account, so a stale no-email profile cannot persist.
+      if ((isAdminRedirect || isMainAdminLogin) && auth.currentUser && !isSuperAdmin) {
         await signOut(auth);
       }
 
       if (tab === 'login') {
-        // Main Admin credentials use the Admin authentication flow, not customer lockout.
-        const isMainAdminLogin = isMainAdminEmail(targetEmail);
         // Step 1: Pre-check customer lockout
         if (!isAdminRedirect && !isMainAdminLogin) {
           const lockCheckResp = await fetch('/api/customer/auth/password/check-lockout', {
