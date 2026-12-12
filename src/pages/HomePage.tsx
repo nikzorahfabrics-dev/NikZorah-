@@ -85,11 +85,19 @@ export const HomePage: React.FC = () => {
               </p>
 
               <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-semibold tracking-tight text-[#1E242B] dark:text-white">
-                {language === 'ur' ? publicSettings.heroHeadlineUr : publicSettings.heroHeadlineEn}
+                {language === 'ur'
+                  ? 'پاکستان میں ان سٹچڈ فیبرکس آن لائن خریدیں'
+                  : 'Unstitched Fabrics Online in Pakistan'}
               </h1>
 
+              <p className="text-sm font-semibold text-[#475569] dark:text-slate-300">
+                {language === 'ur' ? publicSettings.heroHeadlineUr : publicSettings.heroHeadlineEn}
+              </p>
+
               <p className="text-sm sm:text-base text-[#475569] dark:text-slate-300 leading-relaxed max-w-md mx-auto">
-                {language === 'ur' ? publicSettings.heroDescriptionUr : publicSettings.heroDescriptionEn}
+                {language === 'ur'
+                  ? 'نک زورا پر دستیاب لان، کھدر، لینن، کاٹن اور موسمی فیبرکس کی کلیکشن دیکھیں۔ واضح پاکستانی روپے کی قیمتوں کے ساتھ آن لائن آرڈر کریں۔'
+                  : 'Explore available lawn, khaddar, linen, cotton and seasonal fabric collections at NikZorah, with clear PKR pricing and online ordering across Pakistan.'}
               </p>
 
               <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
@@ -127,6 +135,25 @@ export const HomePage: React.FC = () => {
             </span>
           </div>
         </div>
+      </section>
+
+      {/* Homepage fabric-focused internal-link and topical context section */}
+      <section className="max-w-5xl mx-auto px-4 sm:px-6 py-9 sm:py-11 space-y-3">
+        <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#1E242B] dark:text-white">
+          {language === 'ur' ? 'پاکستان میں ان سٹچڈ فیبرکس کی کلیکشن' : 'Explore Unstitched Fabric Collections'}
+        </h2>
+        <p className="text-sm leading-7 text-[#475569] dark:text-slate-300">
+          {language === 'ur'
+            ? 'NikZorah پر فیبرکس کی دستیاب کلیکشن دیکھیں، مختلف کپڑوں اور موسمی ڈیزائنز کا موازنہ کریں، اور ہر پروڈکٹ کی تفصیل اور پاکستانی روپے میں قیمت چیک کرکے آن لائن آرڈر کریں۔'
+            : 'Browse NikZorah’s fabric collections, compare available materials and seasonal designs, and check each product’s details and PKR price before ordering online.'}
+        </p>
+        <Link
+          to="/fabrics"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F06A28] hover:text-[#D9581A] transition-colors"
+        >
+          {language === 'ur' ? 'تمام فیبرکس دیکھیں' : 'Explore All Fabrics'}
+          <ArrowIcon className="w-4 h-4" />
+        </Link>
       </section>
 
       {/* 3. Featured Picks Promotional Showcase */}
