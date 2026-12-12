@@ -1,0 +1,18 @@
+# NikZorah
+
+> NikZorah is a Pakistani online fabric store selling unstitched suits and
+> fabrics (lawn, khaddar, linen, cotton, dhanak, velvet, silk and seasonal
+> collections) with PKR pricing and delivery across Pakistan.
+> Contact: WhatsApp +92-306-5257564, email nikzorahgroupofcompanies@gmail.com.
+
+## Shop
+- [All fabrics](https://nikzorahe-commerce.vercel.app/fabrics): fabric categories
+- [Shop](https://nikzorahe-commerce.vercel.app/shop): all products
+- [New arrivals](https://nikzorahe-commerce.vercel.app/new-arrivals)
+- [Sale](https://nikzorahe-commerce.vercel.app/sale)
+
+## Help
+- [FAQ](https://nikzorahe-commerce.vercel.app/faq)
+- [Shipping policy](https://nikzorahe-commerce.vercel.app/shipping-policy)
+- [Return policy](https://nikzorahe-commerce.vercel.app/return-policy)
+- [Contact](https://nikzorahe-commerce.vercel.app/contact)

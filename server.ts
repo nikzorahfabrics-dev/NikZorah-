@@ -1,10 +1,9 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApiApp } from './server/app.js';
-import { injectFabricsRouteSeoIntoHtml, resolveCanonicalSiteBaseUrl } from './server/seoSitemap.js';
+import { handleSeoHtml } from './server/seoHtml.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,15 +49,19 @@ async function startServer() {
       }
       const indexHtmlPath = path.join(distPath, 'index.html');
       const lowerPath = req.path.toLowerCase();
-      if (lowerPath === '/fabrics' || lowerPath.startsWith('/fabrics/') || lowerPath === '/categories/fabrics') {
-        try {
-          const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
-          const enhanced = injectFabricsRouteSeoIntoHtml(rawHtml, req.path, resolveCanonicalSiteBaseUrl(req));
-          res.type('text/html').send(enhanced);
-          return;
-        } catch {
-          // Fallback to static file if read fails
-        }
+      // Private/app SPA routes get the plain shell; anything else reaching
+      // here is unknown and must be a real 404, not a soft-404 shell.
+      const appRoutePrefixes = [
+        '/search', '/wishlist', '/cart', '/checkout', '/order-confirmation',
+        '/login', '/register', '/reset-password', '/otp', '/account',
+        '/wholesale', '/reseller', '/admin',
+      ];
+      const isAppRoute = appRoutePrefixes.some(
+        (prefix) => lowerPath === prefix || lowerPath.startsWith(`${prefix}/`)
+      );
+      if (!isAppRoute) {
+        void handleSeoHtml(req, res, () => res.sendFile(indexHtmlPath));
+        return;
       }
       res.sendFile(indexHtmlPath);
     });

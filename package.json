@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:security",
-    "test:unit": "tsx --test tests/customerAuthSystem.test.ts tests/fabricsSeo.test.ts tests/seoSitemap.test.ts tests/productImageUpload50.test.ts tests/productPublishPermissions.test.ts",
+    "test:unit": "tsx --test tests/customerAuthSystem.test.ts tests/fabricsSeo.test.ts tests/seoSitemap.test.ts tests/seoHtml.test.ts tests/productImageUpload50.test.ts tests/productPublishPermissions.test.ts",
     "test:security": "tsx --test tests/security.step1.test.ts tests/security.part1.test.ts tests/security.part2.test.ts tests/security.part3.test.ts tests/security.remediation.test.ts tests/storage.rules.test.ts",
     "test:emulator:firestore": "tsx --test tests/security.step1.emulator.test.ts",
     "test:emulator:storage": "tsx --test tests/storage.rules.test.ts"
