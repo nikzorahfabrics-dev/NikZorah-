@@ -1,7 +1,9 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Truck, Gift, ShieldCheck, Star } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import { applyRouteSeoMetadata, clearRouteSeoMetadata } from '../lib/seoHead';
+import { CANONICAL_SITE_ORIGIN } from '../../shared/fabricsSeo';
 import { FeaturedPicks } from '../components/FeaturedPicks';
 import { ProductCard, ProductCardSkeleton } from '../components/ProductCard';
 import type { ProductDoc } from '../types/nikzorah';
@@ -25,6 +27,32 @@ export const HomePage: React.FC = () => {
     [products]
   );
   const ArrowIcon = language === 'ur' ? ArrowLeft : ArrowRight;
+
+  useEffect(() => {
+    const isUrdu = language === 'ur';
+    const title = isUrdu
+      ? 'پاکستانی فیبرکس آن لائن خریدیں | NikZorah'
+      : 'Unstitched Fabrics Online in Pakistan | NikZorah';
+    const description = isUrdu
+      ? 'NikZorah پر پاکستانی ان سٹچڈ فیبرکس، لان، کھدر، لینن، کاٹن اور دیگر دستیاب کلیکشنز دیکھیں۔ واضح پاکستانی روپے کی قیمتوں کے ساتھ آن لائن آرڈر کریں۔'
+      : 'Shop unstitched fabrics online in Pakistan at NikZorah. Explore available lawn, khaddar, linen, cotton and seasonal fabric collections with clear PKR pricing.';
+    const token = applyRouteSeoMetadata({
+      title,
+      description,
+      canonicalUrl: `${CANONICAL_SITE_ORIGIN}/`,
+      keywords: [
+        'unstitched fabric online Pakistan',
+        'Pakistani fabrics',
+        'lawn fabric Pakistan',
+        'khaddar fabric Pakistan',
+        'linen fabric Pakistan',
+        'cotton fabric Pakistan',
+        'NikZorah',
+      ],
+      ogType: 'website',
+    });
+    return () => clearRouteSeoMetadata(token, language);
+  }, [language]);
 
   return (
     <div className="bg-white dark:bg-[#0F1419]">
