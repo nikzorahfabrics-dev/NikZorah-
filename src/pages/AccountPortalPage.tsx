@@ -13,6 +13,8 @@ import {
   RotateCcw,
   Star,
   Trash2,
+  History,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   addDoc,
@@ -51,6 +53,7 @@ export type AccountSection =
   | 'reviews'
   | 'notifications'
   | 'support'
+  | 'activity'
   | 'settings';
 
 export const AccountPortalPage: React.FC<{
@@ -66,6 +69,7 @@ export const AccountPortalPage: React.FC<{
     addToCart,
     getEffectivePrice,
     logout,
+    logoutCustomerAllSessions,
     language,
     setLanguage,
     theme,
@@ -133,6 +137,34 @@ export const AccountPortalPage: React.FC<{
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketOrderNum, setTicketOrderNum] = useState('');
   const [ticketReply, setTicketReply] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+  const [activityLogs, setActivityLogs] = useState<
+    Array<{
+      logId: string;
+      eventType: string;
+      method?: string;
+      summary: string;
+      phoneMasked?: string;
+      orderNumber?: string;
+      createdAtIso: string;
+    }>
+  >([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+
+  const getOptionalAuthHeaders = async (includeJson = false): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {};
+    if (includeJson) headers['Content-Type'] = 'application/json';
+    if (user && typeof user.getIdToken === 'function') {
+      try {
+        const token = await user.getIdToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // Fallback to HttpOnly persistent session cookie
+      }
+    }
+    return headers;
+  };
 
   useEffect(() => {
     setSection(initialSection);
@@ -140,7 +172,7 @@ export const AccountPortalPage: React.FC<{
 
   useEffect(() => {
     setDisplayName(userAccount?.displayName || user?.displayName || '');
-    setPhone(privateProfile?.phone || '');
+    setPhone(privateProfile?.phone || user?.phoneNumber || '');
   }, [userAccount, privateProfile, user]);
 
   useEffect(() => {
@@ -217,14 +249,53 @@ export const AccountPortalPage: React.FC<{
   }, [selectedTicketId]);
 
   useEffect(() => {
+    if (!user || section !== 'activity') return;
+    let cancelled = false;
+    setActivityLoading(true);
+    (async () => {
+      try {
+        const headers = await getOptionalAuthHeaders(false);
+        const resp = await apiFetch('/api/customer/activity?limit=60', {
+          method: 'GET',
+          headers,
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          logs?: Array<{
+            logId: string;
+            eventType: string;
+            method?: string;
+            summary: string;
+            phoneMasked?: string;
+            orderNumber?: string;
+            createdAtIso: string;
+          }>;
+        };
+        if (!cancelled && resp.ok && Array.isArray(data.logs)) {
+          setActivityLogs(data.logs);
+        }
+      } catch {
+        // Non-blocking
+      } finally {
+        if (!cancelled) setActivityLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, section]);
+
+  useEffect(() => {
     if (!user || section !== 'settings') return;
     let cancelled = false;
     (async () => {
       try {
-        const token = await user.getIdToken();
+        const headers = await getOptionalAuthHeaders(false);
         const resp = await apiFetch('/api/account/deletion-request', {
           method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
           credentials: 'same-origin',
         });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -281,29 +352,60 @@ export const AccountPortalPage: React.FC<{
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingProfile) return;
+    setSavingProfile(true);
     try {
-      await setDoc(
-        doc(db, 'users', user.uid),
-        {
-          uid: user.uid,
-          displayName: displayName.trim(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      await setDoc(
-        doc(db, 'users', user.uid, 'private', 'profile'),
-        {
-          userId: user.uid,
-          phone: phone.trim(),
-          ...(resolvedProfileEmail ? { email: resolvedProfileEmail } : {}),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      const headers = await getOptionalAuthHeaders(true);
+      const resp = await apiFetch('/api/customer/profile', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          fullName: displayName.trim(),
+          phoneNumber: phone.trim(),
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        user?: { displayName?: string; phoneNumber?: string; email?: string };
+      };
+      if (!resp.ok || !data.ok) {
+        showToast(data.error || (isUr ? 'پروفائل محفوظ نہیں ہو سکا۔' : 'Unable to save profile.'), 'error');
+        return;
+      }
+
+      const cleanName = data.user?.displayName || displayName.trim();
+      const cleanPhone = data.user?.phoneNumber || phone.trim();
+
+      if (typeof user.getIdToken === 'function') {
+        await setDoc(
+          doc(db, 'users', user.uid),
+          {
+            uid: user.uid,
+            displayName: cleanName,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
+        await setDoc(
+          doc(db, 'users', user.uid, 'private', 'profile'),
+          {
+            userId: user.uid,
+            phone: cleanPhone,
+            ...(resolvedProfileEmail ? { email: resolvedProfileEmail } : {}),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+      setDisplayName(cleanName);
+      setPhone(cleanPhone);
       showToast(isUr ? 'پروفائل محفوظ ہو گیا۔' : 'Profile saved.', 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    } catch {
+      showToast(isUr ? 'پروفائل محفوظ کرتے وقت خرابی آئی۔' : 'Failed to save profile.', 'error');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -335,13 +437,10 @@ export const AccountPortalPage: React.FC<{
     try {
       const reasonText = actionReason.trim().slice(0, 400);
       if (activeActionOrder.type === 'cancel') {
-        const token = await user.getIdToken();
+        const headers = await getOptionalAuthHeaders(true);
         const resp = await apiFetch(`/api/orders/${encodeURIComponent(activeActionOrder.id)}/customer-cancel`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          headers,
           credentials: 'same-origin',
           body: JSON.stringify({ reason: reasonText }),
         });
@@ -392,13 +491,10 @@ export const AccountPortalPage: React.FC<{
     if (!editingOrder || !editOrderForm || savingOrderEdit) return;
     setSavingOrderEdit(true);
     try {
-      const token = await user.getIdToken();
+      const headers = await getOptionalAuthHeaders(true);
       const resp = await apiFetch(`/api/orders/${encodeURIComponent(editingOrder.id)}/customer-update`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         credentials: 'same-origin',
         body: JSON.stringify({
           customerName: editOrderForm.customerName.trim(),
@@ -435,13 +531,10 @@ export const AccountPortalPage: React.FC<{
     if (!deletionReason.trim() || submittingDeletion) return;
     setSubmittingDeletion(true);
     try {
-      const token = await user.getIdToken();
+      const headers = await getOptionalAuthHeaders(true);
       const resp = await apiFetch('/api/account/deletion-request', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         credentials: 'same-origin',
         body: JSON.stringify({ reason: deletionReason.trim() }),
       });
@@ -563,6 +656,7 @@ export const AccountPortalPage: React.FC<{
     { id: 'reviews', label: isUr ? `میرے تبصرے (${myReviews.length})` : `My Reviews (${myReviews.length})`, icon: Star },
     { id: 'notifications', label: isUr ? `الرٹس (${stockAlerts.length})` : `Alerts (${stockAlerts.length})`, icon: Bell },
     { id: 'support', label: isUr ? 'سپورٹ ٹکٹس' : 'Support Tickets', icon: Headphones },
+    { id: 'activity', label: isUr ? 'اکاؤنٹ لاگز' : 'Activity Logs', icon: History },
     { id: 'settings', label: isUr ? 'ترجیحات اور رازداری' : 'Preferences & Privacy', icon: Settings },
   ];
 
@@ -660,6 +754,31 @@ export const AccountPortalPage: React.FC<{
             <LogOut className="w-4 h-4 shrink-0" />
             <span>{t('signOut')}</span>
           </button>
+
+          <button
+            type="button"
+            disabled={loggingOutAll}
+            onClick={async () => {
+              setLoggingOutAll(true);
+              const ok = await logoutCustomerAllSessions();
+              setLoggingOutAll(false);
+              showToast(
+                ok
+                  ? isUr
+                    ? 'تمام ڈیوائسز سے سیشن ختم کر دیا گیا۔'
+                    : 'Logged out from all active sessions.'
+                  : isUr
+                  ? 'لاگ آؤٹ مکمل ہو گیا۔'
+                  : 'Signed out.',
+                'info'
+              );
+              navigate('/login');
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/20 disabled:opacity-50"
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>{isUr ? 'تمام سیشنز سے لاگ آؤٹ' : 'Logout All Sessions'}</span>
+          </button>
         </aside>
 
         <main className="lg:col-span-9 space-y-6">
@@ -712,9 +831,16 @@ export const AccountPortalPage: React.FC<{
               </div>
               <button
                 type="submit"
-                className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A]"
+                disabled={savingProfile}
+                className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-[#F06A28] text-white hover:bg-[#D9581A] disabled:opacity-50"
               >
-                {isUr ? 'تبدیلیاں محفوظ کریں' : 'Save Changes'}
+                {savingProfile
+                  ? isUr
+                    ? 'محفوظ ہو رہا ہے...'
+                    : 'Saving...'
+                  : isUr
+                  ? 'تبدیلیاں محفوظ کریں'
+                  : 'Save Changes'}
               </button>
             </form>
           )}
@@ -1404,6 +1530,62 @@ export const AccountPortalPage: React.FC<{
             </div>
           )}
 
+          {section === 'activity' && (
+            <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h1 className="font-display text-2xl font-semibold">
+                    {isUr ? 'اکاؤنٹ سرگرمی لاگز' : 'Account Activity Logs'}
+                  </h1>
+                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                    {isUr
+                      ? 'آپ کے سائن اپ، لاگ ان، پاس ورڈ ری سیٹ، پروفائل اور آرڈر کی ناقابلِ تبدیلی تاریخ۔'
+                      : 'Permanent, read-only history of signups, logins, resets, profile updates, orders, and logouts.'}
+                  </p>
+                </div>
+                <span className="text-[11px] font-medium px-2.5 py-1 rounded-md bg-[#F8F9FB] dark:bg-[#1A222B] border border-[#E5E7EB] dark:border-[#26313E]">
+                  {isUr ? 'ناقابلِ تبدیلی' : 'Immutable'}
+                </span>
+              </div>
+
+              {activityLoading ? (
+                <p className="text-xs text-[#64748B] py-4">
+                  {isUr ? 'لاگز لوڈ ہو رہے ہیں...' : 'Loading activity logs...'}
+                </p>
+              ) : activityLogs.length === 0 ? (
+                <p className="text-xs text-[#64748B] py-4">
+                  {isUr ? 'ابھی تک کوئی سرگرمی ریکارڈ نہیں ہوئی۔' : 'No activity events recorded yet.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-[#E5E7EB] dark:divide-[#26313E] text-xs">
+                  {activityLogs.map((entry) => (
+                    <div key={entry.logId} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#3B5BDB]/20 dark:text-[#A5B4FC]">
+                            {entry.eventType}
+                          </span>
+                          {entry.method && (
+                            <span className="text-[11px] text-[#64748B] capitalize">{entry.method}</span>
+                          )}
+                          {entry.orderNumber && (
+                            <span dir="ltr" className="font-mono-tabular text-[11px] font-semibold">
+                              #{entry.orderNumber}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[#1E242B] dark:text-white">{entry.summary}</p>
+                      </div>
+                      <span dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">
+                        {entry.createdAtIso ? new Date(entry.createdAtIso).toLocaleString() : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {section === 'settings' && (
             <div className="space-y-6">
               <div className="p-6 rounded-xl bg-white dark:bg-[#161D24] border border-[#E5E7EB] dark:border-[#26313E] space-y-5">
@@ -1439,6 +1621,35 @@ export const AccountPortalPage: React.FC<{
                   >
                     <Bell className="w-4 h-4" />
                     <span>{isUr ? 'براؤزر پش اطلاعات فعال کریں' : 'Enable Browser Push Notifications'}</span>
+                  </button>
+                </div>
+                <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#26313E] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1E242B] dark:text-white">
+                      {isUr ? 'تمام ڈیوائسز سے محفوظ لاگ آؤٹ' : 'Session Security'}
+                    </p>
+                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      {isUr
+                        ? 'اپنے اکاؤنٹ کے تمام فعال براؤزر اور موبائل سیشنز فوری طور پر بند کریں۔'
+                        : 'Invalidate every active browser and device session for this account.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loggingOutAll}
+                    onClick={async () => {
+                      setLoggingOutAll(true);
+                      await logoutCustomerAllSessions();
+                      setLoggingOutAll(false);
+                      showToast(
+                        isUr ? 'تمام سیشنز سے لاگ آؤٹ کر دیا گیا۔' : 'Logged out from all active sessions.',
+                        'info'
+                      );
+                      navigate('/login');
+                    }}
+                    className="px-4 py-2 text-xs font-semibold rounded-lg border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+                  >
+                    {isUr ? 'تمام سیشنز سے لاگ آؤٹ کریں' : 'Logout from All Sessions'}
                   </button>
                 </div>
               </div>

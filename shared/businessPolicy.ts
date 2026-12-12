@@ -8,12 +8,16 @@ export const MAX_ADMINS = 4;
 export const MAX_SECONDARY_ADMINS = 3;
 
 export const CUSTOMER_VERIFIED_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const CUSTOMER_PERSISTENT_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+export const ADMIN_SESSION_COOKIE_NAME = 'nz_adm_sess';
+export const ADMIN_PERSISTENT_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 export const ADMIN_REAUTH_MAX_AGE_SEC = 120;
-export const ADMIN_SESSION_MAX_AGE_SEC = 8 * 3600; // 8 hours max Admin session lifetime
+export const ADMIN_SESSION_MAX_AGE_SEC = 8 * 3600; // Legacy max age for raw non-cookie Firebase Bearer tokens
 export const CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS = 60 * 60 * 1000; // 1 hour
 export const CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS = 3;
-export const CUSTOMER_PASSWORD_MIN_LENGTH = 12;
+export const CUSTOMER_PASSWORD_MIN_LENGTH = 8;
+export const CUSTOMER_PASSWORD_MAX_LENGTH = 128;
 
 // Aliases for compatibility with existing modules
 export const CUSTOMER_LOCKOUT_FIRST_MS = CUSTOMER_PASSWORD_LOCKOUT_FIRST_MS;
@@ -21,6 +25,44 @@ export const CUSTOMER_LOCKOUT_SECOND_MS = CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS;
 export const OTP_MAX_SEND_ATTEMPTS = 3;
 export const OTP_CHALLENGE_TTL_MS = 30 * 1000;
 export const OTP_MAX_WRONG_ATTEMPTS = CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS;
+
+export const SECONDARY_ADMIN_PERMISSION_KEYS = [
+  'viewProducts',
+  'addProducts',
+  'editProducts',
+  'editPricesAndStock',
+  'viewCustomers',
+  'viewOrders',
+  'manageOrders',
+] as const;
+
+export type SecondaryAdminPermissionKey = (typeof SECONDARY_ADMIN_PERMISSION_KEYS)[number];
+export type SecondaryAdminPermissions = Record<SecondaryAdminPermissionKey, boolean>;
+
+export const DEFAULT_SECONDARY_ADMIN_PERMISSIONS: SecondaryAdminPermissions = {
+  viewProducts: true,
+  addProducts: true,
+  editProducts: true,
+  editPricesAndStock: true,
+  viewCustomers: true,
+  viewOrders: true,
+  manageOrders: true,
+};
+
+export function normalizeSecondaryAdminPermissions(
+  raw: unknown
+): SecondaryAdminPermissions {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<SecondaryAdminPermissionKey, unknown>>;
+  return {
+    viewProducts: typeof input.viewProducts === 'boolean' ? input.viewProducts : true,
+    addProducts: typeof input.addProducts === 'boolean' ? input.addProducts : true,
+    editProducts: typeof input.editProducts === 'boolean' ? input.editProducts : true,
+    editPricesAndStock: typeof input.editPricesAndStock === 'boolean' ? input.editPricesAndStock : true,
+    viewCustomers: typeof input.viewCustomers === 'boolean' ? input.viewCustomers : true,
+    viewOrders: typeof input.viewOrders === 'boolean' ? input.viewOrders : true,
+    manageOrders: typeof input.manageOrders === 'boolean' ? input.manageOrders : true,
+  };
+}
 
 export const PRE_PROCESSING_ORDER_STATUSES = ['Pending', 'Confirmed'] as const;
 
@@ -311,5 +353,93 @@ export function resolveFirebaseUserEmail(
     return anyEntry.email.trim();
   }
   return '';
+}
+
+const PASSWORD_SPECIAL_CHAR_RE = /[^A-Za-z0-9\s]/;
+
+export interface PasswordPolicyValidationResult {
+  valid: boolean;
+  minLengthMet: boolean;
+  specialCharMet: boolean;
+  error?: string;
+}
+
+export function validateCustomerPasswordPolicy(
+  password: string | null | undefined
+): PasswordPolicyValidationResult {
+  if (typeof password !== 'string') {
+    return {
+      valid: false,
+      minLengthMet: false,
+      specialCharMet: false,
+      error: 'Password must be at least 8 characters and include at least 1 special character.',
+    };
+  }
+  if (/[\r\n\0]/.test(password)) {
+    return {
+      valid: false,
+      minLengthMet: false,
+      specialCharMet: false,
+      error: 'Password contains invalid control characters.',
+    };
+  }
+  if (password.length > CUSTOMER_PASSWORD_MAX_LENGTH) {
+    return {
+      valid: false,
+      minLengthMet: true,
+      specialCharMet: PASSWORD_SPECIAL_CHAR_RE.test(password),
+      error: `Password cannot exceed ${CUSTOMER_PASSWORD_MAX_LENGTH} characters.`,
+    };
+  }
+  const minLengthMet = password.length >= CUSTOMER_PASSWORD_MIN_LENGTH;
+  const specialCharMet = PASSWORD_SPECIAL_CHAR_RE.test(password);
+  if (!minLengthMet || !specialCharMet) {
+    return {
+      valid: false,
+      minLengthMet,
+      specialCharMet,
+      error: !minLengthMet
+        ? 'Password must be at least 8 characters long and include at least 1 special character.'
+        : 'Password must include at least 1 special character (for example !@#$%^&*).',
+    };
+  }
+  return {
+    valid: true,
+    minLengthMet: true,
+    specialCharMet: true,
+  };
+}
+
+export function normalizePhoneToE164(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  const cleaned = trimmed.replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+
+  let candidate = cleaned;
+  if (candidate.startsWith('00')) {
+    candidate = `+${candidate.slice(2)}`;
+  } else if (/^03\d{9}$/.test(candidate)) {
+    // Pakistani mobile format e.g. 03065257564 -> +923065257564
+    candidate = `+92${candidate.slice(1)}`;
+  } else if (/^923\d{9}$/.test(candidate)) {
+    candidate = `+${candidate}`;
+  } else if (/^3\d{9}$/.test(candidate)) {
+    candidate = `+92${candidate}`;
+  } else if (/^0\d{9,11}$/.test(candidate)) {
+    candidate = `+92${candidate.slice(1)}`;
+  }
+
+  if (!/^\+[1-9]\d{7,14}$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+export function isValidFullName(name: string | null | undefined): boolean {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  return trimmed.length >= 2 && trimmed.length <= 100 && !/[\r\n\0<>]/.test(trimmed);
 }
 

@@ -58,7 +58,21 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/adminConfig/registry)
         && get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails is list
         && get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails.size() <= 3
-        && request.auth.token.email.lower() in get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails;
+        && request.auth.token.email.lower() in get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminEmails
+        && (!('pausedSecondaryAdmins' in get(/databases/$(database)/documents/adminConfig/registry).data)
+            || !(request.auth.token.email.lower() in get(/databases/$(database)/documents/adminConfig/registry).data.pausedSecondaryAdmins));
+    }
+
+    function hasSecondaryAdminPermission(permKey) {
+      return isMainAdmin() || (
+        isApprovedSecondaryAdmin()
+        && (
+          !('secondaryAdminPermissions' in get(/databases/$(database)/documents/adminConfig/registry).data)
+          || !(request.auth.token.email.lower() in get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminPermissions)
+          || !(permKey in get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminPermissions[request.auth.token.email.lower()])
+          || get(/databases/$(database)/documents/adminConfig/registry).data.secondaryAdminPermissions[request.auth.token.email.lower()][permKey] == true
+        )
+      );
     }
 
     function isAuthorizedAdmin() {
@@ -126,12 +140,17 @@ service cloud.firestore {
     // --- Validation Helpers ---
     function isValidAdminRegistry(data) {
       return data.keys().hasAll(['mainAdminEmail', 'secondaryAdminEmails', 'maxAdmins', 'updatedAt'])
-        && data.keys().hasOnly(['mainAdminEmail', 'secondaryAdminEmails', 'maxAdmins', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly([
+          'mainAdminEmail', 'secondaryAdminEmails', 'pausedSecondaryAdmins',
+          'secondaryAdminPermissions', 'maxAdmins', 'updatedBy', 'updatedAt'
+        ])
         && data.mainAdminEmail == 'nikzorahgroupofcompanies@gmail.com'
         && data.maxAdmins == 4
         && data.secondaryAdminEmails is list
         && data.secondaryAdminEmails.size() <= 3
         && !('nikzorahgroupofcompanies@gmail.com' in data.secondaryAdminEmails)
+        && (!('pausedSecondaryAdmins' in data) || (data.pausedSecondaryAdmins is list && data.pausedSecondaryAdmins.size() <= 3))
+        && (!('secondaryAdminPermissions' in data) || data.secondaryAdminPermissions is map)
         && optStr(data, 'updatedBy', 200)
         && data.updatedAt is timestamp;
     }
@@ -831,11 +850,11 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Secondary Admin Access Requests (Any Authorized Admin can request; ONLY Main Admin can approve/reject)
+    // Secondary Admin Access Requests (Strictly Main Admin governance only)
     match /adminAccessRequests/{requestId} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(requestId)
-        && isAuthorizedAdmin()
+        && isMainAdmin()
         && isValidAdminAccessRequest(incoming())
         && incoming().status == 'pending'
         && incoming().requestedByUid == request.auth.uid
@@ -862,9 +881,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Immutable Admin Governance Audit Logs
+    // Immutable Admin Governance Audit Logs (Complete logs restricted to Main Admin)
     match /adminAuditLogs/{logId} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(logId)
         && isAuthorizedAdmin()
         && isValidAdminAuditLog(incoming())
@@ -880,8 +899,8 @@ service cloud.firestore {
 
     // Users metadata
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAnyStaff());
-      allow list: if isAnyStaff();
+      allow get: if isValidId(userId) && (isOwner(userId) || hasSecondaryAdminPermission('viewCustomers'));
+      allow list: if hasSecondaryAdminPermission('viewCustomers');
       allow create: if isValidId(userId) && isVerified() && isOwner(userId)
         && isValidUserAccount(incoming())
         && incoming().uid == request.auth.uid
@@ -896,7 +915,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSuperAdmin() ||
+          isMainAdmin() ||
           (
             isOwner(userId)
             && incoming().accountType == existing().accountType
@@ -910,9 +929,9 @@ service cloud.firestore {
 
     // Isolated PII profile
     match /users/{userId}/private/profile {
-      allow get: if isValidId(userId) && (isOwner(userId) || isSupportStaff() || isOrderStaff());
+      allow get: if isValidId(userId) && (isOwner(userId) || hasSecondaryAdminPermission('viewCustomers') || hasSecondaryAdminPermission('viewOrders'));
       allow create, update: if isValidId(userId) && isVerified() && isValidPrivateProfile(incoming())
-        && (isOwner(userId) || isSuperAdmin())
+        && (isOwner(userId) || isMainAdmin())
         && incoming().userId == userId
         && incoming().updatedAt == request.time;
     }
@@ -964,12 +983,12 @@ service cloud.firestore {
       allow delete: if isValidId(collectionId) && isProductStaff();
     }
 
-    // Public Retail Products
+    // Public Retail Products (Secondary Admins may add/edit only when permitted; NEVER delete)
     match /products/{productId} {
-      allow get: if isValidId(productId) && (resource.data.published == true || isProductStaff() || isInventoryStaff());
-      allow list: if resource.data.published == true || isProductStaff() || isInventoryStaff();
+      allow get: if isValidId(productId) && (resource.data.published == true || hasSecondaryAdminPermission('viewProducts'));
+      allow list: if resource.data.published == true || hasSecondaryAdminPermission('viewProducts');
       allow create: if isValidId(productId)
-        && isProductStaff()
+        && hasSecondaryAdminPermission('addProducts')
         && (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid)
         && (incoming().createdAt == request.time || incoming().createdAt is timestamp || (incoming().createdAt is string && incoming().createdAt.size() <= 60))
         && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp)
@@ -977,13 +996,13 @@ service cloud.firestore {
         && isValidProduct(incoming());
       allow update: if isValidId(productId)
         && (
-          isProductStaff() ||
-          (isInventoryStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lowStockThreshold', 'updatedAt']))
+          hasSecondaryAdminPermission('editProducts') ||
+          (hasSecondaryAdminPermission('editPricesAndStock') && incoming().diff(existing()).affectedKeys().hasOnly(['retailPrice', 'originalPrice', 'salePrice', 'price', 'costPrice', 'wholesalePrice', 'resellerPrice', 'stockQuantity', 'stock', 'lowStockThreshold', 'updatedAt']))
         )
         && (incoming().updatedAt == request.time || incoming().updatedAt is timestamp)
         && (!('productCategory' in incoming()) || incoming().productCategory in ['fabrics', 'watches'])
         && isValidProduct(incoming());
-      allow delete: if isValidId(productId) && isProductStaff();
+      allow delete: if isValidId(productId) && isMainAdmin();
 
       // Restricted Trade Pricing (Wholesale & Reseller)
       match /tierPricing/{tierId} {
@@ -1045,8 +1064,8 @@ service cloud.firestore {
 
     // Orders
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isSignedIn() && (resource.data.userId == request.auth.uid || isOrderStaff() || isAccountantStaff() || isSupportStaff());
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isOrderStaff() || isAccountantStaff() || isSupportStaff());
+      allow get: if isValidId(orderId) && isSignedIn() && (resource.data.userId == request.auth.uid || hasSecondaryAdminPermission('viewOrders') || hasSecondaryAdminPermission('manageOrders'));
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || hasSecondaryAdminPermission('viewOrders') || hasSecondaryAdminPermission('manageOrders'));
       // Order creation is strictly server-side via Admin SDK POST /api/orders/create
       // to guarantee atomic stock decrement and authoritative pricing/status enforcement.
       allow create: if false;
@@ -1056,8 +1075,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isOrderStaff() ||
-          (isAccountantStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentReference', 'updatedAt'])) ||
+          hasSecondaryAdminPermission('manageOrders') ||
           (
             isOwner(existing().userId)
             && isAccountNotDeleted()
@@ -1251,19 +1269,20 @@ service cloud.firestore {
       allow delete: if isValidId(expenseId) && isSuperAdmin();
     }
 
-    // Public Storefront Settings vs Admin Settings
+    // Public Storefront Settings vs Admin Settings (Mutations restricted strictly to Main Admin)
     match /appSettings/{settingId} {
-      allow get: if isValidId(settingId) && (settingId == 'public' || isSuperAdmin());
-      allow list: if isSuperAdmin();
+      allow get: if isValidId(settingId) && (settingId == 'public' || isMainAdmin());
+      allow list: if isMainAdmin();
       allow create, update: if isValidId(settingId)
-        && isSuperAdmin()
+        && isMainAdmin()
         && incoming().updatedAt == request.time
         && (settingId != 'public' || isValidPublicSettings(incoming()));
+      allow delete: if false;
     }
 
-    // Strictly Immutable Audit Logs
+    // Strictly Immutable Audit Logs (Complete logs restricted strictly to Main Admin)
     match /auditLogs/{logId} {
-      allow get, list: if isSuperAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(logId) && isAnyStaff()
         && incoming().keys().hasAll(['actorUid', 'action', 'createdAt'])
         && incoming().keys().hasOnly(['actorUid', 'action', 'targetPath', 'summary', 'createdAt'])
@@ -1275,15 +1294,15 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Editable Website Policies & Publication Metadata
+    // Editable Website Policies & Publication Metadata (Mutations restricted strictly to Main Admin)
     match /policies/{policyId} {
       allow get, list: if true;
       allow create, update: if isValidId(policyId)
-        && isSuperAdmin()
+        && isMainAdmin()
         && isValidPolicyDoc(incoming())
         && incoming().policyId == policyId
         && incoming().updatedAt == request.time;
-      allow delete: if isValidId(policyId) && isSuperAdmin();
+      allow delete: if isValidId(policyId) && isMainAdmin();
     }
 
     // Customer Return & Refund Requests (Zero public PII reads)
@@ -1422,9 +1441,9 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Risk-Based Suspicious Admin Activity Alerts (Main Admin reviews/resolves)
+    // Risk-Based Suspicious Admin Activity Alerts (Strictly Main Admin)
     match /securityAlerts/{alertId} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(alertId) && isAuthorizedAdmin()
         && isValidSecurityAlert(incoming())
         && incoming().status == 'open'
@@ -1437,9 +1456,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 90-Day Append-Only Tamper-Evident Security Logs (No history edits by anyone; Main Admin may purge only >90d expired logs)
+    // 90-Day Append-Only Tamper-Evident Security Logs (Main Admin reads/expired purge only)
     match /securityLogs/{logId} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(logId) && isAuthorizedAdmin()
         && isValidSecurityLog(incoming())
         && incoming().logId == logId
@@ -1449,9 +1468,9 @@ service cloud.firestore {
         && existing().retainUntil < request.time;
     }
 
-    // Sensitive Feature Circuit Breaker Controls (Main Admin only writes)
+    // Sensitive Feature Circuit Breaker Controls (Main Admin only)
     match /securityControls/{featureKey} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create, update: if isValidId(featureKey) && isMainAdmin()
         && isValidSecurityControl(incoming())
         && incoming().feature == featureKey
@@ -1459,9 +1478,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Checksummed Database Backups (30-day retention tracking; Main Admin only writes/expired purge)
+    // Checksummed Database Backups (Strictly Main Admin)
     match /databaseBackups/{backupId} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(backupId) && isMainAdmin()
         && isValidDatabaseBackup(incoming())
         && incoming().backupId == backupId
@@ -1471,14 +1490,49 @@ service cloud.firestore {
         && existing().retainUntil < request.time;
     }
 
-    // Protected Database Restore Audit Trail (Main Admin only creates; strictly immutable)
+    // Protected Database Restore Audit Trail (Main Admin only)
     match /backupRestoreRequests/{restoreId} {
-      allow get, list: if isAuthorizedAdmin();
+      allow get, list: if isMainAdmin();
       allow create: if isValidId(restoreId) && isMainAdmin()
         && isValidBackupRestoreRequest(incoming())
         && incoming().restoreId == restoreId
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Customer Activity Logs (Retained indefinitely; server Admin SDK written; readable by owning customer or Main Admin)
+    match /customerActivityLogs/{logId} {
+      allow get, list: if isSignedIn() && (resource.data.uid == request.auth.uid || isMainAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Server-Only Auth, Phone Index, Session & Security Collections (Direct client access denied)
+    match /customerPhoneIndex/{phoneHash} {
+      allow read, write: if false;
+    }
+
+    match /customerSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /adminCredentials/{credId} {
+      allow read, write: if false;
+    }
+
+    match /adminSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /adminLoginAttemptBuckets/{bucketId} {
+      allow read, write: if false;
+    }
+
+    match /adminRevokedSessions/{docId} {
+      allow read, write: if false;
+    }
+
+    match /databaseBackupArchives/{backupId} {
+      allow read, write: if false;
     }
 
     // Customer OTP Challenges (Restricted server-side access only; denied to direct client readers/writers)

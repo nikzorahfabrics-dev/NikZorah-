@@ -11,6 +11,7 @@ import {
 import {
   firebaseConfig,
   fromFirestoreValue,
+  requireMainAdminCaller,
   toFirestoreValue,
   verifyProductAdminCaller,
   verifyRecentAdminReauth,
@@ -593,7 +594,7 @@ async function pruneExpiredBackupsAndArchives(): Promise<number> {
 }
 
 export async function handleListBackups(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await requireMainAdminCaller(req, res);
   if (!caller) return;
 
   let firestoreBackups: BackupMetadataItem[] = [];

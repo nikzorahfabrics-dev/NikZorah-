@@ -22,6 +22,7 @@ import {
   ADMIN_NOTIFICATION_EMAIL,
   ADMIN_REAUTH_MAX_AGE_SEC,
   ADMIN_SESSION_MAX_AGE_SEC,
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
   MAX_ADMINS,
   MAX_SECONDARY_ADMINS,
   PRIMARY_ADMIN_EMAIL,
@@ -29,8 +30,17 @@ import {
   isMainAdminEmail,
   normalizeEmail,
   normalizeSecondaryAdminList,
+  normalizeSecondaryAdminPermissions,
   parseAdditionalAdminEmailsFromEnv,
+  type SecondaryAdminPermissionKey,
+  type SecondaryAdminPermissions,
 } from '../shared/businessPolicy.js';
+import {
+  extractAdminSessionTokenFromRequest,
+  getPersistedAdminSession,
+  revokePersistedAdminSessionById,
+  verifyAdminSessionTokenSignature,
+} from './adminSessionToken.js';
 
 
 import {
@@ -191,6 +201,8 @@ export interface VerifiedFirebaseUser {
   idToken: string;
   isMainAdmin?: boolean;
   adminRole?: 'main_admin' | 'secondary_admin';
+  adminPermissions?: SecondaryAdminPermissions;
+  adminSessionId?: string;
 }
 
 export function toSafeTokenDiagnostics(user: VerifiedFirebaseUser): SafeTokenClaimDiagnostics {
@@ -393,10 +405,45 @@ export function getServerAdminConfigStatus() {
 
 async function fetchSecondaryAdminsFromRegistryForCaller(
   idToken: string
-): Promise<{ readable: boolean; emails: string[] }> {
-  if (!firebaseConfig.projectId) {
-    return { readable: false, emails: [] };
+): Promise<{
+  readable: boolean;
+  emails: string[];
+  pausedEmails: string[];
+  permissionsByEmail: Record<string, SecondaryAdminPermissions>;
+}> {
+  const emptyResult = {
+    readable: false,
+    emails: [] as string[],
+    pausedEmails: [] as string[],
+    permissionsByEmail: {} as Record<string, SecondaryAdminPermissions>,
+  };
+  if (!firebaseConfig.projectId && isNodeTestRuntime() && !idToken) {
+    return emptyResult;
   }
+
+  const normalizeRegistryFields = (data: Record<string, unknown>) => {
+    const rawList = Array.isArray(data.secondaryAdminEmails) ? data.secondaryAdminEmails : [];
+    const emails = normalizeSecondaryAdminList(
+      rawList.filter((v): v is string => typeof v === 'string')
+    );
+    const rawPaused = Array.isArray(data.pausedSecondaryAdmins) ? data.pausedSecondaryAdmins : [];
+    const pausedEmails = rawPaused
+      .filter((v): v is string => typeof v === 'string')
+      .map((s) => normalizeEmail(s))
+      .filter(Boolean);
+    const rawPermsMap =
+      data.secondaryAdminPermissions && typeof data.secondaryAdminPermissions === 'object'
+        ? (data.secondaryAdminPermissions as Record<string, unknown>)
+        : {};
+    const permissionsByEmail: Record<string, SecondaryAdminPermissions> = {};
+    for (const [k, v] of Object.entries(rawPermsMap)) {
+      const norm = normalizeEmail(k);
+      if (norm) {
+        permissionsByEmail[norm] = normalizeSecondaryAdminPermissions(v);
+      }
+    }
+    return { readable: true, emails, pausedEmails, permissionsByEmail };
+  };
 
   if (!isNodeTestRuntime()) {
     const services = getAdminFirebaseServices();
@@ -404,18 +451,17 @@ async function fetchSecondaryAdminsFromRegistryForCaller(
       try {
         const snap = await services.firestore.collection('adminConfig').doc('registry').get();
         if (!snap.exists) {
-          return { readable: true, emails: [] };
+          return { readable: true, emails: [], pausedEmails: [], permissionsByEmail: {} };
         }
-        const data = (snap.data() || {}) as { secondaryAdminEmails?: unknown };
-        const rawList = Array.isArray(data.secondaryAdminEmails) ? data.secondaryAdminEmails : [];
-        const emails = normalizeSecondaryAdminList(
-          rawList.filter((v): v is string => typeof v === 'string')
-        );
-        return { readable: true, emails };
+        return normalizeRegistryFields((snap.data() || {}) as Record<string, unknown>);
       } catch {
         // Fall back to caller-authenticated REST lookup below
       }
     }
+  }
+
+  if (!firebaseConfig.projectId || !idToken) {
+    return emptyResult;
   }
 
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -427,18 +473,16 @@ async function fetchSecondaryAdminsFromRegistryForCaller(
       headers: { Authorization: `Bearer ${idToken}` },
     });
     if (!resp.ok) {
-      return { readable: false, emails: [] };
+      return emptyResult;
     }
     const doc = (await resp.json()) as { fields?: Record<string, unknown> };
-    const rawList = doc.fields?.secondaryAdminEmails
-      ? fromFirestoreValue(doc.fields.secondaryAdminEmails)
-      : [];
-    const emails = normalizeSecondaryAdminList(
-      Array.isArray(rawList) ? rawList.filter((v): v is string => typeof v === 'string') : []
-    );
-    return { readable: true, emails };
+    const decodedData: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(doc.fields || {})) {
+      decodedData[k] = fromFirestoreValue(v);
+    }
+    return normalizeRegistryFields(decodedData);
   } catch {
-    return { readable: false, emails: [] };
+    return emptyResult;
   }
 }
 
@@ -537,10 +581,10 @@ export function resetAdminSessionRevocationsForTests(): void {
 }
 
 export async function revokeAdminSession(
-  caller: Pick<VerifiedFirebaseUser, 'uid' | 'email' | 'authTime' | 'idToken'>
+  caller: Pick<VerifiedFirebaseUser, 'uid' | 'email' | 'authTime' | 'idToken' | 'adminSessionId'>
 ): Promise<{ revokedAtSec: number }> {
   const revokedAtSec = Math.floor(Date.now() / 1000);
-  const tokenHash = hashAdminToken(caller.idToken);
+  const tokenHash = hashAdminToken(caller.idToken || `${caller.uid}:${caller.adminSessionId || 'cookie'}`);
   const prev = adminSessionRevocations.get(caller.uid);
   const nextHashes = Array.from(
     new Set([...(prev?.revokedTokenHashes || []), tokenHash])
@@ -550,6 +594,10 @@ export async function revokeAdminSession(
     revokedAtSec: Math.max(prev?.revokedAtSec || 0, revokedAtSec),
     revokedTokenHashes: nextHashes,
   });
+
+  if (caller.adminSessionId) {
+    await revokePersistedAdminSessionById(caller.adminSessionId, caller.email || caller.uid);
+  }
 
   if (!isNodeTestRuntime()) {
     const services = getAdminFirebaseServices();
@@ -576,10 +624,10 @@ export async function revokeAdminSession(
 }
 
 async function isAdminSessionRevoked(caller: VerifiedFirebaseUser): Promise<boolean> {
-  const tokenHash = hashAdminToken(caller.idToken);
+  const tokenHash = caller.idToken ? hashAdminToken(caller.idToken) : '';
   const cached = adminSessionRevocations.get(caller.uid);
   if (cached) {
-    if (cached.revokedTokenHashes.includes(tokenHash)) return true;
+    if (tokenHash && cached.revokedTokenHashes.includes(tokenHash)) return true;
     if (caller.authTime < cached.revokedAtSec) return true;
   }
 
@@ -609,11 +657,11 @@ async function isAdminSessionRevoked(caller: VerifiedFirebaseUser): Promise<bool
               new Set([...(cached?.revokedTokenHashes || []), ...remoteHashes])
             ).slice(-20),
           });
-          if (remoteHashes.includes(tokenHash)) return true;
+          if (tokenHash && remoteHashes.includes(tokenHash)) return true;
           if (caller.authTime < remoteRevokedAtSec) return true;
         }
       } catch {
-        // Ignore transient lookup failures; 8-hour TTL still bounds lifetime
+        // Ignore transient lookup failures
       }
     }
   }
@@ -627,7 +675,80 @@ export async function authenticateProductAdmin(
 ): Promise<ProductAdminAuthResult> {
   const authHeader = req.headers.authorization || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
+  const rawCookieToken = extractAdminSessionTokenFromRequest(req);
+
+  let verifiedCookiePayload: ReturnType<typeof verifyAdminSessionTokenSignature> | null = null;
+  let activePersistentCookie = false;
+
+  if (rawCookieToken) {
+    const cookieCheck = verifyAdminSessionTokenSignature(rawCookieToken, undefined, nowSec * 1000);
+    verifiedCookiePayload = cookieCheck;
+    if (cookieCheck.ok === true) {
+      const persisted = await getPersistedAdminSession(cookieCheck.payload.sessionId);
+      if (persisted && persisted.revokedAtMs > 0) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'ADMIN_SESSION_REVOKED',
+          details: 'Admin session has been revoked or logged out. Please sign in again.',
+        };
+      }
+      if (!persisted || persisted.revokedAtMs === 0) {
+        activePersistentCookie = true;
+      }
+    } else if (cookieCheck.ok === false) {
+      if (!match) {
+        return {
+          ok: false,
+          status: 401,
+          code: cookieCheck.code,
+          details: cookieCheck.error,
+        };
+      }
+    }
+  }
+
+  let caller: VerifiedFirebaseUser;
+  if (match) {
+    const idToken = match[1].trim();
+    try {
+      caller = await verifyFirebaseIdToken(idToken);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid session token.';
+      console.warn('[ADMIN_AUTH_FAILURE]', msg);
+      return {
+        ok: false,
+        status: 401,
+        code: 'AUTH_INVALID_OR_EXPIRED',
+        details: 'Session invalid or expired. Please sign in again.',
+      };
+    }
+
+    if (caller.emailVerified !== true) {
+      console.warn('[ADMIN_AUTH_UNVERIFIED_EMAIL]', { uid: caller.uid });
+      return {
+        ok: false,
+        status: 403,
+        code: 'EMAIL_NOT_VERIFIED',
+        details: 'Verified email authentication is required to access Admin controls.',
+      };
+    }
+  } else if (activePersistentCookie && verifiedCookiePayload && verifiedCookiePayload.ok) {
+    const p = verifiedCookiePayload.payload;
+    const projectId = (firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
+    caller = {
+      uid: p.uid,
+      email: p.email,
+      emailVerified: true,
+      phoneNumber: null,
+      authTime: p.authTime,
+      signInProvider: p.provider === 'google' ? 'google.com' : 'password',
+      aud: projectId,
+      iss: projectId ? `https://securetoken.google.com/${projectId}` : '',
+      idToken: '',
+      adminSessionId: p.sessionId,
+    };
+  } else {
     return {
       ok: false,
       status: 401,
@@ -636,29 +757,12 @@ export async function authenticateProductAdmin(
     };
   }
 
-  const idToken = match[1].trim();
-  let caller: VerifiedFirebaseUser;
-  try {
-    caller = await verifyFirebaseIdToken(idToken);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Invalid session token.';
-    console.warn('[ADMIN_AUTH_FAILURE]', msg);
-    return {
-      ok: false,
-      status: 401,
-      code: 'AUTH_INVALID_OR_EXPIRED',
-      details: 'Session invalid or expired. Please sign in again.',
-    };
-  }
-
-  if (caller.emailVerified !== true) {
-    console.warn('[ADMIN_AUTH_UNVERIFIED_EMAIL]', { uid: caller.uid });
-    return {
-      ok: false,
-      status: 403,
-      code: 'EMAIL_NOT_VERIFIED',
-      details: 'Verified email authentication is required to access Admin controls.',
-    };
+  if (
+    activePersistentCookie &&
+    verifiedCookiePayload?.ok &&
+    normalizeEmail(verifiedCookiePayload.payload.email) === normalizeEmail(caller.email)
+  ) {
+    caller.adminSessionId = verifiedCookiePayload.payload.sessionId;
   }
 
   if (!caller.email) {
@@ -671,6 +775,8 @@ export async function authenticateProductAdmin(
   }
 
   let authorizedRole: 'main_admin' | 'secondary_admin' | null = null;
+  let adminPermissions: SecondaryAdminPermissions = { ...DEFAULT_SECONDARY_ADMIN_PERMISSIONS };
+
   if (isMainAdminEmail(caller.email)) {
     authorizedRole = 'main_admin';
   } else {
@@ -685,7 +791,18 @@ export async function authenticateProductAdmin(
       registryCheck.emails.includes(caller.email) ||
       (combinedSecondary.includes(caller.email) && combinedSecondary.length <= MAX_SECONDARY_ADMINS);
     if (isApprovedSecondary) {
+      if (registryCheck.pausedEmails.includes(caller.email)) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ADMIN_ACCESS_PAUSED',
+          details: 'Your Secondary Admin access has been paused by the Main Admin.',
+        };
+      }
       authorizedRole = 'secondary_admin';
+      adminPermissions = registryCheck.permissionsByEmail[caller.email]
+        ? { ...registryCheck.permissionsByEmail[caller.email] }
+        : { ...DEFAULT_SECONDARY_ADMIN_PERMISSIONS };
     }
   }
 
@@ -699,7 +816,15 @@ export async function authenticateProductAdmin(
     };
   }
 
-  if (!caller.authTime || nowSec - caller.authTime > ADMIN_SESSION_MAX_AGE_SEC) {
+  // Persistent Admin cookie sessions stay active until manual logout or Main Admin revocation.
+  // Raw Bearer-only callers (without active nz_adm_sess cookie) enforce 8-hour token TTL.
+  const hasMatchingPersistentCookie =
+    activePersistentCookie &&
+    Boolean(verifiedCookiePayload?.ok) &&
+    normalizeEmail(verifiedCookiePayload?.ok ? verifiedCookiePayload.payload.email : '') ===
+      normalizeEmail(caller.email);
+
+  if (!hasMatchingPersistentCookie && (!caller.authTime || nowSec - caller.authTime > ADMIN_SESSION_MAX_AGE_SEC)) {
     return {
       ok: false,
       status: 401,
@@ -721,6 +846,7 @@ export async function authenticateProductAdmin(
     ...caller,
     isMainAdmin: authorizedRole === 'main_admin',
     adminRole: authorizedRole,
+    adminPermissions,
   };
   return { ok: true, caller: authorizedCaller, diagnostics: toSafeTokenDiagnostics(authorizedCaller) };
 }
@@ -739,6 +865,46 @@ export async function verifyProductAdminCaller(
     return null;
   }
   return result.caller;
+}
+
+export async function requireMainAdminCaller(
+  req: Request,
+  res: Response
+): Promise<VerifiedFirebaseUser | null> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return null;
+  if (!caller.isMainAdmin || !isMainAdminEmail(caller.email)) {
+    res.status(403).json({
+      success: false,
+      ok: false,
+      code: 'MAIN_ADMIN_ONLY',
+      error: 'Only the Main Admin can perform this action.',
+    });
+    return null;
+  }
+  return caller;
+}
+
+export async function requireAdminPermissionCaller(
+  req: Request,
+  res: Response,
+  permKey: SecondaryAdminPermissionKey
+): Promise<VerifiedFirebaseUser | null> {
+  const caller = await verifyProductAdminCaller(req, res);
+  if (!caller) return null;
+  if (caller.isMainAdmin && isMainAdminEmail(caller.email)) {
+    return caller;
+  }
+  if (!caller.adminPermissions || caller.adminPermissions[permKey] !== true) {
+    res.status(403).json({
+      success: false,
+      ok: false,
+      code: 'ADMIN_PERMISSION_DENIED',
+      error: `Your Admin account does not have permission (${permKey}) for this operation.`,
+    });
+    return null;
+  }
+  return caller;
 }
 
 // --- Firestore REST Commit Sync for Persistent Background Jobs ---

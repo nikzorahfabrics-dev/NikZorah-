@@ -23,6 +23,7 @@ const __dirname = path.dirname(__filename);
 export interface FirebaseClientConfig {
   projectId: string;
   firestoreDatabaseId?: string;
+  apiKey?: string;
 }
 
 export function loadFirebaseConfig(): FirebaseClientConfig {
@@ -43,6 +44,7 @@ export function loadFirebaseConfig(): FirebaseClientConfig {
   return {
     projectId: process.env.FIREBASE_PROJECT_ID || '',
     firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || '(default)',
+    apiKey: process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '',
   };
 }
 

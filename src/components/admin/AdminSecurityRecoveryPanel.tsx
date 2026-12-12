@@ -194,17 +194,34 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
   const inputCls =
     'px-3 py-2 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117] text-[#1E242B] dark:text-white focus:outline-none focus:border-[#6366F1]';
 
+  const getAdminHeaders = useCallback(
+    async (includeJson = false, forceRefresh = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (includeJson) headers['Content-Type'] = 'application/json';
+      const active = auth.currentUser || user;
+      if (active && typeof active.getIdToken === 'function') {
+        try {
+          const token = await active.getIdToken(forceRefresh);
+          if (token) headers.Authorization = `Bearer ${token}`;
+        } catch {
+          // Persistent HttpOnly cookie fallback
+        }
+      }
+      return headers;
+    },
+    [user]
+  );
+
   const fetchAll = useCallback(async () => {
     const active = auth.currentUser || user;
     if (!active) return;
     setLoading(true);
     try {
-      const token = await active.getIdToken();
-      const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+      const headers = await getAdminHeaders(false, false);
       const [logsRes, controlsRes, backupsRes] = await Promise.all([
-        apiFetch('/api/admin/security/logs', { headers, cache: 'no-store' }),
-        apiFetch('/api/admin/security/feature-controls', { headers, cache: 'no-store' }),
-        apiFetch('/api/admin/backups', { headers, cache: 'no-store' }),
+        apiFetch('/api/admin/security/logs', { headers, credentials: 'same-origin', cache: 'no-store' }),
+        apiFetch('/api/admin/security/feature-controls', { headers, credentials: 'same-origin', cache: 'no-store' }),
+        apiFetch('/api/admin/backups', { headers, credentials: 'same-origin', cache: 'no-store' }),
       ]);
       if (logsRes.ok) {
         setLogsPayload((await logsRes.json()) as SecurityLogsApiPayload);
@@ -220,7 +237,7 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, getAdminHeaders]);
 
   useEffect(() => {
     void fetchAll();
@@ -247,13 +264,11 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
     const active = auth.currentUser || user;
     if (!active) return;
     try {
-      const token = await active.getIdToken();
+      const headers = await getAdminHeaders(true, false);
       const resp = await apiFetch('/api/admin/security/run-review-snapshot', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({}),
       });
       const json = (await resp.json().catch(() => ({}))) as {
@@ -287,13 +302,11 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
         if (!active) return;
         setBusyExport(true);
         try {
-          const token = await active.getIdToken(true);
+          const headers = await getAdminHeaders(true, true);
           const resp = await apiFetch('/api/admin/backups/export', {
             method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
+            headers,
+            credentials: 'same-origin',
             body: JSON.stringify({
               encryptPassphrase: exportPassphrase.trim() || undefined,
             }),
@@ -352,7 +365,7 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
       onConfirm: async () => {
         const active = auth.currentUser || user;
         if (!active) return;
-        const token = await active.getIdToken(true);
+        const headers = await getAdminHeaders(true, true);
         const bodyPayload: Record<string, unknown> = {
           selectedBackupDate: restoreBackupDate.trim(),
           confirmPhrase: restoreConfirmPhrase.trim(),
@@ -363,10 +376,8 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
 
         const resp = await apiFetch('/api/admin/backups/restore', {
           method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
+          headers,
+          credentials: 'same-origin',
           body: JSON.stringify(bodyPayload),
         });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -620,13 +631,11 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
                         onConfirm: async () => {
                           const active = auth.currentUser || user;
                           if (!active) return;
-                          const token = await active.getIdToken(true);
+                          const headers = await getAdminHeaders(true, true);
                           const resp = await apiFetch('/api/admin/security/feature-controls', {
                             method: 'POST',
-                            headers: {
-                              Authorization: `Bearer ${token}`,
-                              'Content-Type': 'application/json',
-                            },
+                            headers,
+                            credentials: 'same-origin',
                             body: JSON.stringify({
                               feature: ctrl.feature,
                               enabled: !ctrl.enabled,
@@ -821,13 +830,11 @@ export const AdminSecurityRecoveryPanel: React.FC = () => {
                     onConfirm: async () => {
                       const active = auth.currentUser || user;
                       if (!active) return;
-                      const token = await active.getIdToken(true);
+                      const headers = await getAdminHeaders(true, true);
                       const resp = await apiFetch('/api/admin/security/logs/prune-expired', {
                         method: 'POST',
-                        headers: {
-                          Authorization: `Bearer ${token}`,
-                          'Content-Type': 'application/json',
-                        },
+                        headers,
+                        credentials: 'same-origin',
                         body: JSON.stringify({}),
                       });
                       const data = (await resp.json().catch(() => ({}))) as {

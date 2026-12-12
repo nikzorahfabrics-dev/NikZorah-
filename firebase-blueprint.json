@@ -604,11 +604,13 @@
     },
     "AdminConfigRegistry": {
       "title": "AdminConfigRegistry",
-      "description": "Four-Admin registry enforcing immutable Main Admin (Slot 1) and up to 3 Main-Admin-approved Secondary Admins.",
+      "description": "Four-Admin registry enforcing immutable Main Admin (Slot 1), up to 3 Secondary Admins, pause state, and granular Secondary Admin permissions.",
       "type": "object",
       "properties": {
         "mainAdminEmail": { "type": "string", "const": "nikzorahgroupofcompanies@gmail.com" },
         "secondaryAdminEmails": { "type": "array", "maxItems": 3 },
+        "pausedSecondaryAdmins": { "type": "array", "maxItems": 3 },
+        "secondaryAdminPermissions": { "type": "object" },
         "maxAdmins": { "type": "number", "const": 4 },
         "updatedBy": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -845,6 +847,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ipKey", "timestamps", "updatedAt"]
+    },
+    "CustomerActivityLog": {
+      "title": "CustomerActivityLog",
+      "description": "Immutable indefinite customer activity audit trail (signup, login, password reset, profile updates, order mutations, logout).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phoneMasked": { "type": "string", "maxLength": 40 },
+        "eventType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "method": { "type": "string", "maxLength": 40 },
+        "outcome": { "type": "string", "enum": ["success", "failed", "blocked"] },
+        "summary": { "type": "string", "maxLength": 400 },
+        "ipHint": { "type": "string", "maxLength": 64 },
+        "immutable": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAtIso": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "eventType", "outcome", "summary", "immutable", "createdAtMs", "createdAtIso"]
+    },
+    "ServerOnlyAuthRecord": {
+      "title": "ServerOnlyAuthRecord",
+      "description": "Server-side only authentication index, hashed credentials, and persistent session metadata.",
+      "type": "object",
+      "properties": {
+        "updatedAtIso": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -1015,6 +1045,38 @@
     "/customerIpAttempts/{ipHash}": {
       "schema": { "$ref": "#/entities/CustomerIpAttempt" },
       "description": "IP rate-limit tracking."
+    },
+    "/customerActivityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CustomerActivityLog" },
+      "description": "Immutable indefinite customer activity audit trail."
+    },
+    "/customerPhoneIndex/{phoneHash}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only unique mobile number E.164 hash -> customer UID mapping."
+    },
+    "/customerSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only persistent customer session state and revocation tracking."
+    },
+    "/adminCredentials/{credId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only salted scrypt hashed Separate Admin Passwords."
+    },
+    "/adminSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only persistent admin session tracking and Main Admin revocation."
+    },
+    "/adminLoginAttemptBuckets/{bucketId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only admin login attempt audit tracking (zero lockout)."
+    },
+    "/adminRevokedSessions/{docId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only revoked admin session epochs."
+    },
+    "/databaseBackupArchives/{backupId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyAuthRecord" },
+      "description": "Server-only checksummed backup archives."
     }
   }
 }

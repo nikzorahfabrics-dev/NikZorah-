@@ -8,6 +8,7 @@ import {
   CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS,
   CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS,
   CUSTOMER_PASSWORD_MIN_LENGTH,
+  CUSTOMER_PERSISTENT_SESSION_TTL_MS,
   CUSTOMER_VERIFIED_SESSION_TTL_MS,
   OTP_CHALLENGE_TTL_MS,
   OTP_MAX_SEND_ATTEMPTS,
@@ -27,6 +28,7 @@ import {
 import { extractClientIp } from './securityMiddleware.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
 import { getAdminFirebaseServices, FieldValue, serializeFirestoreValueForJson } from './firebaseAdmin.js';
+import { recordCustomerActivity } from './customerActivityLog.js';
 
 export type CustomerVerificationChannel = 'email' | 'phone';
 export type CustomerAuthFlowType = 'signup' | 'login' | 'google' | 'existing';
@@ -58,6 +60,7 @@ export interface CustomerSecurityState {
   lastLockoutDurationMs?: number;
   flowSendCounts: Record<string, CustomerFlowSendRecord>;
   activeChallengeId: string | null;
+  sessionEpoch?: number;
 }
 
 export interface CustomerVerifiedSessionPayload {
@@ -66,10 +69,12 @@ export interface CustomerVerifiedSessionPayload {
   email: string;
   phoneNumber: string | null;
   channel: CustomerVerificationChannel;
-  provider?: 'password' | 'google';
+  provider?: 'password' | 'google' | 'phone';
   verifiedAtMs: number;
   expiresAtMs: number;
   nonce: string;
+  sessionId?: string;
+  sessionEpoch?: number;
 }
 
 export const CUSTOMER_SESSION_COOKIE_NAME = 'nz_cust_sess';
@@ -775,6 +780,7 @@ function normalizeSecurityStateDoc(doc: Record<string, unknown> | null): Custome
     lastLockoutDurationMs: doc ? Math.max(0, Number(doc.lastLockoutDurationMs || 0)) : 0,
     flowSendCounts,
     activeChallengeId: rawActive ? rawActive : null,
+    sessionEpoch: doc && Number(doc.sessionEpoch) >= 1 ? Math.floor(Number(doc.sessionEpoch)) : 1,
   };
 }
 
@@ -799,6 +805,7 @@ function serializeSecurityStateDoc(
     lockoutCount: state.lockoutCount,
     lockedUntilMs: state.lockedUntilMs,
     flowSendCounts: cleanFlows,
+    sessionEpoch: state.sessionEpoch && state.sessionEpoch >= 1 ? state.sessionEpoch : 1,
     updatedAt: new Date(nowMs).toISOString(),
   };
   if (state.lastLockoutDurationMs) {
@@ -832,7 +839,24 @@ export async function isCustomerAccountDeletedInFirestore(
   uid: string,
   idToken: string
 ): Promise<boolean> {
-  if (!firebaseConfig.projectId || !SAFE_DOC_ID_RE.test(uid)) {
+  if (!SAFE_DOC_ID_RE.test(uid)) {
+    return false;
+  }
+  if (!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const snap = await services.firestore.collection('users').doc(uid).get();
+        if (snap.exists) {
+          return snap.data()?.accountStatus === 'deleted';
+        }
+        return false;
+      } catch {
+        // Fall through to REST lookup
+      }
+    }
+  }
+  if (!firebaseConfig.projectId || !idToken) {
     return false;
   }
   const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -1783,22 +1807,159 @@ export class CustomerVerificationService {
     return { ok: true, reset: true };
   }
 
+  public getStore(): CustomerPersistenceStore {
+    return this.store;
+  }
+
+  public async getSessionEpoch(uid: string): Promise<number> {
+    if (!uid) return 1;
+    try {
+      const doc = await this.store.getDoc('customerSecurityStates', toSafeSecurityStateDocId(uid));
+      const epoch = doc ? Number(doc.sessionEpoch || 1) : 1;
+      return Number.isFinite(epoch) && epoch >= 1 ? Math.floor(epoch) : 1;
+    } catch {
+      return 1;
+    }
+  }
+
+  public async bumpSessionEpochAndClearLockout(uid: string, email?: string): Promise<number> {
+    const now = this.nowMs();
+    const uidDocId = toSafeSecurityStateDocId(uid);
+    const nextEpoch = await this.store.runTransaction(async (tx) => {
+      const doc = await tx.get('customerSecurityStates', uidDocId);
+      const state = normalizeSecurityStateDoc(doc);
+      state.wrongAttempts = 0;
+      state.lockedUntilMs = 0;
+      state.lockoutCount = 0;
+      state.sessionEpoch = (state.sessionEpoch || 1) + 1;
+      tx.set('customerSecurityStates', uidDocId, serializeSecurityStateDoc(uid, state, now));
+      return state.sessionEpoch;
+    });
+    if (email) {
+      await this.resetPasswordLockout(email, email);
+    }
+    return nextEpoch;
+  }
+
+  public async registerCustomerSession(params: {
+    sessionId: string;
+    uid: string;
+    email?: string;
+    phoneNumber?: string | null;
+    provider?: 'password' | 'google' | 'phone';
+    sessionEpoch: number;
+    expiresAtMs: number;
+    ipAddress?: string;
+    userAgent?: string;
+  }): Promise<void> {
+    if (!SAFE_DOC_ID_RE.test(params.sessionId)) return;
+    const now = this.nowMs();
+    await this.store.runTransaction(async (tx) => {
+      tx.set('customerSessions', params.sessionId, {
+        sessionId: params.sessionId,
+        uid: params.uid,
+        email: params.email || '',
+        phoneNumber: params.phoneNumber || '',
+        provider: params.provider || 'password',
+        sessionEpoch: params.sessionEpoch,
+        createdAtMs: now,
+        lastSeenAtMs: now,
+        expiresAtMs: params.expiresAtMs,
+        revokedAtMs: 0,
+        ipAddress: (params.ipAddress || '').slice(0, 96),
+        userAgent: (params.userAgent || '').slice(0, 200),
+      });
+    });
+  }
+
+  public async revokeCustomerSession(sessionId: string | undefined, expectedUid?: string): Promise<void> {
+    if (!sessionId || !SAFE_DOC_ID_RE.test(sessionId)) return;
+    const now = this.nowMs();
+    try {
+      await this.store.runTransaction(async (tx) => {
+        const doc = await tx.get('customerSessions', sessionId);
+        if (!doc) return;
+        if (expectedUid && doc.uid && doc.uid !== expectedUid) return;
+        tx.set('customerSessions', sessionId, {
+          ...doc,
+          revokedAtMs: now,
+          updatedAt: new Date(now).toISOString(),
+        });
+      });
+    } catch {
+      // Best-effort revocation
+    }
+  }
+
+  public async validatePersistedSession(payload: CustomerVerifiedSessionPayload): Promise<
+    | { ok: true }
+    | { ok: false; code: string; error: string }
+  > {
+    const currentEpoch = await this.getSessionEpoch(payload.uid);
+    if (
+      typeof payload.sessionEpoch === 'number' &&
+      payload.sessionEpoch < currentEpoch
+    ) {
+      return {
+        ok: false,
+        code: 'CUSTOMER_SESSION_REVOKED',
+        error: 'Your session was signed out from all devices or after a password reset. Please sign in again.',
+      };
+    }
+
+    if (payload.sessionId && SAFE_DOC_ID_RE.test(payload.sessionId)) {
+      try {
+        const doc = await this.store.getDoc('customerSessions', payload.sessionId);
+        if (doc) {
+          if (doc.uid && doc.uid !== payload.uid) {
+            return {
+              ok: false,
+              code: 'CUSTOMER_VERIFICATION_MISMATCH',
+              error: 'Session mismatch detected. Please sign in again.',
+            };
+          }
+          if (Number(doc.revokedAtMs || 0) > 0) {
+            return {
+              ok: false,
+              code: 'CUSTOMER_SESSION_REVOKED',
+              error: 'You have been logged out. Please sign in again.',
+            };
+          }
+        }
+      } catch {
+        // Fallback cleanly to HMAC + epoch validation
+      }
+    }
+
+    return { ok: true };
+  }
+
   public createCustomerSessionToken(params: {
     uid: string;
     email?: string;
-    provider?: 'password' | 'google';
+    phoneNumber?: string | null;
+    provider?: 'password' | 'google' | 'phone';
+    sessionId?: string;
+    sessionEpoch?: number;
+    ttlMs?: number;
   }): string {
     const now = this.nowMs();
+    const ttlMs =
+      typeof params.ttlMs === 'number' && params.ttlMs > 0
+        ? params.ttlMs
+        : CUSTOMER_VERIFIED_SESSION_TTL_MS;
     const payload: CustomerVerifiedSessionPayload = {
       v: 1,
       uid: params.uid,
       email: params.email || '',
-      phoneNumber: null,
-      channel: 'email',
+      phoneNumber: params.phoneNumber || null,
+      channel: params.provider === 'phone' ? 'phone' : 'email',
       provider: params.provider || 'password',
       verifiedAtMs: now,
-      expiresAtMs: now + CUSTOMER_VERIFIED_SESSION_TTL_MS,
+      expiresAtMs: now + ttlMs,
       nonce: crypto.randomBytes(16).toString('hex'),
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      ...(typeof params.sessionEpoch === 'number' ? { sessionEpoch: params.sessionEpoch } : {}),
     };
     return this.signCustomerSession(payload);
   }
@@ -1812,6 +1973,32 @@ export class CustomerVerificationService {
     return `${bodyB64}.${sigB64}`;
   }
 
+  public decodeSessionTokenUnchecked(token: string | undefined): CustomerVerifiedSessionPayload | null {
+    if (!token || typeof token !== 'string') return null;
+    const dotIdx = token.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const bodyB64 = token.slice(0, dotIdx);
+    const sigB64 = token.slice(dotIdx + 1);
+    const expectedSig = crypto
+      .createHmac('sha256', this.signingSecret)
+      .update(bodyB64)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sigB64, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(bodyB64, 'base64url').toString('utf8')
+      ) as CustomerVerifiedSessionPayload;
+      if (parsed.v !== 1 || !parsed.uid) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
   public verifyCustomerSessionToken(
     token: string | undefined,
     expectedUid: string
@@ -1822,7 +2009,7 @@ export class CustomerVerificationService {
       return {
         ok: false,
         code: 'CUSTOMER_VERIFICATION_REQUIRED',
-        error: 'Second-step verification required. Please complete verification to continue.',
+        error: 'Customer session required. Please sign in to continue.',
       };
     }
     const dotIdx = token.indexOf('.');
@@ -1830,7 +2017,7 @@ export class CustomerVerificationService {
       return {
         ok: false,
         code: 'CUSTOMER_VERIFICATION_INVALID',
-        error: 'Verification session is invalid. Please complete verification again.',
+        error: 'Session token is invalid. Please sign in again.',
       };
     }
     const bodyB64 = token.slice(0, dotIdx);
@@ -1846,7 +2033,7 @@ export class CustomerVerificationService {
       return {
         ok: false,
         code: 'CUSTOMER_VERIFICATION_INVALID',
-        error: 'Verification session signature invalid. Please complete verification again.',
+        error: 'Session signature invalid. Please sign in again.',
       };
     }
 
@@ -1859,7 +2046,7 @@ export class CustomerVerificationService {
       return {
         ok: false,
         code: 'CUSTOMER_VERIFICATION_INVALID',
-        error: 'Malformed verification session. Please verify again.',
+        error: 'Malformed session token. Please sign in again.',
       };
     }
 
@@ -1867,7 +2054,7 @@ export class CustomerVerificationService {
       return {
         ok: false,
         code: 'CUSTOMER_VERIFICATION_MISMATCH',
-        error: 'Verification session does not match signed-in account. Please verify again.',
+        error: 'Session does not match signed-in account. Please sign in again.',
       };
     }
 
@@ -1876,7 +2063,7 @@ export class CustomerVerificationService {
       return {
         ok: false,
         code: 'CUSTOMER_SESSION_EXPIRED',
-        error: 'Your 7-day verified customer session has expired. Please sign in and verify again.',
+        error: 'Your customer session has expired. Please sign in again.',
       };
     }
 
@@ -1893,10 +2080,15 @@ export function getDefaultCustomerVerificationService(): CustomerVerificationSer
   return cachedDefaultService;
 }
 
-export function setCustomerSessionCookie(req: Request, res: Response, token: string): void {
+export function setCustomerSessionCookie(
+  req: Request,
+  res: Response,
+  token: string,
+  ttlMs: number = CUSTOMER_PERSISTENT_SESSION_TTL_MS
+): void {
   const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
   const isHttps = req.secure || proto === 'https';
-  const maxAgeSec = Math.floor(CUSTOMER_VERIFIED_SESSION_TTL_MS / 1000);
+  const maxAgeSec = Math.max(60, Math.floor(ttlMs / 1000));
   const parts = [
     `${CUSTOMER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -1936,6 +2128,88 @@ export function extractCustomerSessionTokenFromRequest(req: Request): string | u
   return undefined;
 }
 
+export async function authenticateCustomerBearerOrCookie(
+  req: Request,
+  service?: CustomerVerificationService
+): Promise<
+  | { ok: true; caller: VerifiedFirebaseUser; cookieSession?: CustomerVerifiedSessionPayload }
+  | { ok: false; status: 401 | 403 | 503; code: string; details: string }
+> {
+  const authHeader = req.headers.authorization || '';
+  if (/^Bearer\s+.+$/i.test(authHeader)) {
+    return authenticateFirebaseBearer(req);
+  }
+
+  const cookieToken = extractCustomerSessionTokenFromRequest(req);
+  if (!cookieToken) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      details: 'Authentication required. Please sign in.',
+    };
+  }
+
+  let svc: CustomerVerificationService;
+  try {
+    svc = service || getDefaultCustomerVerificationService();
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      code: 'SECURITY_CONFIG_ERROR',
+      details: 'Customer session verification is not configured on this server.',
+    };
+  }
+
+  const decoded = svc.decodeSessionTokenUnchecked(cookieToken);
+  if (!decoded?.uid) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_INVALID_OR_EXPIRED',
+      details: 'Invalid or expired customer session. Please sign in again.',
+    };
+  }
+
+  const check = svc.verifyCustomerSessionToken(cookieToken, decoded.uid);
+  if (check.ok === false) {
+    return {
+      ok: false,
+      status: 401,
+      code: check.code,
+      details: check.error,
+    };
+  }
+
+  const persisted = await svc.validatePersistedSession(check.session);
+  if (persisted.ok === false) {
+    return {
+      ok: false,
+      status: 401,
+      code: persisted.code,
+      details: persisted.error,
+    };
+  }
+
+  return {
+    ok: true,
+    cookieSession: check.session,
+    caller: {
+      uid: check.session.uid,
+      email: check.session.email || '',
+      emailVerified: true,
+      phoneNumber: check.session.phoneNumber || undefined,
+      signInProvider: check.session.provider || 'password',
+      authTime: Math.floor((check.session.verifiedAtMs || Date.now()) / 1000),
+      aud: '',
+      iss: '',
+      isMainAdmin: false,
+      idToken: '',
+    },
+  };
+}
+
 export async function authenticateVerifiedCustomerSession(
   req: Request,
   service?: CustomerVerificationService
@@ -1952,7 +2226,7 @@ export async function authenticateVerifiedCustomerSession(
       details: string;
     }
 > {
-  const base = await authenticateFirebaseBearer(req);
+  const base = await authenticateCustomerBearerOrCookie(req, service);
   if ('status' in base) {
     return base;
   }
@@ -2007,6 +2281,16 @@ export async function authenticateVerifiedCustomerSession(
       status: 403,
       code: check.code,
       details: check.error,
+    };
+  }
+
+  const persistedCheck = await svc.validatePersistedSession(check.session);
+  if (persistedCheck.ok === false) {
+    return {
+      ok: false,
+      status: 403,
+      code: persistedCheck.code,
+      details: persistedCheck.error,
     };
   }
 
@@ -2280,8 +2564,11 @@ export async function handleGetCustomerVerificationSession(
   req: Request,
   res: Response
 ): Promise<void> {
-  const base = await authenticateFirebaseBearer(req);
+  const base = await authenticateCustomerBearerOrCookie(req);
   if ('status' in base) {
+    if (base.status === 401) {
+      clearCustomerSessionCookie(req, res);
+    }
     res.status(base.status).json({ verified: false, code: base.code, error: base.details });
     return;
   }
@@ -2354,10 +2641,26 @@ export async function handleGetCustomerVerificationSession(
       return;
     }
 
+    const persistedCheck = await svc.validatePersistedSession(sessionCheck.session);
+    if (persistedCheck.ok === false) {
+      clearCustomerSessionCookie(req, res);
+      res.json({
+        verified: false,
+        code: persistedCheck.code,
+        locked: false,
+        lockedUntilMs: 0,
+        remainingSeconds: 0,
+      });
+      return;
+    }
+
     res.json({
       verified: true,
       uid: sessionCheck.session.uid,
+      email: sessionCheck.session.email || caller.email || '',
+      phoneNumber: sessionCheck.session.phoneNumber || caller.phoneNumber || null,
       channel: sessionCheck.session.channel,
+      provider: sessionCheck.session.provider || 'password',
       verifiedAtMs: sessionCheck.session.verifiedAtMs,
       expiresAtMs: sessionCheck.session.expiresAtMs,
       locked: false,
@@ -2367,7 +2670,27 @@ export async function handleGetCustomerVerificationSession(
   }
 }
 
-export function handleCustomerVerificationLogout(req: Request, res: Response): void {
+export async function handleCustomerVerificationLogout(req: Request, res: Response): Promise<void> {
+  try {
+    const token = extractCustomerSessionTokenFromRequest(req);
+    const svc = getDefaultCustomerVerificationService();
+    const decoded = svc.decodeSessionTokenUnchecked(token);
+    if (decoded?.sessionId) {
+      await svc.revokeCustomerSession(decoded.sessionId, decoded.uid);
+    }
+    if (decoded?.uid) {
+      await recordCustomerActivity({
+        uid: decoded.uid,
+        email: decoded.email || undefined,
+        eventType: 'logout',
+        method: 'session',
+        summary: 'Customer logged out of current session.',
+        req,
+      });
+    }
+  } catch {
+    // Always clear cookie even if revocation store fails
+  }
   clearCustomerSessionCookie(req, res);
   res.json({ ok: true, verified: false });
 }
@@ -2564,35 +2887,56 @@ export async function handleCustomerEstablishSession(
       uid: caller.uid,
     });
 
-    // 6. Issue 7-day session token and Set-Cookie
+    // 6. Issue persistent session token + Firestore session registry & Set-Cookie (session fixation defense: new sessionId)
+    const now = Date.now();
+    const sessionEpoch = await svc.getSessionEpoch(caller.uid);
+    const sessionId = `csess_${crypto.randomBytes(16).toString('hex')}`;
+    const expiresAtMs = now + CUSTOMER_PERSISTENT_SESSION_TTL_MS;
+    const provider = isGoogle ? 'google' : 'password';
+
     const token = svc.createCustomerSessionToken({
       uid: caller.uid,
       email: caller.email,
-      provider: isGoogle ? 'google' : 'password',
+      phoneNumber: caller.phoneNumber || null,
+      provider,
+      sessionId,
+      sessionEpoch,
+      ttlMs: CUSTOMER_PERSISTENT_SESSION_TTL_MS,
     });
-    setCustomerSessionCookie(req, res, token);
+    await svc.registerCustomerSession({
+      sessionId,
+      uid: caller.uid,
+      email: caller.email,
+      phoneNumber: caller.phoneNumber || null,
+      provider,
+      sessionEpoch,
+      expiresAtMs,
+      ipAddress: extractClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '',
+    });
+    setCustomerSessionCookie(req, res, token, CUSTOMER_PERSISTENT_SESSION_TTL_MS);
 
-    // 7. Security audit event
-    void defaultSecurityMonitoring.raiseAlert({
-      triggerType: 'suspicious_login',
-      severity: 'low',
-      actorUid: caller.uid,
-      actorEmail: caller.email,
-      targetPath: 'customer/auth/session/establish',
-      clientIp: extractClientIp(req),
-      summary: `Customer verified 7-day session established (${isGoogle ? 'Google' : 'Email+Password'}).`,
+    // 7. Customer activity log (retained indefinitely; routine login does not trigger Admin security alerts)
+    await recordCustomerActivity({
+      uid: caller.uid,
+      email: caller.email || undefined,
+      phoneNumber: caller.phoneNumber || undefined,
+      eventType: isGoogle ? 'google_login' : 'login_success',
+      method: isGoogle ? 'google' : 'email',
+      summary: `Customer signed in via ${isGoogle ? 'Google' : 'Email + Password'}.`,
+      req,
+      metadata: { sessionId },
     });
 
-    const now = Date.now();
     res.json({
       ok: true,
       verified: true,
       uid: caller.uid,
       email: caller.email,
-      provider: isGoogle ? 'google' : 'password',
+      provider,
       verifiedAtMs: now,
-      expiresAtMs: now + CUSTOMER_VERIFIED_SESSION_TTL_MS,
-      ttlDays: 7,
+      expiresAtMs,
+      persistent: true,
     });
   } catch (err) {
     handleCustomerPersistenceRouteError(res, err);

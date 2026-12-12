@@ -16,6 +16,7 @@ import {
 import {
   firebaseConfig,
   fromFirestoreValue,
+  requireMainAdminCaller,
   toFirestoreValue,
   verifyProductAdminCaller,
   verifyRecentAdminReauth,
@@ -961,7 +962,7 @@ export function requireFeatureEnabled(
 }
 
 export async function handleGetSecurityLogs(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await requireMainAdminCaller(req, res);
   if (!caller) return;
 
   await defaultSecurityMonitoring.ensureHydrated(true);
@@ -1230,7 +1231,7 @@ export async function handleUpdateFeatureControl(req: Request, res: Response): P
 }
 
 export async function handleManualSecurityReviewSnapshot(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await requireMainAdminCaller(req, res);
   if (!caller) return;
 
   await defaultSecurityMonitoring.ensureHydrated(true);

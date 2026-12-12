@@ -25,14 +25,15 @@ export async function sendAdminAuditEvent(
     result?: 'success' | 'failure' | 'blocked';
   }
 ): Promise<void> {
-  if (!firebaseUser) return;
   try {
-    const token = await firebaseUser.getIdToken();
+    const token = firebaseUser && typeof firebaseUser.getIdToken === 'function'
+      ? await firebaseUser.getIdToken().catch(() => '')
+      : '';
     await apiFetch('/api/admin/audit/event', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       credentials: 'same-origin',
       body: JSON.stringify(payload),
@@ -66,16 +67,15 @@ export async function checkServerAdminRecentReauth(
   firebaseUser: User | null | undefined,
   forceRefreshToken = true
 ): Promise<{ reauthenticated: boolean; error?: string }> {
-  if (!firebaseUser) {
-    return { reauthenticated: false, error: 'Sign in required.' };
-  }
   try {
-    const token = await firebaseUser.getIdToken(forceRefreshToken);
+    const token = firebaseUser && typeof firebaseUser.getIdToken === 'function'
+      ? await firebaseUser.getIdToken(forceRefreshToken).catch(() => '')
+      : '';
     const resp = await apiFetch('/api/admin/reauth-check', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       credentials: 'same-origin',
       body: JSON.stringify({}),

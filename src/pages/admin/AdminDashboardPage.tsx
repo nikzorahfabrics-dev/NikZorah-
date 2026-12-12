@@ -36,7 +36,6 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { sendEmailVerification } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -177,12 +176,11 @@ export const AdminDashboardPage: React.FC = () => {
   const {
     user,
     authReady,
-    refreshAuthUser,
     isAnyStaff,
     serverAdminChecking,
     isMainAdmin,
-    isSuperAdmin,
-    hasStaffPermission,
+    hasAdminPermission,
+    logoutAdminAllSessions,
     publicSettings,
     featureFlags,
     theme,
@@ -193,6 +191,22 @@ export const AdminDashboardPage: React.FC = () => {
     showToast,
   } = useApp();
   const isUr = language === 'ur';
+
+  const getOptionalAdminHeaders = async (
+    includeJson = false,
+    forceRefresh = false
+  ): Promise<Record<string, string>> => {
+    const activeUser = auth.currentUser || user;
+    const token =
+      activeUser && typeof activeUser.getIdToken === 'function'
+        ? await activeUser.getIdToken(forceRefresh).catch(() => '')
+        : '';
+    return {
+      Accept: 'application/json',
+      ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+  };
 
   const [serverVerifyState, setServerVerifyState] = useState<'idle' | 'verifying' | 'verified' | 'denied'>('idle');
   const [serverVerifyError, setServerVerifyError] = useState<string | null>(null);
@@ -206,7 +220,6 @@ export const AdminDashboardPage: React.FC = () => {
     supportEmail: string;
   } | null>(null);
   const [verifyNonce, setVerifyNonce] = useState(0);
-  const [verifyingAction, setVerifyingAction] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [customerExportBusy, setCustomerExportBusy] = useState<'csv' | 'json' | null>(null);
@@ -314,13 +327,11 @@ export const AdminDashboardPage: React.FC = () => {
 
     (async () => {
       try {
-        const freshToken = await user.getIdToken(true);
+        const headers = await getOptionalAdminHeaders(false, true);
         const resp = await apiFetch('/api/admin/auth/verify', {
           method: 'GET',
-          headers: {
-            Authorization: `Bearer ${freshToken}`,
-            Accept: 'application/json',
-          },
+          headers,
+          credentials: 'same-origin',
           cache: 'no-store',
         });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -338,11 +349,7 @@ export const AdminDashboardPage: React.FC = () => {
 
         if (cancelled) return;
 
-        if (
-          resp.ok &&
-          data.authorized === true &&
-          data.emailVerified === true
-        ) {
+        if (resp.ok && data.authorized === true) {
           setServerVerifyInfo({
             uid: String(data.uid || user.uid),
             email: String(
@@ -351,7 +358,7 @@ export const AdminDashboardPage: React.FC = () => {
                 resolveFirebaseUserEmail(auth.currentUser) ||
                 (data.isMainAdmin ? PRIMARY_ADMIN_EMAIL : '')
             ),
-            emailVerified: true,
+            emailVerified: Boolean(data.emailVerified),
             isMainAdmin: Boolean(data.isMainAdmin),
             role: String(data.role || (isMainAdmin ? 'main_admin' : 'secondary_admin')),
             adminEnvMismatch: Boolean(data.adminEnvMismatch),
@@ -392,17 +399,19 @@ export const AdminDashboardPage: React.FC = () => {
 
   const loadStaffSecurityData = async () => {
     const activeUser = auth.currentUser || user;
-    if (!activeUser || serverVerifyState !== 'verified') return;
+    if (!activeUser || !isMainAdmin || serverVerifyState !== 'verified') return;
     setStaffSecurityLoading(true);
     try {
-      const token = await activeUser.getIdToken();
+      const headers = await getOptionalAdminHeaders(false, false);
       const [alertsResp, delResp] = await Promise.all([
         apiFetch('/api/admin/security-alerts', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          headers,
+          credentials: 'same-origin',
           cache: 'no-store',
         }),
         apiFetch('/api/admin/deletion-requests', {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          headers,
+          credentials: 'same-origin',
           cache: 'no-store',
         }),
       ]);
@@ -422,16 +431,22 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (tab !== 'staff' || serverVerifyState !== 'verified') return;
+    if (tab !== 'staff' || !isMainAdmin || serverVerifyState !== 'verified') return;
     void loadStaffSecurityData();
-  }, [tab, serverVerifyState]);
+  }, [tab, isMainAdmin, serverVerifyState]);
 
   useEffect(() => {
     if (!isAnyStaff || serverVerifyState !== 'verified') return;
 
     const unsubs: Array<() => void> = [];
 
-    if (hasStaffPermission(['product_manager', 'inventory_manager'])) {
+    if (
+      isMainAdmin ||
+      hasAdminPermission('viewProducts') ||
+      hasAdminPermission('addProducts') ||
+      hasAdminPermission('editProducts') ||
+      hasAdminPermission('editPricesAndStock')
+    ) {
       unsubs.push(
         onSnapshot(
           collection(db, 'categories'),
@@ -452,7 +467,12 @@ export const AdminDashboardPage: React.FC = () => {
       );
     }
 
-    if (hasStaffPermission(['order_manager', 'accountant', 'customer_support'])) {
+    if (
+      isMainAdmin ||
+      hasAdminPermission('viewOrders') ||
+      hasAdminPermission('manageOrders') ||
+      hasAdminPermission('viewCustomers')
+    ) {
       unsubs.push(
         onSnapshot(
           collection(db, 'orders'),
@@ -466,7 +486,7 @@ export const AdminDashboardPage: React.FC = () => {
       );
     }
 
-    if (isSuperAdmin) {
+    if (isMainAdmin) {
       unsubs.push(
         onSnapshot(
           collection(db, 'staffRoles'),
@@ -490,12 +510,7 @@ export const AdminDashboardPage: React.FC = () => {
             setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
           },
           () => {}
-        )
-      );
-    }
-
-    if (hasStaffPermission(['marketing_manager'])) {
-      unsubs.push(
+        ),
         onSnapshot(
           collection(db, 'coupons'),
           (snap) => {
@@ -509,11 +524,18 @@ export const AdminDashboardPage: React.FC = () => {
             setBanners(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BannerDoc, 'id'>) })));
           },
           () => {}
+        ),
+        onSnapshot(
+          collection(db, 'expenses'),
+          (snap) => {
+            setExpenses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseDoc, 'id'>) })));
+          },
+          () => {}
         )
       );
     }
 
-    if (hasStaffPermission(['customer_support'])) {
+    if (isMainAdmin || hasAdminPermission('manageOrders')) {
       unsubs.push(
         onSnapshot(
           collection(db, 'supportTickets'),
@@ -530,12 +552,7 @@ export const AdminDashboardPage: React.FC = () => {
             setComplaints(list);
           },
           () => {}
-        )
-      );
-    }
-
-    if (hasStaffPermission(['customer_support', 'order_manager'])) {
-      unsubs.push(
+        ),
         onSnapshot(
           collection(db, 'returnRequests'),
           (snap) => {
@@ -557,45 +574,33 @@ export const AdminDashboardPage: React.FC = () => {
       );
     }
 
-    if (hasStaffPermission(['accountant'])) {
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'expenses'),
-          (snap) => {
-            setExpenses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseDoc, 'id'>) })));
-          },
-          () => {}
-        )
-      );
-    }
-
     let cancelledIntegrations = false;
-    (async () => {
-      try {
-        const token = user ? await user.getIdToken() : '';
-        if (!token || cancelledIntegrations) return;
-        const resp = await apiFetch('/api/integrations/status', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
-          },
-          cache: 'no-store',
-        });
-        if (!resp.ok || cancelledIntegrations) return;
-        const d = await resp.json();
-        if (!cancelledIntegrations) {
-          setIntegrationStatus(d);
+    if (isMainAdmin) {
+      (async () => {
+        try {
+          if (cancelledIntegrations) return;
+          const headers = await getOptionalAdminHeaders(false, false);
+          const resp = await apiFetch('/api/integrations/status', {
+            headers,
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          if (!resp.ok || cancelledIntegrations) return;
+          const d = await resp.json();
+          if (!cancelledIntegrations) {
+            setIntegrationStatus(d);
+          }
+        } catch {
+          // Non-blocking integration telemetry read
         }
-      } catch {
-        // Non-blocking integration telemetry read
-      }
-    })();
+      })();
+    }
 
     return () => {
       cancelledIntegrations = true;
       unsubs.forEach((u) => u());
     };
-  }, [isAnyStaff, isSuperAdmin, serverVerifyState, user]);
+  }, [isAnyStaff, isMainAdmin, hasAdminPermission, serverVerifyState, user]);
 
   // Real Financial & Order Metrics
   const metrics = useMemo(() => {
@@ -810,8 +815,8 @@ export const AdminDashboardPage: React.FC = () => {
             </h1>
             <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
               {isUr
-                ? 'سرور پر محفوظ فائر بیس ٹوکن چیک کیا جا رہا ہے۔'
-                : 'Validating fresh Firebase ID token and server authorization...'}
+                ? 'سرور پر محفوظ ایڈمن سیشن اور اختیارات چیک کیے جا رہے ہیں۔'
+                : 'Validating signed Admin session and server authorization...'}
             </p>
           </div>
         </div>
@@ -820,8 +825,6 @@ export const AdminDashboardPage: React.FC = () => {
   }
 
   if (!user || !isAnyStaff || serverVerifyState !== 'verified') {
-    const signedInEmail = resolveFirebaseUserEmail(user).toLowerCase();
-    const isUnverifiedUser = Boolean(user && !user.emailVerified && !serverVerifyInfo?.emailVerified);
     const isServerDenied = Boolean(user && isAnyStaff && serverVerifyState === 'denied');
 
     return (
@@ -854,16 +857,6 @@ export const AdminDashboardPage: React.FC = () => {
                 <span>
                   {serverVerifyError || 'Server authorization rejected this Admin session.'}
                 </span>
-              ) : isUnverifiedUser ? (
-                isUr ? (
-                  <>
-                    آپ کا ای میل (<span className="font-mono-tabular">{user?.email}</span>) ابھی تک تصدیق شدہ نہیں ہے۔ ایڈمن ڈیش بورڈ کھولنے کے لیے اپنا ای میل تصدیق کریں یا گوگل سے سائن ان کریں۔
-                  </>
-                ) : (
-                  <>
-                    Your account (<span className="font-mono-tabular">{user?.email || signedInEmail}</span>) requires email verification before Admin access can be checked. Verify your inbox link or sign in with Google.
-                  </>
-                )
               ) : user ? (
                 isUr ? (
                   <>
@@ -880,64 +873,11 @@ export const AdminDashboardPage: React.FC = () => {
                 </>
               ) : (
                 <>
-                  Sign in with an authorized NikZorah administrator account to access store management.
+                  Sign in with an authorized NikZorah administrator account via the Admin Security Portal to access store management.
                 </>
               )}
             </p>
           </div>
-          {isUnverifiedUser && user && (
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                disabled={verifyingAction}
-                onClick={async () => {
-                  setVerifyingAction(true);
-                  const verified = await refreshAuthUser();
-                  setVerifyingAction(false);
-                  if (verified) {
-                    showToast(
-                      isUr ? 'ای میل تصدیق ہو گئی! ایڈمن پینل کھل رہا ہے۔' : 'Email verified! Activating Admin Panel.',
-                      'success'
-                    );
-                    setVerifyNonce((n) => n + 1);
-                  } else {
-                    showToast(
-                      isUr ? 'ای میل ابھی تصدیق نہیں ہوئی۔ ان باکس لنک پر کلک کریں۔' : 'Email not verified yet. Please click the link in your inbox.',
-                      'info'
-                    );
-                  }
-                }}
-                className={`${primaryBtnCls} justify-center w-full`}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${verifyingAction ? 'animate-spin' : ''}`} />
-                <span>{isUr ? 'تصدیق مکمل — اسٹیٹس ریفریش کریں' : "I've Verified — Refresh Status"}</span>
-              </button>
-              <button
-                type="button"
-                disabled={verifyingAction}
-                onClick={async () => {
-                  setVerifyingAction(true);
-                  try {
-                    await sendEmailVerification(user);
-                    showToast(
-                      isUr ? 'تصدیقی ای میل دوبارہ بھیج دی گئی۔' : 'Verification email sent.',
-                      'success'
-                    );
-                  } catch {
-                    showToast(
-                      isUr ? 'دوبارہ بھیجنے سے پہلے ایک منٹ انتظار کریں۔' : 'Please wait a moment before resending verification.',
-                      'error'
-                    );
-                  } finally {
-                    setVerifyingAction(false);
-                  }
-                }}
-                className="inline-flex items-center justify-center px-4 py-2 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[#1E242B] dark:text-white"
-              >
-                {isUr ? 'تصدیقی ای میل دوبارہ بھیجیں' : 'Resend Verification Email'}
-              </button>
-            </div>
-          )}
           <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
             {isServerDenied && (
               <button
@@ -961,7 +901,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <span>{isUr ? 'سائن آؤٹ کر کے ایڈمن اکاؤنٹ سے لاگ ان کریں' : 'Sign Out & Switch Account'}</span>
               </button>
             ) : (
-              <Link to="/login?redirect=/admin" className={primaryBtnCls}>
+              <Link to="/admin/login" className={primaryBtnCls}>
                 {isUr ? 'ایڈمن سائن ان' : 'Admin Sign In'}
               </Link>
             )}
@@ -1088,55 +1028,70 @@ export const AdminDashboardPage: React.FC = () => {
       id: 'ai-assistant',
       label: isUr ? 'AI پروڈکٹ مینیجر' : 'AI Product Manager',
       icon: Sparkles,
-      allow: hasStaffPermission(['product_manager']),
+      allow: isMainAdmin || hasAdminPermission('addProducts') || hasAdminPermission('editProducts'),
     },
     {
       id: 'orders',
       label: isUr ? 'آرڈرز' : 'Orders',
       icon: ShoppingBag,
-      allow: hasStaffPermission(['order_manager', 'accountant']),
+      allow: isMainAdmin || hasAdminPermission('viewOrders') || hasAdminPermission('manageOrders'),
       badge: metrics.pendingOrders > 0 ? metrics.pendingOrders : undefined,
     },
-    { id: 'products', label: isUr ? 'مصنوعات' : 'Products', icon: Package, allow: hasStaffPermission(['product_manager']) },
-    { id: 'categories', label: isUr ? 'کیٹیگریز' : 'Categories', icon: Layers, allow: hasStaffPermission(['product_manager']) },
+    {
+      id: 'products',
+      label: isUr ? 'مصنوعات' : 'Products',
+      icon: Package,
+      allow:
+        isMainAdmin ||
+        hasAdminPermission('viewProducts') ||
+        hasAdminPermission('addProducts') ||
+        hasAdminPermission('editProducts') ||
+        hasAdminPermission('editPricesAndStock'),
+    },
+    {
+      id: 'categories',
+      label: isUr ? 'کیٹیگریز' : 'Categories',
+      icon: Layers,
+      allow: isMainAdmin || hasAdminPermission('editProducts'),
+    },
     {
       id: 'inventory',
       label: isUr ? 'انوینٹری' : 'Inventory',
       icon: ClipboardList,
-      allow: hasStaffPermission(['inventory_manager', 'product_manager']),
+      allow: isMainAdmin || hasAdminPermission('editPricesAndStock'),
       badge: metrics.lowStock + metrics.outOfStock > 0 ? metrics.lowStock + metrics.outOfStock : undefined,
     },
     {
       id: 'customers',
       label: isUr ? 'کسٹمرز' : 'Customers',
       icon: Users,
-      allow: hasStaffPermission(['order_manager', 'customer_support']),
+      allow: isMainAdmin || hasAdminPermission('viewCustomers'),
     },
-    { id: 'finance', label: isUr ? 'مالیات' : 'Finances', icon: DollarSign, allow: hasStaffPermission(['accountant']) },
-    { id: 'marketing', label: isUr ? 'ڈسکاؤنٹس' : 'Discounts', icon: Megaphone, allow: hasStaffPermission(['marketing_manager']) },
+    { id: 'finance', label: isUr ? 'مالیات' : 'Finances', icon: DollarSign, allow: isMainAdmin },
+    { id: 'marketing', label: isUr ? 'ڈسکاؤنٹس' : 'Discounts', icon: Megaphone, allow: isMainAdmin },
     {
       id: 'reviews',
       label: isUr ? 'تبصرے' : 'Reviews',
       icon: Star,
-      allow: isSuperAdmin,
+      allow: isMainAdmin,
       badge: reviews.filter((r) => !r.approved).length || undefined,
     },
     {
       id: 'support',
       label: isUr ? 'سپورٹ' : 'Support',
       icon: Headphones,
-      allow: hasStaffPermission(['customer_support', 'order_manager']),
+      allow: isMainAdmin || hasAdminPermission('manageOrders'),
       badge:
         complaints.filter((c) => c.status === 'submitted').length +
           returnRequests.filter((r) => r.status === 'submitted').length +
           cancellationRequests.filter((c) => c.status === 'submitted').length +
           tickets.filter((tk) => tk.status === 'open').length || undefined,
     },
-    { id: 'performance', label: isUr ? 'پرفارمنس' : 'Performance', icon: Activity, allow: isSuperAdmin },
-    { id: 'content', label: isUr ? 'ترتیبات' : 'Settings', icon: FileText, allow: isSuperAdmin },
-    { id: 'staff', label: isUr ? 'سیکیورٹی اور رسائی' : 'Access & Security', icon: Shield, allow: isSuperAdmin },
-    { id: 'integrations', label: isUr ? 'انٹیگریشنز' : 'Integrations', icon: Settings, allow: isSuperAdmin },
-    { id: 'audit', label: isUr ? 'آڈٹ لاگز' : 'Audit Logs', icon: ClipboardList, allow: isSuperAdmin },
+    { id: 'performance', label: isUr ? 'پرفارمنس' : 'Performance', icon: Activity, allow: isMainAdmin },
+    { id: 'content', label: isUr ? 'ترتیبات' : 'Settings', icon: FileText, allow: isMainAdmin },
+    { id: 'staff', label: isUr ? 'سیکیورٹی اور رسائی' : 'Access & Security', icon: Shield, allow: isMainAdmin },
+    { id: 'integrations', label: isUr ? 'انٹیگریشنز' : 'Integrations', icon: Settings, allow: isMainAdmin },
+    { id: 'audit', label: isUr ? 'آڈٹ لاگز' : 'Audit Logs', icon: ClipboardList, allow: isMainAdmin },
   ];
 
   const visibleNavTabs = navTabs.filter((n) => {
@@ -1271,12 +1226,27 @@ export const AdminDashboardPage: React.FC = () => {
           <button
             type="button"
             onClick={() => logout()}
-            title="Sign Out"
+            title={isUr ? 'سائن آؤٹ' : 'Sign Out'}
             className="p-1.5 rounded-lg text-[#64748B] hover:text-red-600"
           >
             <LogOut className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={async () => {
+            await logoutAdminAllSessions();
+            showToast(
+              isUr ? 'تمام ایڈمن سیشنز سائن آؤٹ کر دیے گئے۔' : 'Logged out of all active Admin sessions.',
+              'info'
+            );
+          }}
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-medium rounded-xl border border-red-200 dark:border-red-900/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>{isUr ? 'تمام ایڈمن سیشنز لاگ آؤٹ کریں' : 'Logout All Admin Sessions'}</span>
+        </button>
       </div>
     </div>
   );
@@ -1319,9 +1289,16 @@ export const AdminDashboardPage: React.FC = () => {
                 {isUr ? `خوش آمدید، ${adminFirstName}` : `Hi, ${adminFirstName}`}
               </h1>
               <p className="text-xs text-[#64748B] dark:text-[#9CA3AF]">
-                {isUr ? 'نک زورا اسٹور سپر ایڈمن پینل' : 'NikZorah Store Super Admin'} ·{' '}
+                {isMainAdmin
+                  ? isUr
+                    ? 'نک زورا اسٹور مین ایڈمن پینل'
+                    : 'NikZorah Store Main Admin'
+                  : isUr
+                  ? 'نک زورا اسٹور سیکنڈری ایڈمن پینل'
+                  : 'NikZorah Store Secondary Admin'}{' '}
+                ·{' '}
                 <span dir="ltr" className="font-mono-tabular text-[#1E242B] dark:text-white font-medium">
-                  {serverVerifyInfo?.email || PRIMARY_ADMIN_EMAIL}
+                  {serverVerifyInfo?.email || resolveFirebaseUserEmail(user) || PRIMARY_ADMIN_EMAIL}
                 </span>
               </p>
             </div>
@@ -1374,7 +1351,7 @@ export const AdminDashboardPage: React.FC = () => {
               <span>{isUr ? 'اسٹور فرنٹ' : 'Storefront'}</span>
             </Link>
 
-            {hasStaffPermission(['product_manager']) && (
+            {(isMainAdmin || hasAdminPermission('addProducts')) && (
               <button
                 type="button"
                 onClick={() => {
@@ -1521,7 +1498,9 @@ export const AdminDashboardPage: React.FC = () => {
                       orders={orders}
                       products={allProducts}
                       categories={allCategories}
-                      onViewFinance={() => setTab('finance')}
+                      onViewFinance={() => {
+                        if (isMainAdmin) setTab('finance');
+                      }}
                     />
                   </Suspense>
                 </div>
@@ -1534,13 +1513,15 @@ export const AdminDashboardPage: React.FC = () => {
                       <h2 className="text-base font-semibold text-[#1E242B] dark:text-white">
                         {isUr ? 'اہم کسٹمرز' : 'Top Customers'}
                       </h2>
-                      <button
-                        type="button"
-                        onClick={() => setTab('customers')}
-                        className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
-                      >
-                        {isUr ? 'سب دیکھیں' : 'See All'}
-                      </button>
+                      {(isMainAdmin || hasAdminPermission('viewCustomers')) && (
+                        <button
+                          type="button"
+                          onClick={() => setTab('customers')}
+                          className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
+                        >
+                          {isUr ? 'سب دیکھیں' : 'See All'}
+                        </button>
+                      )}
                     </div>
 
                     {topCustomers.length === 0 ? (
@@ -1589,13 +1570,15 @@ export const AdminDashboardPage: React.FC = () => {
                           {isUr ? 'لائیو اسٹور ایونٹس' : 'live store events'}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setTab('audit')}
-                        className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
-                      >
-                        {isUr ? 'سب دیکھیں' : 'See All'}
-                      </button>
+                      {isMainAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setTab('audit')}
+                          className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
+                        >
+                          {isUr ? 'سب دیکھیں' : 'See All'}
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F8F9FB] dark:bg-[#0D1117] border border-[#E5E7EB] dark:border-white/10">
@@ -1687,13 +1670,18 @@ export const AdminDashboardPage: React.FC = () => {
                         className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]"
                       />
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setTab('products')}
-                      className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
-                    >
-                      {isUr ? 'کیٹلاگ منظم کریں' : 'Manage Catalog'}
-                    </button>
+                    {(isMainAdmin ||
+                      hasAdminPermission('viewProducts') ||
+                      hasAdminPermission('editProducts') ||
+                      hasAdminPermission('editPricesAndStock')) && (
+                      <button
+                        type="button"
+                        onClick={() => setTab('products')}
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E5E7EB] dark:border-white/10 hover:border-[#6366F1]"
+                      >
+                        {isUr ? 'کیٹلاگ منظم کریں' : 'Manage Catalog'}
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="overflow-x-auto">
@@ -1757,17 +1745,21 @@ export const AdminDashboardPage: React.FC = () => {
                               </span>
                             </td>
                             <td className="p-3.5 text-end">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingProduct(p);
-                                  setTab('ai-assistant');
-                                }}
-                                className="text-[#6366F1] hover:underline inline-flex items-center gap-0.5 font-medium"
-                              >
-                                <span>{isUr ? 'ترمیم' : 'Edit'}</span>
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              </button>
+                              {(isMainAdmin ||
+                                hasAdminPermission('editProducts') ||
+                                hasAdminPermission('editPricesAndStock')) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingProduct(p);
+                                    setTab('ai-assistant');
+                                  }}
+                                  className="text-[#6366F1] hover:underline inline-flex items-center gap-0.5 font-medium"
+                                >
+                                  <span>{isUr ? 'ترمیم' : 'Edit'}</span>
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1788,61 +1780,67 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'ai-assistant' && (
-            <Suspense fallback={<AdminTabLoader />}>
-              <AiProductAssistantTab
-                allProducts={allProducts}
-                allCategories={allCategories}
-                geminiConfigured={Boolean(integrationStatus?.geminiAi?.configured)}
-                editingProduct={editingProduct}
-                onClearEditingProduct={() => setEditingProduct(null)}
-                onProductSaved={() => {
-                  setEditingProduct(null);
-                  setTab('products');
-                }}
-                onAudit={recordAudit}
-              />
-            </Suspense>
-          )}
+          {tab === 'ai-assistant' &&
+            (isMainAdmin || hasAdminPermission('addProducts') || hasAdminPermission('editProducts')) && (
+              <Suspense fallback={<AdminTabLoader />}>
+                <AiProductAssistantTab
+                  allProducts={allProducts}
+                  allCategories={allCategories}
+                  geminiConfigured={Boolean(integrationStatus?.geminiAi?.configured)}
+                  editingProduct={editingProduct}
+                  onClearEditingProduct={() => setEditingProduct(null)}
+                  onProductSaved={() => {
+                    setEditingProduct(null);
+                    setTab('products');
+                  }}
+                  onAudit={recordAudit}
+                />
+              </Suspense>
+            )}
 
-          {tab === 'categories' && (
+          {tab === 'categories' && (isMainAdmin || hasAdminPermission('editProducts')) && (
             <Suspense fallback={<AdminTabLoader />}>
               <AdminCategoriesTab allCategories={allCategories} onAudit={recordAudit} />
             </Suspense>
           )}
 
-          {tab === 'products' && (
-            <Suspense fallback={<AdminTabLoader />}>
-              <AdminProductsTab
-                allProducts={allProducts}
-                allCategories={allCategories}
-                searchQuery={headerSearch}
-                onAddNewProduct={() => {
-                  setEditingProduct(null);
-                  setTab('ai-assistant');
-                }}
-                onEditProduct={(prod) => {
-                  setEditingProduct(prod);
-                  setTab('ai-assistant');
-                }}
-                onAudit={recordAudit}
-              />
-            </Suspense>
-          )}
+          {tab === 'products' &&
+            (isMainAdmin ||
+              hasAdminPermission('viewProducts') ||
+              hasAdminPermission('addProducts') ||
+              hasAdminPermission('editProducts') ||
+              hasAdminPermission('editPricesAndStock')) && (
+              <Suspense fallback={<AdminTabLoader />}>
+                <AdminProductsTab
+                  allProducts={allProducts}
+                  allCategories={allCategories}
+                  searchQuery={headerSearch}
+                  onAddNewProduct={() => {
+                    setEditingProduct(null);
+                    setTab('ai-assistant');
+                  }}
+                  onEditProduct={(prod) => {
+                    setEditingProduct(prod);
+                    setTab('ai-assistant');
+                  }}
+                  onAudit={recordAudit}
+                />
+              </Suspense>
+            )}
 
-          {tab === 'orders' && (
+          {tab === 'orders' && (isMainAdmin || hasAdminPermission('viewOrders') || hasAdminPermission('manageOrders')) && (
             <Suspense fallback={<AdminTabLoader />}>
               <AdminOrdersTab orders={orders} searchQuery={headerSearch} onAudit={recordAudit} />
             </Suspense>
           )}
 
-          {tab === 'performance' && (
+          {tab === 'performance' && isMainAdmin && (
             <Suspense fallback={<AdminTabLoader />}>
               <PerformanceMonitorPanel allProducts={allProducts} />
             </Suspense>
           )}
 
-          {tab === 'inventory' && (
+          {tab === 'inventory' && (isMainAdmin || hasAdminPermission('editPricesAndStock')) && (
             <div className="space-y-4">
               <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
                 {isUr ? 'انوینٹری اسٹاک کنٹرول' : 'Inventory Stock Control'}
@@ -1929,7 +1927,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'customers' && (
+          {tab === 'customers' && (isMainAdmin || hasAdminPermission('viewCustomers')) && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -1954,13 +1952,11 @@ export const AdminDashboardPage: React.FC = () => {
                         if (!activeUser) return;
                         setCustomerExportBusy(fmt);
                         try {
-                          const token = await activeUser.getIdToken();
+                          const headers = await getOptionalAdminHeaders(true, false);
                           const resp = await apiFetch('/api/admin/customers/export', {
                             method: 'POST',
-                            headers: {
-                              'Content-Type': 'application/json',
-                              Authorization: `Bearer ${token}`,
-                            },
+                            headers,
+                            credentials: 'same-origin',
                             body: JSON.stringify({ format: fmt, scope: 'customers_tab' }),
                           });
                           const data = (await resp.json().catch(() => ({}))) as {
@@ -2059,7 +2055,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'staff' && (
+          {tab === 'staff' && isMainAdmin && (
             <div className="space-y-6">
               <Suspense fallback={<AdminTabLoader />}>
                 <AdminTeamPanel onTeamUpdated={() => setVerifyNonce((n) => n + 1)} />
@@ -2220,13 +2216,11 @@ export const AdminDashboardPage: React.FC = () => {
                                   if (!activeUser) return;
                                   setStaffSecurityActionId(req.id);
                                   try {
-                                    const token = await activeUser.getIdToken();
+                                    const headers = await getOptionalAdminHeaders(true, false);
                                     const resp = await apiFetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
                                       method: 'POST',
-                                      headers: {
-                                        'Content-Type': 'application/json',
-                                        Authorization: `Bearer ${token}`,
-                                      },
+                                      headers,
+                                      credentials: 'same-origin',
                                       body: JSON.stringify({ decision: 'approved' }),
                                     });
                                     const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -2252,13 +2246,11 @@ export const AdminDashboardPage: React.FC = () => {
                                   if (!activeUser) return;
                                   setStaffSecurityActionId(req.id);
                                   try {
-                                    const token = await activeUser.getIdToken();
+                                    const headers = await getOptionalAdminHeaders(true, false);
                                     const resp = await apiFetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/decision`, {
                                       method: 'POST',
-                                      headers: {
-                                        'Content-Type': 'application/json',
-                                        Authorization: `Bearer ${token}`,
-                                      },
+                                      headers,
+                                      credentials: 'same-origin',
                                       body: JSON.stringify({ decision: 'rejected' }),
                                     });
                                     const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -2290,13 +2282,11 @@ export const AdminDashboardPage: React.FC = () => {
                                     if (!activeUser) return;
                                     setStaffSecurityActionId(req.id);
                                     try {
-                                      const token = await activeUser.getIdToken(true);
+                                      const headers = await getOptionalAdminHeaders(true, true);
                                       const resp = await apiFetch(`/api/admin/deletion-requests/${encodeURIComponent(req.id)}/execute`, {
                                         method: 'POST',
-                                        headers: {
-                                          'Content-Type': 'application/json',
-                                          Authorization: `Bearer ${token}`,
-                                        },
+                                        headers,
+                                        credentials: 'same-origin',
                                         body: JSON.stringify({}),
                                       });
                                       const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -2383,13 +2373,11 @@ export const AdminDashboardPage: React.FC = () => {
                                   if (!activeUser) return;
                                   setStaffSecurityActionId(alert.id);
                                   try {
-                                    const token = await activeUser.getIdToken();
+                                    const headers = await getOptionalAdminHeaders(true, false);
                                     const resp = await apiFetch(`/api/admin/security-alerts/${encodeURIComponent(alert.id)}/decision`, {
                                       method: 'POST',
-                                      headers: {
-                                        'Content-Type': 'application/json',
-                                        Authorization: `Bearer ${token}`,
-                                      },
+                                      headers,
+                                      credentials: 'same-origin',
                                       body: JSON.stringify({ status }),
                                     });
                                     if (resp.ok) {
@@ -2465,7 +2453,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'marketing' && (
+          {tab === 'marketing' && isMainAdmin && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <form
                 onSubmit={async (e) => {
@@ -2605,7 +2593,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'reviews' && (
+          {tab === 'reviews' && isMainAdmin && (
             <div className={`${cardCls} p-6 space-y-4`}>
               <div>
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
@@ -2663,7 +2651,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'content' && (
+          {tab === 'content' && isMainAdmin && (
             <div className="space-y-6">
               <form onSubmit={handleSaveCms} className={`${cardCls} p-6 space-y-4`}>
                 <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
@@ -2898,7 +2886,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'support' && (
+          {tab === 'support' && (isMainAdmin || hasAdminPermission('manageOrders')) && (
             <div className="space-y-8">
               <Suspense fallback={<AdminTabLoader />}>
                 <AdminSupportRequestsPanel
@@ -2972,7 +2960,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'finance' && (
+          {tab === 'finance' && isMainAdmin && (
             <div className="space-y-6">
               <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
                 {isUr ? 'مالیاتی حساب کتاب اور منافع و نقصان (P&L)' : 'Financial Accounting & P&L'}
@@ -3140,7 +3128,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'integrations' && (
+          {tab === 'integrations' && isMainAdmin && (
             <div className="space-y-6">
               <div className={`${cardCls} p-6 space-y-4 border-l-4 border-l-emerald-500`}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -3296,7 +3284,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {tab === 'audit' && (
+          {tab === 'audit' && isMainAdmin && (
             <div className="space-y-3">
               <h2 className="text-lg font-semibold text-[#1E242B] dark:text-white">
                 {isUr ? 'سیکیورٹی اور ایڈمن آڈٹ لاگز' : 'Security & Admin Audit Logs'}

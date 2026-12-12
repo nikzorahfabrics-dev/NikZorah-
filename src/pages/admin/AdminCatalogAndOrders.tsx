@@ -981,7 +981,11 @@ export const AdminProductsTab: React.FC<{
   onEditProduct,
   onAudit,
 }) => {
-  const { categories, user, showToast, language } = useApp();
+  const { categories, user, isMainAdmin, hasAdminPermission, showToast, language } = useApp();
+  const canAddProduct = isMainAdmin || hasAdminPermission('addProducts');
+  const canEditProduct = isMainAdmin || hasAdminPermission('editProducts');
+  const canEditStock = isMainAdmin || hasAdminPermission('editPricesAndStock');
+  const canDeleteProduct = isMainAdmin;
   const isUr = language === 'ur';
   const [aiEditingProduct, setAiEditingProduct] = useState<ProductDoc | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -1163,7 +1167,7 @@ export const AdminProductsTab: React.FC<{
               : 'Update stock inline, toggle visibility, or open any product in AI Product Manager to edit price, media, and specs.'}
           </p>
         </div>
-        {onAddNewProduct && (
+        {onAddNewProduct && canAddProduct && (
           <button
             type="button"
             onClick={onAddNewProduct}
@@ -1279,37 +1283,55 @@ export const AdminProductsTab: React.FC<{
                     {p.productCategory || p.categorySlug || '—'}
                   </td>
                   <td className="p-3.5">
-                    <input
-                      type="number"
-                      min={0}
-                      placeholder="Optional"
-                      value={stockVal}
-                      onChange={(e) =>
-                        setQuickEdits((prev) => ({
-                          ...prev,
-                          [p.id]: { ...prev[p.id], stockQuantity: e.target.value },
-                        }))
-                      }
-                      aria-label={`Stock quantity for ${p.nameEn || p.code || p.id}`}
-                      className="w-20 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
-                    />
+                    {canEditStock ? (
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Optional"
+                        value={stockVal}
+                        onChange={(e) =>
+                          setQuickEdits((prev) => ({
+                            ...prev,
+                            [p.id]: { ...prev[p.id], stockQuantity: e.target.value },
+                          }))
+                        }
+                        aria-label={`Stock quantity for ${p.nameEn || p.code || p.id}`}
+                        className="w-20 px-2 py-1 text-xs font-mono-tabular rounded-md border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117]"
+                      />
+                    ) : (
+                      <span className="font-mono-tabular text-xs text-[#64748B]">
+                        {stockVal || '—'}
+                      </span>
+                    )}
                   </td>
                   <td className="p-3.5">
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePublish(p)}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
-                        p.published
-                          ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
-                          : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-300'
-                      }`}
-                    >
-                      {p.published ? (isUr ? 'شائع شدہ' : 'Published') : isUr ? 'ڈرافٹ' : 'Draft'}
-                    </button>
+                    {canEditProduct ? (
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePublish(p)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          p.published
+                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300'
+                            : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-white/10 dark:text-gray-300'
+                        }`}
+                      >
+                        {p.published ? (isUr ? 'شائع شدہ' : 'Published') : isUr ? 'ڈرافٹ' : 'Draft'}
+                      </button>
+                    ) : (
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap ${
+                          p.published
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                            : 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300'
+                        }`}
+                      >
+                        {p.published ? (isUr ? 'شائع شدہ' : 'Published') : isUr ? 'ڈرافٹ' : 'Draft'}
+                      </span>
+                    )}
                   </td>
                   <td className="p-3.5">
                     <div className="flex items-center gap-3 whitespace-nowrap">
-                      {dirty && (
+                      {dirty && canEditStock && (
                         <button
                           type="button"
                           disabled={savingRowId === p.id}
@@ -1319,7 +1341,7 @@ export const AdminProductsTab: React.FC<{
                           {savingRowId === p.id ? (isUr ? 'محفوظ ہو رہا ہے...' : 'Saving...') : isUr ? 'محفوظ' : 'Save'}
                         </button>
                       )}
-                      {onEditProduct && (
+                      {onEditProduct && canEditProduct && (
                         <button
                           type="button"
                           onClick={() => onEditProduct(p)}
@@ -1328,32 +1350,36 @@ export const AdminProductsTab: React.FC<{
                           {isUr ? 'ترمیم' : 'Edit'}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setAiEditingProduct(p)}
-                        className="inline-flex items-center gap-1 text-[#F06A28] font-medium hover:underline"
-                        title={isUr ? 'AI پروڈکٹ ایڈیٹر کھولیں' : 'Open AI Product Editor'}
-                      >
-                        <Wand2 className="w-3.5 h-3.5" />
-                        <span>{isUr ? 'AI ترمیم' : 'AI Edit'}</span>
-                      </button>
-                      {confirmDeleteId === p.id ? (
+                      {canEditProduct && (
                         <button
                           type="button"
-                          onClick={() => setPendingDeleteProduct({ id: p.id, code: p.code || p.nameEn })}
-                          className="text-red-600 font-semibold inline-flex items-center gap-1"
+                          onClick={() => setAiEditingProduct(p)}
+                          className="inline-flex items-center gap-1 text-[#F06A28] font-medium hover:underline"
+                          title={isUr ? 'AI پروڈکٹ ایڈیٹر کھولیں' : 'Open AI Product Editor'}
                         >
-                          <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
+                          <Wand2 className="w-3.5 h-3.5" />
+                          <span>{isUr ? 'AI ترمیم' : 'AI Edit'}</span>
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(p.id)}
-                          className="text-red-500 hover:text-red-600"
-                          aria-label={`Delete ${p.code || p.nameEn}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                      )}
+                      {canDeleteProduct && (
+                        confirmDeleteId === p.id ? (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteProduct({ id: p.id, code: p.code || p.nameEn })}
+                            className="text-red-600 font-semibold inline-flex items-center gap-1"
+                          >
+                            <Check className="w-3.5 h-3.5" /> {isUr ? 'تصدیق' : 'Confirm'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(p.id)}
+                            className="text-red-500 hover:text-red-600"
+                            aria-label={`Delete ${p.code || p.nameEn}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )
                       )}
                     </div>
                   </td>
@@ -1370,7 +1396,7 @@ export const AdminProductsTab: React.FC<{
                           ? 'ابھی کوئی پروڈکٹ شامل نہیں کی گئی۔ AI پروڈکٹ مینیجر سے پہلی لسٹنگ تیار کریں۔'
                           : 'No products created yet. Let AI Product Manager prepare your first listing.'}
                       </p>
-                      {onAddNewProduct && (
+                      {onAddNewProduct && canAddProduct && (
                         <button
                           type="button"
                           onClick={onAddNewProduct}
@@ -1481,7 +1507,8 @@ export const AdminOrdersTab: React.FC<{
   searchQuery?: string;
   onAudit: (action: string, targetPath: string, summary: string) => void;
 }> = ({ orders, searchQuery = '', onAudit }) => {
-  const { user, showToast, publicSettings, language } = useApp();
+  const { user, isMainAdmin, hasAdminPermission, showToast, publicSettings, language } = useApp();
+  const canManageOrders = isMainAdmin || hasAdminPermission('manageOrders');
   const isUr = language === 'ur';
   const [trackingInputs, setTrackingInputs] = useState<Record<string, string>>({});
   const [courierInputs, setCourierInputs] = useState<Record<string, string>>({});
@@ -1615,7 +1642,7 @@ export const AdminOrdersTab: React.FC<{
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {o.orderStatus === 'Pending' && (
+                  {canManageOrders && o.orderStatus === 'Pending' && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1640,7 +1667,7 @@ export const AdminOrdersTab: React.FC<{
                       <span>{isUr ? 'COD آرڈر کنفرم کریں' : 'Confirm COD Order'}</span>
                     </button>
                   )}
-                  {o.paymentStatus !== 'Paid' && o.orderStatus !== 'Cancelled' && (
+                  {canManageOrders && o.paymentStatus !== 'Paid' && o.orderStatus !== 'Cancelled' && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1713,6 +1740,8 @@ export const AdminOrdersTab: React.FC<{
                 </div>
               )}
 
+              {canManageOrders && (
+              <>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
@@ -1913,6 +1942,15 @@ export const AdminOrdersTab: React.FC<{
                   </button>
                 </div>
               </div>
+              </>
+              )}
+              {!canManageOrders && (
+                <p className="text-[11px] text-[#64748B]">
+                  {isUr
+                    ? `آرڈر اسٹیٹس: ${o.orderStatus} · کوریئر: ${o.courier || 'Standard'} (صرف دیکھنے کی اجازت)`
+                    : `Order Status: ${o.orderStatus} · Courier: ${o.courier || 'Standard'} (Read-only permission)`}
+                </p>
+              )}
             </div>
           );
         })

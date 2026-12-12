@@ -18,6 +18,7 @@ import {
 import { authenticateVerifiedCustomerSession } from './customerAuthSecurity.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
 import { extractClientIp } from './securityMiddleware.js';
+import { recordCustomerActivity } from './customerActivityLog.js';
 
 function isTestRuntime(): boolean {
   return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
@@ -529,6 +530,16 @@ export async function handleCustomerOrderUpdate(req: Request, res: Response): Pr
     return;
   }
 
+  await recordCustomerActivity({
+    uid: auth.caller.uid,
+    email: auth.caller.email || undefined,
+    eventType: 'order_updated',
+    method: 'session',
+    orderNumber: String(fetched.doc.orderNumber || orderId),
+    summary: `Customer updated order ${String(fetched.doc.orderNumber || orderId)} before processing.`,
+    req,
+  });
+
   res.json({
     ok: true,
     orderId,
@@ -621,6 +632,16 @@ export async function handleCustomerOrderCancel(req: Request, res: Response): Pr
     });
     return;
   }
+
+  await recordCustomerActivity({
+    uid: auth.caller.uid,
+    email: auth.caller.email || undefined,
+    eventType: 'order_cancelled',
+    method: 'session',
+    orderNumber: String(fetched.doc.orderNumber || orderId),
+    summary: `Customer requested cancellation for order ${String(fetched.doc.orderNumber || orderId)}.`,
+    req,
+  });
 
   res.json({
     ok: true,
@@ -1182,6 +1203,18 @@ export async function handleCreateCustomerOrder(req: Request, res: Response): Pr
         error: result.error,
       });
       return;
+    }
+
+    if (!result.replayed) {
+      await recordCustomerActivity({
+        uid: auth.caller.uid,
+        email: auth.caller.email || undefined,
+        eventType: 'order_created',
+        method: 'session',
+        orderNumber: result.orderNumber,
+        summary: `Customer placed order ${result.orderNumber} (PKR ${result.total}).`,
+        req,
+      });
     }
 
     res.status(result.replayed ? 200 : 201).json(result);

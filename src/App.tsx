@@ -109,6 +109,7 @@ const AppShell: React.FC = () => {
 
             <Route path="/login" element={<AuthPage initialTab="login" />} />
             <Route path="/register" element={<AuthPage initialTab="register" />} />
+            <Route path="/reset-password" element={<AuthPage initialTab="reset" />} />
             <Route path="/otp" element={<Navigate to="/login" replace />} />
 
             <Route path="/account" element={<AccountPortalPage initialSection="profile" />} />

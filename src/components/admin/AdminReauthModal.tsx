@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import { AlertCircle, KeyRound, Loader2, ShieldAlert, X } from 'lucide-react';
 import { auth } from '../../lib/firebase';
+import { apiFetch } from '../../lib/apiClient';
 import { checkServerAdminRecentReauth } from '../../lib/adminSecurityClient';
 import { useApp } from '../../contexts/AppContext';
 
@@ -96,13 +97,46 @@ export const AdminReauthModal: React.FC<AdminReauthModalProps> = ({
   const handlePasswordReauth = async (e: React.FormEvent) => {
     e.preventDefault();
     const current = auth.currentUser || user;
-    if (!current || !current.email || !password) return;
+    if (!current || !password) return;
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const credential = EmailAuthProvider.credential(current.email, password);
-      await reauthenticateWithCredential(current, credential);
-      await verifyServerAndContinue();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (typeof current.getIdToken === 'function') {
+        try {
+          const token = await current.getIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        } catch {
+          // Cookie session fallback
+        }
+      }
+      const resp = await apiFetch('/api/admin/auth/reauth-password', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ password }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        reauthenticated?: boolean;
+        error?: string;
+      };
+      if (resp.ok && json.reauthenticated) {
+        showToast(isUr ? 'ایڈمن شناخت کی دوبارہ تصدیق ہو گئی۔' : 'Admin identity re-verified.', 'success');
+        await onVerified();
+        return;
+      }
+
+      if (hasPasswordProvider && current.email && typeof current.getIdToken === 'function') {
+        const credential = EmailAuthProvider.credential(current.email, password);
+        await reauthenticateWithCredential(current, credential);
+        await verifyServerAndContinue();
+        return;
+      }
+
+      setErrorMsg(
+        json.error ||
+          (isUr ? 'غلط ایڈمن پاس ورڈ۔ برائے مہربانی دوبارہ کوشش کریں۔' : 'Incorrect Admin password. Please try again.')
+      );
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code.includes('wrong-password') || code.includes('invalid-credential')) {
@@ -192,11 +226,13 @@ export const AdminReauthModal: React.FC<AdminReauthModalProps> = ({
               </div>
             )}
 
-            {(hasPasswordProvider || !hasGoogleProvider) && activeUser?.email && (
+            {activeUser && (
               <form onSubmit={handlePasswordReauth} className="space-y-3">
                 <div>
                   <label className="text-[11px] font-medium text-[#64748B] block mb-1">
-                    {isUr ? 'ایڈمن پاس ورڈ درج کریں' : `Confirm password for ${activeUser.email}`}
+                    {isUr
+                      ? 'ایڈمن پاس ورڈ درج کریں'
+                      : `Confirm Admin password${activeUser.email ? ` for ${activeUser.email}` : ''}`}
                   </label>
                   <div className="relative">
                     <KeyRound className="w-3.5 h-3.5 text-[#64748B] absolute start-3 top-2.5" />

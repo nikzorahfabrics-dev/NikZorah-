@@ -21,6 +21,7 @@ import {
   handleRegenerateDescriptions,
   handleRetryAiProductJob,
   handleTranslateMissingFields,
+  requireMainAdminCaller,
   revokeAdminSession,
   verifyFirebaseIdToken,
   verifyProductAdminCaller,
@@ -30,7 +31,34 @@ import {
   handleDecideAdminRequest,
   handleGetAdminTeam,
   handleRemoveSecondaryAdmin,
+  handleToggleSecondaryAdminPause,
+  handleUpdateSecondaryAdminPermissions,
 } from './adminTeam.js';
+import {
+  handleAdminEstablishSession,
+  handleAdminGoogleLogin,
+  handleAdminLogoutAllSessions,
+  handleAdminPasswordLogin,
+  handleAdminRenewSession,
+  handleAdminVerifyReauthPassword,
+  handleMainAdminListAdminSessions,
+  handleMainAdminRevokeAdminSession,
+  handleMainAdminSetSeparatePassword,
+} from './adminAuthService.js';
+import { clearAdminSessionCookie } from './adminSessionToken.js';
+import {
+  handleCustomerConfirmPasswordReset,
+  handleCustomerForgotPassword,
+  handleCustomerLogin,
+  handleCustomerLogoutAllSessions,
+  handleCustomerPasswordResetComplete,
+  handleCustomerRenewSession,
+  handleCustomerSignup,
+  handleCustomerSyncGoogleProfile,
+  handleCustomerUpdateProfile,
+  handleGetSelfCustomerActivityLogs,
+} from './customerAccountFlows.js';
+import { handleAdminListCustomerActivityLogs } from './customerActivityLog.js';
 import { validateAuthoritativeCheckout } from './checkoutSecurity.js';
 import {
   createAppCheckMiddleware,
@@ -1120,16 +1148,12 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     }
   });
 
-  // Four-Admin Session Verification (1 Main Admin + up to 3 Secondary Admins)
+  // Admin Session Verification & Persistent Session Lifecycle (1 Main Admin + up to 3 Secondary Admins)
   app.get('/api/admin/auth/verify', async (req: Request, res: Response) => {
     const authResult = await authenticateProductAdmin(req);
     if ('status' in authResult) {
-      if (authResult.code === 'ADMIN_EMAIL_REQUIRED') {
-        recordSuspiciousAdminSignal({
-          alertType: authResult.code.toLowerCase(),
-          severity: 'medium',
-          summary: `Blocked Admin verification attempt (${authResult.code}).`,
-        });
+      if (authResult.status === 401 || authResult.code === 'ADMIN_SESSION_REVOKED' || authResult.code === 'ADMIN_ACCESS_PAUSED') {
+        clearAdminSessionCookie(req, res);
       }
       res.status(authResult.status).json({
         authorized: false,
@@ -1144,6 +1168,8 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       authorized: true,
       role: authResult.caller.adminRole || (isMainAdmin ? 'main_admin' : 'secondary_admin'),
       isMainAdmin,
+      permissions: authResult.caller.adminPermissions,
+      persistent: Boolean(authResult.caller.adminSessionId),
       maxAdmins: MAX_ADMINS,
       maxSecondaryAdmins: MAX_SECONDARY_ADMINS,
       uid: authResult.caller.uid,
@@ -1158,9 +1184,17 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
     });
   });
 
+  app.post('/api/admin/auth/login', authLimiter, (req: Request, res: Response) => handleAdminPasswordLogin(req, res));
+  app.post('/api/admin/auth/google', authLimiter, (req: Request, res: Response) => handleAdminGoogleLogin(req, res));
+  app.post('/api/admin/auth/session/establish', authLimiter, handleAdminEstablishSession);
+  app.post('/api/admin/auth/session/renew', authLimiter, handleAdminRenewSession);
+  app.post('/api/admin/auth/logout-all', authLimiter, (req: Request, res: Response) => handleAdminLogoutAllSessions(req, res));
+  app.post('/api/admin/auth/reauth-password', authLimiter, handleAdminVerifyReauthPassword);
+
   app.post('/api/admin/auth/logout', authLimiter, async (req: Request, res: Response) => {
     const authResult = await authenticateProductAdmin(req);
     if ('status' in authResult) {
+      clearAdminSessionCookie(req, res);
       res.status(authResult.status).json({
         ok: false,
         code: authResult.code,
@@ -1169,6 +1203,7 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
       return;
     }
     const { revokedAtSec } = await revokeAdminSession(authResult.caller);
+    clearAdminSessionCookie(req, res);
     clearCustomerSessionCookie(req, res);
     defaultSecurityMonitoring.recordLog({
       eventType: 'admin_logout',
@@ -1237,28 +1272,38 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/admin/deletion-requests/:requestId/execute', handleMainAdminExecuteDeletionRequest);
   app.post('/api/admin/customers/export', handleAdminExportCustomers);
 
-  // Customer Password Lockout, Session Establishment & Session Management
+  // Customer Signup, Unified Email/Phone Login, Email Recovery, Persistent Session & Activity Logs
+  app.post('/api/customer/auth/signup', authLimiter, (req: Request, res: Response) => handleCustomerSignup(req, res));
+  app.post('/api/customer/auth/login', authLimiter, (req: Request, res: Response) => handleCustomerLogin(req, res));
+  app.post('/api/customer/auth/forgot-password', recoveryLimiter, (req: Request, res: Response) => handleCustomerForgotPassword(req, res));
+  app.post('/api/customer/auth/reset-password/confirm', recoveryLimiter, (req: Request, res: Response) => handleCustomerConfirmPasswordReset(req, res));
+  app.post('/api/customer/auth/password-reset-complete', recoveryLimiter, (req: Request, res: Response) => handleCustomerPasswordResetComplete(req, res));
   app.post('/api/customer/auth/password/check-lockout', authLimiter, handleCustomerCheckPasswordLockout);
   app.post('/api/customer/auth/password/record-failure', authLimiter, handleCustomerRecordPasswordFailure);
   app.post('/api/customer/auth/password/reset-lockout', authLimiter, handleCustomerResetLockout);
   app.post('/api/customer/auth/session/establish', authLimiter, handleCustomerEstablishSession);
-  app.get('/api/customer/auth/session', authLimiter, handleCustomerGetSession);
+  app.post('/api/customer/auth/session/renew', authLimiter, (req: Request, res: Response) => handleCustomerRenewSession(req, res));
+  app.get('/api/customer/auth/session', authLimiter, (req: Request, res: Response) => handleCustomerGetSession(req, res));
   app.post('/api/customer/auth/logout', handleCustomerLogout);
   app.post('/api/customer/auth/session/logout', handleCustomerLogout);
+  app.post('/api/customer/auth/logout-all', authLimiter, (req: Request, res: Response) => handleCustomerLogoutAllSessions(req, res));
+  app.post('/api/customer/profile', authLimiter, (req: Request, res: Response) => handleCustomerUpdateProfile(req, res));
+  app.post('/api/customer/profile/sync-google', authLimiter, (req: Request, res: Response) => handleCustomerSyncGoogleProfile(req, res));
+  app.get('/api/customer/activity', authLimiter, (req: Request, res: Response) => handleGetSelfCustomerActivityLogs(req, res));
 
   // Retired OTP HTTP endpoints (passwordless / wrong-password lockout & Firebase verification only)
   app.post('/api/customer/auth/challenge/start', otpLimiter, (_req: Request, res: Response) => {
     res.status(410).json({
       ok: false,
       code: 'OTP_FLOW_RETIRED',
-      error: 'OTP challenge endpoints have been retired. Sign in with Email+Password or Google.',
+      error: 'OTP challenge endpoints have been retired. Sign in with Email+Password, Phone+Password, or Google.',
     });
   });
   app.post('/api/customer/auth/challenge/verify', otpLimiter, (_req: Request, res: Response) => {
     res.status(410).json({
       ok: false,
       code: 'OTP_FLOW_RETIRED',
-      error: 'OTP challenge endpoints have been retired. Sign in with Email+Password or Google.',
+      error: 'OTP challenge endpoints have been retired. Sign in with Email+Password, Phone+Password, or Google.',
     });
   });
 
@@ -1270,11 +1315,21 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   app.post('/api/orders/:orderId/customer-update', requireFeatureEnabled('orderCustomerMutations'), checkoutLimiter, handleCustomerOrderUpdate);
   app.post('/api/orders/:orderId/customer-cancel', requireFeatureEnabled('orderCustomerMutations'), checkoutLimiter, handleCustomerOrderCancel);
 
-  // Four-Admin Team Governance Routes
+  // Four-Admin Team Governance, Separate Passwords, Permissions & Session Control Routes
   app.get('/api/admin/team', handleGetAdminTeam);
   app.post('/api/admin/team/requests', handleCreateAdminRequest);
   app.post('/api/admin/team/requests/:requestId/decision', handleDecideAdminRequest);
   app.post('/api/admin/team/members/remove', handleRemoveSecondaryAdmin);
+  app.post('/api/admin/team/permissions', handleUpdateSecondaryAdminPermissions);
+  app.post('/api/admin/team/pause', handleToggleSecondaryAdminPause);
+  app.post('/api/admin/team/admin-password', authLimiter, (req: Request, res: Response) => handleMainAdminSetSeparatePassword(req, res));
+  app.get('/api/admin/team/sessions', handleMainAdminListAdminSessions);
+  app.post('/api/admin/team/sessions/revoke', (req: Request, res: Response) => handleMainAdminRevokeAdminSession(req, res));
+  app.get('/api/admin/customer-activity', async (req: Request, res: Response) => {
+    const caller = await requireMainAdminCaller(req, res);
+    if (!caller) return;
+    await handleAdminListCustomerActivityLogs(req, res);
+  });
 
   // Server-Side Authenticated Admin Product Management Routes
   app.get('/api/admin/products/diagnostics', handleGetAdminProductDiagnostics);

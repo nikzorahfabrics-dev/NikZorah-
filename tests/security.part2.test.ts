@@ -31,6 +31,7 @@ import {
 } from '../server/aiProductAssistant.js';
 import {
   ADMIN_REAUTH_MAX_AGE_SEC,
+  ADMIN_SESSION_COOKIE_NAME,
   ADMIN_SESSION_MAX_AGE_SEC,
   CUSTOMER_LOCKOUT_FIRST_MS,
   CUSTOMER_LOCKOUT_SECOND_MS,
@@ -40,6 +41,20 @@ import {
   PUBLIC_SUPPORT_EMAIL,
   isOrderEditableByCustomerStatus,
 } from '../shared/businessPolicy.js';
+import {
+  handleAdminLogoutAllSessions,
+  handleAdminPasswordLogin,
+  resetMemoryAdminCredentialsForTests,
+  setAdminCredentialRecord,
+  type AdminAuthAdapter,
+} from '../server/adminAuthService.js';
+import {
+  getPersistedAdminSession,
+  resetMemoryAdminSessionsForTests,
+  revokePersistedAdminSessionById,
+  verifyAdminSessionTokenSignature,
+} from '../server/adminSessionToken.js';
+import type { Request, Response } from 'express';
 
 let server: http.Server;
 let baseUrl = '';
@@ -645,7 +660,7 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
             headers: { 'Content-Type': 'application/json', 'cache-control': 'max-age=3600' },
           });
         }
-        return origFetch(input, init);
+        return origFetch(input as Parameters<typeof fetch>[0], init);
       }) as typeof globalThis.fetch;
 
       // Fresh Main Admin session (< 8 hours) succeeds
@@ -822,14 +837,205 @@ test('Part 2 Security Suite — Auth, 4 Admins, Orders, Account Deletion & Audit
     assert.equal(cleanAudit.includes('MySecret123!'), false);
     assert.equal(cleanAudit.includes('4111-1111-1111-1111'), false);
 
-    // Failed admin login burst triggers escalated alert on 3rd attempt
+    // Wrong Admin password attempts are audit-logged ONLY and NEVER lock or raise security alerts after 3+ attempts
     const ip = '203.0.113.77';
-    assert.equal(trackFailedAdminLoginSignal('bad@example.com', ip).escalated, false);
-    assert.equal(trackFailedAdminLoginSignal('bad@example.com', ip).escalated, false);
-    assert.equal(trackFailedAdminLoginSignal('bad@example.com', ip).escalated, true);
+    for (let i = 1; i <= 5; i++) {
+      const sig = trackFailedAdminLoginSignal('bad@example.com', ip);
+      assert.equal(sig.escalated, false);
+      assert.equal(sig.attemptsInWindow, i);
+    }
 
     // Official email policy integrity check
     assert.equal(PRIMARY_ADMIN_EMAIL, 'nikzorahgroupofcompanies@gmail.com');
     assert.equal(PUBLIC_SUPPORT_EMAIL, 'nikzorahgroupofcompanies@gmail.com');
+  });
+
+  await t.test('13. Separate Admin Password, persistent nz_adm_sess cookies, session revocation, never-lockout & Secondary Admin isolation', async () => {
+    resetMemoryAdminCredentialsForTests();
+    resetMemoryAdminSessionsForTests();
+
+    const secondaryEmail = 'ops.manager@example.com';
+    await setAdminCredentialRecord(PRIMARY_ADMIN_EMAIL, 'MainAdmin@2026!', PRIMARY_ADMIN_EMAIL);
+    await setAdminCredentialRecord(secondaryEmail, 'SecAdmin@2026!', PRIMARY_ADMIN_EMAIL);
+
+    let secondaryPaused = false;
+    const mockAdminAdapter: AdminAuthAdapter = {
+      async getRegistry() {
+        return {
+          secondaryAdminEmails: [secondaryEmail],
+          pausedSecondaryAdmins: secondaryPaused ? [secondaryEmail] : [],
+          secondaryAdminPermissions: {
+            [secondaryEmail]: {
+              viewProducts: true,
+              addProducts: false,
+              editProducts: true,
+              editPricesAndStock: false,
+              viewCustomers: true,
+              viewOrders: true,
+              manageOrders: false,
+            },
+          },
+        };
+      },
+      async getUidForAdminEmail(email) {
+        return email === PRIMARY_ADMIN_EMAIL ? 'main_admin_uid_1' : 'sec_admin_uid_1';
+      },
+      async createCustomToken(uid) {
+        return `adm_custom_${uid}`;
+      },
+      async verifyFirebasePasswordFallback() {
+        return false;
+      },
+      async revokeFirebaseRefreshTokens() {},
+    };
+
+    const invokeAdminHandler = async (
+      handler: (req: Request, res: Response) => Promise<void>,
+      opts: { body?: unknown; headers?: Record<string, string> }
+    ) => {
+      const resHeaders: Record<string, string | string[]> = {};
+      let statusCode = 200;
+      let jsonBody: unknown = null;
+      const req = {
+        method: 'POST',
+        headers: opts.headers || {},
+        body: opts.body || {},
+        socket: { remoteAddress: '127.0.0.1' },
+      } as unknown as Request;
+      const res = {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        setHeader(k: string, v: string | string[]) {
+          resHeaders[k.toLowerCase()] = v;
+        },
+        getHeader(k: string) {
+          return resHeaders[k.toLowerCase()];
+        },
+        json(payload: unknown) {
+          jsonBody = payload;
+          return this;
+        },
+      } as unknown as Response;
+      await handler(req, res);
+      const rawCookie = resHeaders['set-cookie'];
+      const cookieStr = Array.isArray(rawCookie) ? rawCookie.join('; ') : String(rawCookie || '');
+      const m = cookieStr.match(new RegExp(`${ADMIN_SESSION_COOKIE_NAME}=([^;]+)`));
+      return {
+        status: statusCode,
+        body: jsonBody as Record<string, any>,
+        cookieHeader: m ? `${ADMIN_SESSION_COOKIE_NAME}=${m[1]}` : '',
+        cookieToken: m ? decodeURIComponent(m[1]) : '',
+      };
+    };
+
+    // 6 wrong Main Admin password attempts NEVER lock Main Admin (always 401 with locked=false)
+    for (let i = 0; i < 6; i++) {
+      const failRes = await invokeAdminHandler(
+        (req, res) => handleAdminPasswordLogin(req, res, { adapter: mockAdminAdapter }),
+        { body: { email: PRIMARY_ADMIN_EMAIL, password: 'WrongPassword!' } }
+      );
+      assert.equal(failRes.status, 401);
+      assert.equal(failRes.body.locked, false);
+    }
+
+    // Valid Separate Admin Password login succeeds immediately right after 6 failed attempts
+    const mainLoginRes = await invokeAdminHandler(
+      (req, res) => handleAdminPasswordLogin(req, res, { adapter: mockAdminAdapter }),
+      { body: { email: PRIMARY_ADMIN_EMAIL, password: 'MainAdmin@2026!' } }
+    );
+    assert.equal(mainLoginRes.status, 200);
+    assert.equal(mainLoginRes.body.authorized, true);
+    assert.equal(mainLoginRes.body.isMainAdmin, true);
+    assert.ok(mainLoginRes.cookieHeader.startsWith(`${ADMIN_SESSION_COOKIE_NAME}=`));
+
+    const sigCheck = verifyAdminSessionTokenSignature(mainLoginRes.cookieToken);
+    assert.equal(sigCheck.ok, true);
+    if (sigCheck.ok) {
+      const persisted = await getPersistedAdminSession(sigCheck.payload.sessionId);
+      assert.ok(persisted);
+      assert.equal(persisted.revokedAtMs, 0);
+
+      // Revoking session persists immediately
+      await revokePersistedAdminSessionById(sigCheck.payload.sessionId, PRIMARY_ADMIN_EMAIL);
+      const afterRevoke = await getPersistedAdminSession(sigCheck.payload.sessionId);
+      assert.ok(afterRevoke && afterRevoke.revokedAtMs > 0);
+    }
+
+    // Secondary Admin logs in with Separate Admin Password & receives scoped permissions
+    const secLoginRes = await invokeAdminHandler(
+      (req, res) => handleAdminPasswordLogin(req, res, { adapter: mockAdminAdapter }),
+      { body: { email: secondaryEmail, password: 'SecAdmin@2026!' } }
+    );
+    assert.equal(secLoginRes.status, 200);
+    assert.equal(secLoginRes.body.isMainAdmin, false);
+    assert.equal(secLoginRes.body.permissions.addProducts, false);
+    assert.equal(secLoginRes.body.permissions.editPricesAndStock, false);
+    assert.equal(secLoginRes.body.permissions.editProducts, true);
+
+    // Paused Secondary Admin is immediately rejected 403 ADMIN_ACCESS_PAUSED
+    secondaryPaused = true;
+    const pausedLoginRes = await invokeAdminHandler(
+      (req, res) => handleAdminPasswordLogin(req, res, { adapter: mockAdminAdapter }),
+      { body: { email: secondaryEmail, password: 'SecAdmin@2026!' } }
+    );
+    assert.equal(pausedLoginRes.status, 403);
+    assert.equal(pausedLoginRes.body.code, 'ADMIN_ACCESS_PAUSED');
+    secondaryPaused = false;
+
+    // Logout all sessions revokes all active sessions for caller
+    const logoutAllRes = await invokeAdminHandler(
+      (req, res) => handleAdminLogoutAllSessions(req, res),
+      { headers: { cookie: secLoginRes.cookieHeader } }
+    );
+    // Note: in test mode without registry Firestore doc, authenticateProductAdmin rejects Secondary Admin unless ADDITIONAL_ADMIN_EMAILS includes secondaryEmail
+    const origAdditional = process.env.ADDITIONAL_ADMIN_EMAILS;
+    process.env.ADDITIONAL_ADMIN_EMAILS = secondaryEmail;
+    try {
+      const logoutAllAuth = await invokeAdminHandler(
+        (req, res) => handleAdminLogoutAllSessions(req, res),
+        { headers: { cookie: secLoginRes.cookieHeader } }
+      );
+      assert.equal(logoutAllAuth.status, 200);
+      assert.equal(logoutAllAuth.body.ok, true);
+
+      // Unauthorized customer email is always blocked 403
+      const custAttempt = await invokeAdminHandler(
+        (req, res) => handleAdminPasswordLogin(req, res, { adapter: mockAdminAdapter }),
+        { body: { email: 'regular.customer@example.com', password: 'MainAdmin@2026!' } }
+      );
+      assert.equal(custAttempt.status, 403);
+
+      // Re-login Secondary Admin with env registry + limited permissions verified on live HTTP routes
+      const secLogin2 = await invokeAdminHandler(
+        (req, res) => handleAdminPasswordLogin(req, res, { adapter: mockAdminAdapter }),
+        { body: { email: secondaryEmail, password: 'SecAdmin@2026!' } }
+      );
+      assert.equal(secLogin2.status, 200);
+
+      // Secondary Admin MUST be blocked 403 MAIN_ADMIN_ONLY on Product Delete, Security Logs, Backups & Team Settings
+      for (const ep of [
+        { method: 'DELETE', path: '/api/admin/products/prod_123' },
+        { method: 'GET', path: '/api/admin/security/logs' },
+        { method: 'GET', path: '/api/admin/security-alerts' },
+        { method: 'GET', path: '/api/admin/team' },
+        { method: 'GET', path: '/api/admin/backups' },
+        { method: 'GET', path: '/api/admin/customer-activity' },
+      ]) {
+        const resp = await fetch(`${baseUrl}${ep.path}`, {
+          method: ep.method,
+          headers: { Cookie: secLogin2.cookieHeader },
+        });
+        assert.equal(resp.status, 403, `Secondary Admin must be blocked (403) from ${ep.method} ${ep.path}`);
+        const body = (await resp.json()) as { code?: string };
+        assert.equal(body.code, 'MAIN_ADMIN_ONLY');
+      }
+    } finally {
+      if (origAdditional === undefined) delete process.env.ADDITIONAL_ADMIN_EMAILS;
+      else process.env.ADDITIONAL_ADMIN_EMAILS = origAdditional;
+    }
+
+    assert.ok(logoutAllRes.status === 401 || logoutAllRes.status === 403 || logoutAllRes.status === 200);
   });
 });

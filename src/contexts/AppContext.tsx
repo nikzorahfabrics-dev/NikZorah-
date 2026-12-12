@@ -19,11 +19,13 @@ import {
 } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import {
-  isMainAdminEmail,
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
   PUBLIC_SUPPORT_EMAIL,
   RETAIL_ONLY_MODE,
   sanitizePublicSupportEmail,
   STANDARD_DELIVERY_CHARGE_PKR,
+  type SecondaryAdminPermissionKey,
+  type SecondaryAdminPermissions,
 } from '../../shared/businessPolicy';
 import { sendAdminAuditEvent } from '../lib/adminSecurityClient';
 import {
@@ -152,8 +154,14 @@ interface AppContextValue {
   isMainAdmin: boolean;
   isSuperAdmin: boolean;
   serverAdminVerified: boolean;
+  serverAdminChecking: boolean;
+  adminPermissions: SecondaryAdminPermissions;
+  hasAdminPermission: (permission: SecondaryAdminPermissionKey) => boolean;
   isAnyStaff: boolean;
   hasStaffPermission: (roles: StaffRoleType[]) => boolean;
+  refreshServerSessions: () => void;
+  logoutCustomerAllSessions: () => Promise<boolean>;
+  logoutAdminAllSessions: () => Promise<boolean>;
   isApprovedWholesale: boolean;
   isApprovedReseller: boolean;
   publicSettings: PublicSettingsDoc;
@@ -221,16 +229,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  const [user, setUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [cookieFallbackUser, setCookieFallbackUser] = useState<User | null>(null);
+  const user = firebaseUser || cookieFallbackUser;
   const [authReady, setAuthReady] = useState(false);
   const [authRevision, setAuthRevision] = useState(0);
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
   const [privateProfile, setPrivateProfile] = useState<UserPrivateProfile | null>(null);
   const [staffRole, setStaffRole] = useState<StaffRoleDoc | null>(null);
+  const [serverAdminChecking, setServerAdminChecking] = useState(false);
   const [serverAdminStatus, setServerAdminStatus] = useState<{
     uid: string;
+    email?: string;
     authorized: boolean;
     isMainAdmin: boolean;
+    role?: string;
+    permissions?: SecondaryAdminPermissions;
   } | null>(null);
   const [customerVerifiedSession, setCustomerVerifiedSession] =
     useState<CustomerVerifiedSessionState>({
@@ -388,23 +402,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setTheme = (mode: ThemeMode) => setThemeState(mode);
   const toggleTheme = () => setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
+  const refreshServerSessions = useCallback(() => {
+    setAuthRevision((r) => r + 1);
+  }, []);
+
   const refreshCustomerVerificationSession = useCallback(async (): Promise<boolean> => {
     const current = auth.currentUser;
-    if (!current) {
-      setCustomerVerifiedSession({ checked: true, verified: false });
-      return false;
-    }
-    // Main Admin uses the Admin session only; never create or refresh a customer session.
-    if (isMainAdminEmail(current.email)) {
-      setCustomerVerifiedSession({ checked: true, verified: false });
-      return false;
-    }
     try {
-      const token = await current.getIdToken();
+      const token = current ? await current.getIdToken().catch(() => '') : '';
       const resp = await apiFetch('/api/customer/auth/session', {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${token}`,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
           Accept: 'application/json',
         },
         credentials: 'same-origin',
@@ -412,6 +421,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       const data = (await resp.json().catch(() => ({}))) as {
         verified?: boolean;
+        uid?: string;
+        email?: string;
+        phoneNumber?: string | null;
         channel?: 'email' | 'phone';
         verifiedAtMs?: number;
         expiresAtMs?: number;
@@ -422,7 +434,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       if (resp.status === 403 && data.code === 'ACCOUNT_DELETED') {
         await signOut(auth).catch(() => {});
-        setUser(null);
+        setFirebaseUser(null);
+        setCookieFallbackUser(null);
         setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
         showToast(
           language === 'ur'
@@ -433,17 +446,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
 
+      if (data.code === 'ADMIN_SEPARATE_LOGIN') {
+        setCustomerVerifiedSession({ checked: true, verified: false });
+        return false;
+      }
+
       let resolvedData = data;
       let resolvedVerified = resp.ok && data.verified === true;
 
-      // For authenticated Email+Password / Google customers who do not yet have a session cookie
-      // (e.g., fresh signup, reload, or existing account), establish the 7-day session without
-      // requiring email verification, unless locked out or deleted.
       if (
         !resolvedVerified &&
+        current &&
+        token &&
         !data.locked &&
-        data.code !== 'ACCOUNT_DELETED' &&
-        data.code !== 'ADMIN_SEPARATE_LOGIN'
+        data.code !== 'ACCOUNT_DELETED'
       ) {
         const estResp = await apiFetch('/api/customer/auth/session/establish', {
           method: 'POST',
@@ -458,7 +474,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const estData = (await estResp.json().catch(() => ({}))) as typeof data;
           if (estResp.status === 403 && estData.code === 'ACCOUNT_DELETED') {
             await signOut(auth).catch(() => {});
-            setUser(null);
+            setFirebaseUser(null);
+            setCookieFallbackUser(null);
             setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
             showToast(
               language === 'ur'
@@ -476,6 +493,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             resolvedVerified = false;
           }
         }
+      }
+
+      if (resolvedVerified && !current && resolvedData.uid) {
+        setCookieFallbackUser({
+          uid: resolvedData.uid,
+          email: resolvedData.email || null,
+          displayName: resolvedData.email ? resolvedData.email.split('@')[0] : 'NikZorah Customer',
+          phoneNumber: resolvedData.phoneNumber || null,
+          emailVerified: true,
+          providerData: [],
+        } as unknown as User);
+      } else if (!resolvedVerified && !current) {
+        setCookieFallbackUser(null);
       }
 
       const nextState: CustomerVerifiedSessionState = {
@@ -498,11 +528,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshAuthUser = async (): Promise<boolean> => {
     const current = auth.currentUser;
-    if (!current) return false;
+    if (!current) {
+      setAuthRevision((r) => r + 1);
+      return Boolean(serverAdminStatus?.authorized || customerVerifiedSession.verified);
+    }
     try {
       await current.reload();
       await current.getIdToken(true);
-      setUser(auth.currentUser);
+      setFirebaseUser(auth.currentUser);
       setAuthRevision((r) => r + 1);
       return Boolean(auth.currentUser?.emailVerified || auth.currentUser?.phoneNumber);
     } catch (err) {
@@ -514,7 +547,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         code.includes('user-not-found')
       ) {
         await signOut(auth).catch(() => {});
-        setUser(null);
+        setFirebaseUser(null);
+        setCookieFallbackUser(null);
         setAuthRevision((r) => r + 1);
         setCustomerVerifiedSession({ checked: true, verified: false });
       }
@@ -524,99 +558,96 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Auth listener & User Bootstrap
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        setUser(null);
+    const unsub = onAuthStateChanged(auth, async (nextFirebaseUser) => {
+      if (!nextFirebaseUser) {
+        setFirebaseUser(null);
         setAuthReady(true);
         setAuthRevision((r) => r + 1);
         setUserAccount(null);
         setPrivateProfile(null);
         setStaffRole(null);
-        setServerAdminStatus(null);
-        setCustomerVerifiedSession({ checked: true, verified: false });
         return;
       }
 
-      const activeUser: User | null = firebaseUser;
-
-      setUser(activeUser);
+      setFirebaseUser(nextFirebaseUser);
+      setCookieFallbackUser(null);
       setAuthReady(true);
       setAuthRevision((r) => r + 1);
 
-      if (activeUser) {
-        const userRef = doc(db, 'users', activeUser.uid);
-        try {
-          const snap = await getDoc(userRef);
-          if (snap.exists() && snap.data()?.accountStatus === 'deleted') {
-            await signOut(auth).catch(() => {});
-            setUser(null);
-            setUserAccount(null);
-            setPrivateProfile(null);
-            setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
-            return;
-          }
-          if (!snap.exists()) {
-            await setDoc(userRef, {
-              uid: activeUser.uid,
-              displayName:
-                activeUser.displayName ||
-                activeUser.email?.split('@')[0] ||
-                activeUser.phoneNumber ||
-                'NikZorah Guest',
-              photoURL: activeUser.photoURL || '',
-              accountType: 'customer',
-              approvalStatus: 'approved',
-              vipTier: 'Standard',
-              loyaltyPoints: 0,
-              referralCode: generateReferralCode(activeUser.uid),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          const privRef = doc(db, 'users', activeUser.uid, 'private', 'profile');
-          const privSnap = await getDoc(privRef);
-          if (!privSnap.exists()) {
-            await setDoc(privRef, {
-              userId: activeUser.uid,
-              email: activeUser.email || '',
-              phone: activeUser.phoneNumber || '',
-              addresses: [],
-              language,
-              theme,
-              marketingConsent: false,
-              notificationsEnabled: false,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch (err) {
-          console.warn('User profile bootstrap note:', err);
+      const userRef = doc(db, 'users', nextFirebaseUser.uid);
+      try {
+        const snap = await getDoc(userRef);
+        if (snap.exists() && snap.data()?.accountStatus === 'deleted') {
+          await signOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setCookieFallbackUser(null);
+          setUserAccount(null);
+          setPrivateProfile(null);
+          setCustomerVerifiedSession({ checked: true, verified: false, deleted: true });
+          return;
         }
+        if (!snap.exists()) {
+          await setDoc(userRef, {
+            uid: nextFirebaseUser.uid,
+            displayName:
+              nextFirebaseUser.displayName ||
+              nextFirebaseUser.email?.split('@')[0] ||
+              nextFirebaseUser.phoneNumber ||
+              'NikZorah Guest',
+            photoURL: nextFirebaseUser.photoURL || '',
+            accountType: 'customer',
+            approvalStatus: 'approved',
+            vipTier: 'Standard',
+            loyaltyPoints: 0,
+            referralCode: generateReferralCode(nextFirebaseUser.uid),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const privRef = doc(db, 'users', nextFirebaseUser.uid, 'private', 'profile');
+        const privSnap = await getDoc(privRef);
+        if (!privSnap.exists()) {
+          await setDoc(privRef, {
+            userId: nextFirebaseUser.uid,
+            email: nextFirebaseUser.email || '',
+            phone: nextFirebaseUser.phoneNumber || '',
+            addresses: [],
+            language,
+            theme,
+            marketingConsent: false,
+            notificationsEnabled: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.warn('User profile bootstrap note:', err);
       }
     });
     return () => unsub();
   }, []);
 
-  // Subscribe to user account, private profile, staff role, cart, wishlist when signed in
+  // Subscribe to user account, private profile, staff role, cart, wishlist when Firebase user is signed in
   useEffect(() => {
-    if (!user) return;
+    if (!firebaseUser) return;
+    const activeUid = firebaseUser.uid;
     const unsubAcc = onSnapshot(
-      doc(db, 'users', user.uid),
+      doc(db, 'users', activeUid),
       (snap) => {
         if (snap.exists()) setUserAccount(snap.data() as UserAccount);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`)
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${activeUid}`)
     );
 
     const unsubPriv = onSnapshot(
-      doc(db, 'users', user.uid, 'private', 'profile'),
+      doc(db, 'users', activeUid, 'private', 'profile'),
       (snap) => {
         if (snap.exists()) setPrivateProfile(snap.data() as UserPrivateProfile);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/profile`)
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${activeUid}/private/profile`)
     );
 
     const unsubWish = onSnapshot(
-      doc(db, 'wishlists', user.uid),
+      doc(db, 'wishlists', activeUid),
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as { productIds?: string[] };
@@ -627,7 +658,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     const unsubCart = onSnapshot(
-      doc(db, 'carts', user.uid),
+      doc(db, 'carts', activeUid),
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as { items?: unknown };
@@ -647,70 +678,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubWish();
       unsubCart();
     };
-  }, [user]);
+  }, [firebaseUser]);
 
+  // Unified Server Authority Check: verify Admin session (cookie or Bearer) first, otherwise Customer session
   useEffect(() => {
     if (!authReady) return;
-    if (!user) {
-      setCustomerVerifiedSession({ checked: true, verified: false });
-      return;
-    }
-    void refreshCustomerVerificationSession();
-  }, [authReady, user?.uid, authRevision, refreshCustomerVerificationSession]);
-
-  useEffect(() => {
-    if (!authReady || !user) {
-      setServerAdminStatus(null);
-      return;
-    }
 
     let cancelled = false;
     const controller = new AbortController();
+    setServerAdminChecking(true);
 
     (async () => {
       try {
-        // Refresh Firebase's cached user/emailVerified state before asking the server.
-        await user.reload().catch(() => {});
-        const token = await user.getIdToken(true);
+        const token = firebaseUser ? await firebaseUser.getIdToken().catch(() => '') : '';
         if (cancelled) return;
+
         const resp = await apiFetch('/api/admin/auth/verify', {
           method: 'GET',
           headers: {
-            Authorization: `Bearer ${token}`,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
             Accept: 'application/json',
           },
+          credentials: 'same-origin',
           cache: 'no-store',
           signal: controller.signal,
         });
         const data = (await resp.json().catch(() => ({}))) as {
           authorized?: boolean;
           isMainAdmin?: boolean;
-          code?: string;
+          role?: string;
+          permissions?: SecondaryAdminPermissions;
+          uid?: string;
+          email?: string;
         };
-        if (!resp.ok) {
-          if (!cancelled) {
-            setServerAdminStatus({
-              uid: user.uid,
-              authorized: false,
-              isMainAdmin: false,
-            });
+
+        if (cancelled) return;
+
+        if (resp.ok && data.authorized === true && data.uid) {
+          setServerAdminStatus({
+            uid: String(data.uid),
+            email: typeof data.email === 'string' ? data.email : undefined,
+            authorized: true,
+            isMainAdmin: data.isMainAdmin === true,
+            role: data.role || (data.isMainAdmin ? 'main_admin' : 'secondary_admin'),
+            permissions: data.permissions || DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
+          });
+          if (!firebaseUser) {
+            setCookieFallbackUser({
+              uid: String(data.uid),
+              email: data.email || null,
+              displayName: data.isMainAdmin ? 'NikZorah Main Admin' : 'NikZorah Admin',
+              phoneNumber: null,
+              emailVerified: true,
+              providerData: [],
+            } as unknown as User);
           }
+          setCustomerVerifiedSession({ checked: true, verified: false });
           return;
         }
-        if (!cancelled) {
-          setServerAdminStatus({
-            uid: user.uid,
-            authorized: data.authorized === true,
-            isMainAdmin: data.isMainAdmin === true,
-          });
-        }
+
+        setServerAdminStatus({
+          uid: firebaseUser?.uid || '',
+          authorized: false,
+          isMainAdmin: false,
+        });
+
+        await refreshCustomerVerificationSession();
       } catch {
         if (!cancelled) {
           setServerAdminStatus({
-            uid: user.uid,
+            uid: firebaseUser?.uid || '',
             authorized: false,
             isMainAdmin: false,
           });
+          await refreshCustomerVerificationSession();
+        }
+      } finally {
+        if (!cancelled) {
+          setServerAdminChecking(false);
         }
       }
     })();
@@ -719,14 +764,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cancelled = true;
       controller.abort();
     };
-  }, [authReady, user, authRevision]);
+  }, [authReady, firebaseUser?.uid, authRevision, refreshCustomerVerificationSession]);
 
   const serverAdminVerified = Boolean(
-    user?.emailVerified &&
-      serverAdminStatus &&
-      serverAdminStatus.uid === user.uid &&
-      serverAdminStatus.authorized
+    serverAdminStatus &&
+      serverAdminStatus.authorized &&
+      (!firebaseUser || serverAdminStatus.uid === firebaseUser.uid)
   );
+
+  // Sliding persistent session renewal on focus and interval so active logins never unexpectedly expire
+  useEffect(() => {
+    if (!authReady) return;
+    const renewActiveSession = async () => {
+      if (serverAdminVerified) {
+        const token = firebaseUser ? await firebaseUser.getIdToken().catch(() => '') : '';
+        await apiFetch('/api/admin/auth/session/renew', {
+          method: 'POST',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            'Content-Type': 'application/json',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({}),
+        }).catch(() => {});
+      } else if (customerVerifiedSession.verified) {
+        const token = firebaseUser ? await firebaseUser.getIdToken().catch(() => '') : '';
+        await apiFetch('/api/customer/auth/session/renew', {
+          method: 'POST',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            'Content-Type': 'application/json',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({}),
+        }).catch(() => {});
+      }
+    };
+
+    const onFocus = () => {
+      void renewActiveSession();
+    };
+    window.addEventListener('focus', onFocus);
+    const interval = window.setInterval(() => {
+      void renewActiveSession();
+    }, 15 * 60 * 1000);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(interval);
+    };
+  }, [authReady, serverAdminVerified, customerVerifiedSession.verified, firebaseUser?.uid]);
 
   const isMainAdmin = useMemo(() => {
     return Boolean(serverAdminVerified && serverAdminStatus?.isMainAdmin);
@@ -736,28 +823,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return serverAdminVerified;
   }, [serverAdminVerified]);
 
+  const adminPermissions = useMemo<SecondaryAdminPermissions>(() => {
+    if (isMainAdmin) return DEFAULT_SECONDARY_ADMIN_PERMISSIONS;
+    if (serverAdminVerified && serverAdminStatus?.permissions) {
+      return serverAdminStatus.permissions;
+    }
+    return {
+      viewProducts: false,
+      addProducts: false,
+      editProducts: false,
+      editPricesAndStock: false,
+      viewCustomers: false,
+      viewOrders: false,
+      manageOrders: false,
+    };
+  }, [isMainAdmin, serverAdminVerified, serverAdminStatus]);
+
+  const hasAdminPermission = useCallback(
+    (permission: SecondaryAdminPermissionKey): boolean => {
+      if (!serverAdminVerified) return false;
+      if (isMainAdmin) return true;
+      return Boolean(adminPermissions[permission]);
+    },
+    [serverAdminVerified, isMainAdmin, adminPermissions]
+  );
+
   const isAnyStaff = useMemo(() => {
     return isSuperAdmin;
   }, [isSuperAdmin]);
 
-  const hasStaffPermission = (_roles: StaffRoleType[]) => {
-    return isSuperAdmin;
-  };
+  const hasStaffPermission = useCallback(
+    (roles: StaffRoleType[]) => {
+      if (!serverAdminVerified) return false;
+      if (isMainAdmin) return true;
+      if (roles.includes('product_manager')) {
+        return Boolean(
+          adminPermissions.viewProducts ||
+            adminPermissions.addProducts ||
+            adminPermissions.editProducts
+        );
+      }
+      if (roles.includes('inventory_manager')) {
+        return Boolean(adminPermissions.viewProducts || adminPermissions.editPricesAndStock);
+      }
+      if (roles.includes('order_manager')) {
+        return Boolean(adminPermissions.viewOrders || adminPermissions.manageOrders);
+      }
+      if (roles.includes('customer_support')) {
+        return Boolean(adminPermissions.viewCustomers || adminPermissions.viewOrders);
+      }
+      if (roles.includes('accountant')) {
+        return Boolean(adminPermissions.viewOrders);
+      }
+      return false;
+    },
+    [serverAdminVerified, isMainAdmin, adminPermissions]
+  );
 
   const initializeCatalogSchema = async (force = false) => {
-    const canWrite = Boolean(user?.emailVerified && isSuperAdmin);
+    const canWrite = Boolean(isMainAdmin || (isSuperAdmin && firebaseUser));
     await initializeCatalogCollections({ force, allowSeedWrites: canWrite });
   };
 
-  // Seed structural categories/subcategories only when a verified admin signs in
-  // (guest visitors already load categories, subcategories, and products via subscribeStorefrontCatalog).
   useEffect(() => {
-    if (!user?.emailVerified || !isSuperAdmin) return;
+    if (!firebaseUser || !isSuperAdmin) return;
     initializeCatalogCollections({
       force: false,
       allowSeedWrites: true,
     }).catch(() => {});
-  }, [user?.uid, user?.emailVerified, isSuperAdmin]);
+  }, [firebaseUser?.uid, isSuperAdmin]);
 
   const isApprovedWholesale = useMemo(
     () =>
@@ -1088,30 +1222,94 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = async () => {
     const active = auth.currentUser;
-    if (active && isSuperAdmin) {
+    if (isSuperAdmin) {
       await sendAdminAuditEvent(active, {
         action: 'admin_logout',
         targetPath: 'admin/session',
         summary: 'Admin signed out cleanly',
         result: 'success',
       });
-      const token = await active.getIdToken().catch(() => '');
-      if (token) {
-        await apiFetch('/api/admin/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          credentials: 'same-origin',
-        }).catch(() => {});
-      }
+      const token = active ? await active.getIdToken().catch(() => '') : '';
+      await apiFetch('/api/admin/auth/logout', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'same-origin',
+      }).catch(() => {});
     }
     await apiFetch('/api/customer/auth/logout', {
       method: 'POST',
       credentials: 'same-origin',
     }).catch(() => {});
     setServerAdminStatus(null);
-    await signOut(auth);
+    setCookieFallbackUser(null);
+    setFirebaseUser(null);
+    await signOut(auth).catch(() => {});
     setCustomerVerifiedSession({ checked: true, verified: false });
     showToast(language === 'ur' ? 'آپ سائن آؤٹ ہو چکے ہیں' : 'Signed out successfully', 'info');
+  };
+
+  const logoutCustomerAllSessions = async (): Promise<boolean> => {
+    const active = auth.currentUser;
+    const token = active ? await active.getIdToken().catch(() => '') : '';
+    const resp = await apiFetch('/api/customer/auth/logout-all', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify({}),
+    }).catch(() => null);
+    if (!resp || !resp.ok) {
+      showToast(
+        language === 'ur'
+          ? 'تمام سیشنز سے لاگ آؤٹ کرنے میں مسئلہ پیش آیا۔'
+          : 'Unable to log out of all sessions.',
+        'error'
+      );
+      return false;
+    }
+    setCookieFallbackUser(null);
+    setFirebaseUser(null);
+    await signOut(auth).catch(() => {});
+    setCustomerVerifiedSession({ checked: true, verified: false });
+    showToast(
+      language === 'ur'
+        ? 'آپ تمام ڈیوائسز سے کامیابی سے لاگ آؤٹ ہو گئے ہیں۔'
+        : 'Logged out from all active sessions across devices.',
+      'success'
+    );
+    return true;
+  };
+
+  const logoutAdminAllSessions = async (): Promise<boolean> => {
+    const active = auth.currentUser;
+    const token = active ? await active.getIdToken().catch(() => '') : '';
+    const resp = await apiFetch('/api/admin/auth/logout-all', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify({}),
+    }).catch(() => null);
+    if (!resp || !resp.ok) {
+      showToast('Unable to log out of all admin sessions.', 'error');
+      return false;
+    }
+    setServerAdminStatus(null);
+    setCookieFallbackUser(null);
+    setFirebaseUser(null);
+    await signOut(auth).catch(() => {});
+    setCustomerVerifiedSession({ checked: true, verified: false });
+    showToast(
+      language === 'ur'
+        ? 'تمام ایڈمن سیشنز منسوخ کر کے سائن آؤٹ کر دیا گیا ہے۔'
+        : 'All Admin sessions logged out cleanly.',
+      'success'
+    );
+    return true;
   };
 
   const getEffectivePrice = (product: ProductDoc) => {
@@ -1222,8 +1420,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isMainAdmin,
       isSuperAdmin,
       serverAdminVerified,
+      serverAdminChecking,
+      adminPermissions,
+      hasAdminPermission,
       isAnyStaff,
       hasStaffPermission,
+      refreshServerSessions,
+      logoutCustomerAllSessions,
+      logoutAdminAllSessions,
       isApprovedWholesale,
       isApprovedReseller,
       publicSettings,
@@ -1286,7 +1490,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isMainAdmin,
       isSuperAdmin,
       serverAdminVerified,
+      serverAdminChecking,
+      adminPermissions,
+      hasAdminPermission,
       isAnyStaff,
+      hasStaffPermission,
+      refreshServerSessions,
       isApprovedWholesale,
       isApprovedReseller,
       publicSettings,

@@ -18,12 +18,27 @@ import {
   CUSTOMER_PASSWORD_LOCKOUT_REPEATED_MS,
   CUSTOMER_PASSWORD_MAX_WRONG_ATTEMPTS,
   CUSTOMER_PASSWORD_MIN_LENGTH,
+  CUSTOMER_PERSISTENT_SESSION_TTL_MS,
   CUSTOMER_VERIFIED_SESSION_TTL_MS,
   PRIMARY_ADMIN_EMAIL,
   hasGoogleAuthProvider,
   isMainAdminEmail,
+  normalizePhoneToE164,
   resolveFirebaseUserEmail,
+  validateCustomerPasswordPolicy,
 } from '../shared/businessPolicy.js';
+import {
+  handleCustomerConfirmPasswordReset,
+  handleCustomerForgotPassword,
+  handleCustomerLogin,
+  handleCustomerLogoutAllSessions,
+  handleCustomerSignup,
+  handleGetSelfCustomerActivityLogs,
+  type CustomerAuthBackendAdapter,
+  type CustomerAuthUserRecord,
+} from '../server/customerAccountFlows.js';
+import { createInMemoryCustomerActivityStore } from '../server/customerActivityLog.js';
+import type { Request, Response } from 'express';
 import type { VerifiedFirebaseUser } from '../server/aiProductAssistant.js';
 import { startMockFirestoreServer, type MockFirestoreServerHandle } from './helpers/mockFirestoreServer.js';
 
@@ -61,12 +76,12 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
   // PART A: CUSTOMER AUTHENTICATION TESTS
   // ==========================================
 
-  await t.test('1. Customer registration password policy: min 12 characters & compromised password rejection', () => {
-    assert.equal(CUSTOMER_PASSWORD_MIN_LENGTH, 12);
-    // Short passwords rejected
-    assert.equal('short123'.length < CUSTOMER_PASSWORD_MIN_LENGTH, true);
-    // 12-char or longer passwords accepted
-    assert.equal('SecurePass99!@#'.length >= CUSTOMER_PASSWORD_MIN_LENGTH, true);
+  await t.test('1. Customer registration password policy: min 8 characters & >= 1 special character required', () => {
+    assert.equal(CUSTOMER_PASSWORD_MIN_LENGTH, 8);
+    assert.equal(validateCustomerPasswordPolicy('Abc@12').valid, false);
+    assert.equal(validateCustomerPasswordPolicy('Abcdef12').valid, false);
+    assert.equal(validateCustomerPasswordPolicy('Pass@123').valid, true);
+    assert.equal(validateCustomerPasswordPolicy('SecurePass99!@#').valid, true);
   });
 
   await t.test('2. Customer Email+Password works without email verification and receives a 7-day session', () => {
@@ -575,7 +590,7 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
         const mockOrigin = new URL(e2eFirestore.baseUrl).origin;
         return origFetch(`${mockOrigin}${suffix}`, init);
       }
-      return origFetch(input, init);
+      return origFetch(input as Parameters<typeof fetch>[0], init);
     }) as typeof fetch;
 
     try {
@@ -691,12 +706,13 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
       const bypassBody = (await bypassAttempt.json()) as { code?: string; locked?: boolean };
       assert.equal(bypassBody.code, 'CUSTOMER_LOCKED_OUT');
 
-      // 24: Static source audit ensures customer flows contain zero verification links/screens & rules allow unverified customers
+      // 24: Static source audit ensures customer & admin UI flows contain zero sendEmailVerification calls & rules allow immediate login
       for (const relPath of [
         'src/pages/AuthPages.tsx',
         'src/pages/ShoppingPages.tsx',
         'src/pages/AccountPortalPage.tsx',
         'src/contexts/AppContext.tsx',
+        'src/pages/admin/AdminDashboardPage.tsx',
       ]) {
         const contents = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
         assert.equal(contents.includes('sendEmailVerification'), false, `${relPath} must not call sendEmailVerification`);
@@ -892,6 +908,300 @@ test('NikZorah — Complete Customer & Admin Authentication Security Suite', asy
         hasGoogleAuthProvider({ providerData: [{ providerId: 'password' }] }),
         false
       );
+
+      // 30: Complete New Customer Auth Lifecycle (Immediate Signup, Unique Email/Phone, Email & Phone Login, 3-Attempt Lockout, Email-Only Reset, Logout All Sessions & Immutable Activity Logs)
+      const inMemoryUsersByUid = new Map<string, CustomerAuthUserRecord & { password: string }>();
+      const validResetCodes = new Map<string, string>();
+      const revokedTokenUids: string[] = [];
+      let resetEmailCalls = 0;
+
+      const mockAdapter: CustomerAuthBackendAdapter = {
+        async getUserByEmail(email) {
+          const norm = email.trim().toLowerCase();
+          for (const u of inMemoryUsersByUid.values()) {
+            if (u.email.toLowerCase() === norm) return { ...u };
+          }
+          return null;
+        },
+        async getUserByPhone(phone) {
+          for (const u of inMemoryUsersByUid.values()) {
+            if (u.phoneNumber === phone) return { ...u };
+          }
+          return null;
+        },
+        async getUserByUid(uid) {
+          const u = inMemoryUsersByUid.get(uid);
+          return u ? { ...u } : null;
+        },
+        async createCustomerUser(params) {
+          const normEmail = params.email.trim().toLowerCase();
+          for (const u of inMemoryUsersByUid.values()) {
+            if (u.email.toLowerCase() === normEmail) {
+              return { ok: false, status: 409, code: 'EMAIL_ALREADY_EXISTS', error: 'Email exists' };
+            }
+            if (u.phoneNumber === params.phoneNumber) {
+              return { ok: false, status: 409, code: 'PHONE_ALREADY_EXISTS', error: 'Phone exists' };
+            }
+          }
+          const uid = `cust_flow_${inMemoryUsersByUid.size + 1}`;
+          const rec = {
+            uid,
+            email: normEmail,
+            displayName: params.displayName,
+            phoneNumber: params.phoneNumber,
+            disabled: false,
+            password: params.password,
+          };
+          inMemoryUsersByUid.set(uid, rec);
+          return { ok: true, user: { ...rec } };
+        },
+        async verifyEmailPassword(email, password) {
+          const norm = email.trim().toLowerCase();
+          for (const u of inMemoryUsersByUid.values()) {
+            if (u.email.toLowerCase() === norm && u.password === password) {
+              return { ok: true };
+            }
+          }
+          return { ok: false, code: 'INVALID_PASSWORD' };
+        },
+        async createCustomToken(uid) {
+          return `custom_tok_${uid}`;
+        },
+        async sendPasswordResetEmail(email) {
+          resetEmailCalls += 1;
+          validResetCodes.set(`oob_valid_${resetEmailCalls}`, email.trim().toLowerCase());
+          return { ok: true };
+        },
+        async confirmPasswordResetWithOobCode(oobCode, newPassword) {
+          const email = validResetCodes.get(oobCode);
+          if (!email) {
+            return { ok: false, code: 'INVALID_OR_EXPIRED_OOB_CODE', error: 'Invalid or expired reset link.' };
+          }
+          validResetCodes.delete(oobCode);
+          for (const u of inMemoryUsersByUid.values()) {
+            if (u.email.toLowerCase() === email) {
+              u.password = newPassword;
+            }
+          }
+          return { ok: true, email };
+        },
+        async revokeRefreshTokens(uid) {
+          revokedTokenUids.push(uid);
+        },
+        async updateCustomerProfile(uid, updates) {
+          const u = inMemoryUsersByUid.get(uid);
+          if (!u) return { ok: false, status: 400, code: 'NOT_FOUND', error: 'Not found' };
+          if (updates.displayName) u.displayName = updates.displayName;
+          if (updates.phoneNumber) u.phoneNumber = updates.phoneNumber;
+          return { ok: true, user: { ...u } };
+        },
+        async syncGoogleProfile() {},
+      };
+
+      const flowSvc = new CustomerVerificationService({
+        signingSecret: testSecret,
+        store: e2eFirestore.createStore(),
+      });
+      const activityStore = createInMemoryCustomerActivityStore();
+
+      const invokeHandler = async (
+        handler: (req: Request, res: Response) => Promise<void>,
+        opts: { method?: string; body?: unknown; headers?: Record<string, string> }
+      ) => {
+        const resHeaders: Record<string, string | string[]> = {};
+        let statusCode = 200;
+        let jsonBody: unknown = null;
+        const req = {
+          method: opts.method || 'POST',
+          headers: opts.headers || {},
+          body: opts.body || {},
+          socket: { remoteAddress: '127.0.0.1' },
+        } as unknown as Request;
+        const res = {
+          status(code: number) {
+            statusCode = code;
+            return this;
+          },
+          setHeader(k: string, v: string | string[]) {
+            resHeaders[k.toLowerCase()] = v;
+          },
+          getHeader(k: string) {
+            return resHeaders[k.toLowerCase()];
+          },
+          json(payload: unknown) {
+            jsonBody = payload;
+            return this;
+          },
+        } as unknown as Response;
+        await handler(req, res);
+        const rawSetCookie = resHeaders['set-cookie'];
+        const setCookieStr = Array.isArray(rawSetCookie) ? rawSetCookie.join('; ') : String(rawSetCookie || '');
+        const cookieMatch = setCookieStr.match(new RegExp(`${CUSTOMER_SESSION_COOKIE_NAME}=([^;]+)`));
+        return {
+          status: statusCode,
+          body: jsonBody as Record<string, any>,
+          setCookieStr,
+          cookieValue: cookieMatch ? `${CUSTOMER_SESSION_COOKIE_NAME}=${cookieMatch[1]}` : '',
+        };
+      };
+
+      // Step A: Signup creates account immediately without OTP, normalizes phone to +923001122334, sets persistent cookie
+      const signupRes = await invokeHandler(
+        (req, res) => handleCustomerSignup(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        {
+          body: {
+            fullName: 'Ayesha Khan',
+            email: 'ayesha.khan@example.com',
+            phone: '03001122334',
+            password: 'Pass@word1',
+            confirmPassword: 'Pass@word1',
+          },
+        }
+      );
+      assert.equal(signupRes.status, 200);
+      assert.equal(signupRes.body.ok, true);
+      assert.equal(signupRes.body.persistent, true);
+      assert.equal(signupRes.body.phoneNumber, '+923001122334');
+      assert.ok(signupRes.cookieValue.startsWith(`${CUSTOMER_SESSION_COOKIE_NAME}=`));
+
+      // Step B: Duplicate email and duplicate phone (different formatting) are rejected 409
+      const dupEmailRes = await invokeHandler(
+        (req, res) => handleCustomerSignup(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        {
+          body: {
+            fullName: 'Another Buyer',
+            email: 'ayesha.khan@example.com',
+            phone: '03112233445',
+            password: 'Pass@word1',
+            confirmPassword: 'Pass@word1',
+          },
+        }
+      );
+      assert.equal(dupEmailRes.status, 409);
+      assert.equal(dupEmailRes.body.code, 'EMAIL_ALREADY_EXISTS');
+
+      const dupPhoneRes = await invokeHandler(
+        (req, res) => handleCustomerSignup(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        {
+          body: {
+            fullName: 'Another Buyer',
+            email: 'new.buyer@example.com',
+            phone: '+92 300 1122334',
+            password: 'Pass@word1',
+            confirmPassword: 'Pass@word1',
+          },
+        }
+      );
+      assert.equal(dupPhoneRes.status, 409);
+      assert.equal(dupPhoneRes.body.code, 'PHONE_ALREADY_EXISTS');
+
+      // Step C: Login with Phone + Password (both local 0300... and E.164 +92...)
+      const phoneLoginRes = await invokeHandler(
+        (req, res) => handleCustomerLogin(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        {
+          body: {
+            method: 'phone',
+            identifier: '03001122334',
+            password: 'Pass@word1',
+          },
+        }
+      );
+      assert.equal(phoneLoginRes.status, 200);
+      assert.equal(phoneLoginRes.body.ok, true);
+      assert.equal(phoneLoginRes.body.provider, 'phone');
+      assert.equal(normalizePhoneToE164('03001122334'), '+923001122334');
+
+      // Step D: Forgot password rejects phone-based requests (Email Reset Link only)
+      const phoneForgotRes = await invokeHandler(
+        (req, res) => handleCustomerForgotPassword(req, res, { adapter: mockAdapter, activityStore }),
+        { body: { method: 'phone', phone: '03001122334' } }
+      );
+      assert.equal(phoneForgotRes.status, 400);
+      assert.equal(phoneForgotRes.body.code, 'EMAIL_RESET_ONLY');
+
+      // Step E: Lock customer account with 3 wrong passwords via Phone login -> 423
+      for (let i = 0; i < 2; i++) {
+        const badRes = await invokeHandler(
+          (req, res) => handleCustomerLogin(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+          { body: { method: 'email', identifier: 'ayesha.khan@example.com', password: 'Wrong@123' } }
+        );
+        assert.equal(badRes.status, 401);
+      }
+      const lockRes = await invokeHandler(
+        (req, res) => handleCustomerLogin(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        { body: { method: 'phone', identifier: '+923001122334', password: 'Wrong@123' } }
+      );
+      assert.equal(lockRes.status, 423);
+      assert.equal(lockRes.body.code, 'CUSTOMER_LOCKED_OUT');
+
+      // Step F: Email Forgot Password + Confirm Reset clears lockout, invalidates stale link & revokes old sessions
+      const forgotRes = await invokeHandler(
+        (req, res) => handleCustomerForgotPassword(req, res, { adapter: mockAdapter, activityStore }),
+        { body: { email: 'ayesha.khan@example.com' } }
+      );
+      assert.equal(forgotRes.status, 200);
+
+      const badOobRes = await invokeHandler(
+        (req, res) => handleCustomerConfirmPasswordReset(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        { body: { oobCode: 'expired_or_fake_code', newPassword: 'New@Pass1', confirmPassword: 'New@Pass1' } }
+      );
+      assert.equal(badOobRes.status, 400);
+
+      const okOobRes = await invokeHandler(
+        (req, res) => handleCustomerConfirmPasswordReset(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        { body: { oobCode: 'oob_valid_1', newPassword: 'New@Pass1', confirmPassword: 'New@Pass1' } }
+      );
+      assert.equal(okOobRes.status, 200);
+      assert.equal(okOobRes.body.sessionsRevoked, true);
+      assert.ok(revokedTokenUids.includes('cust_flow_1'));
+
+      // Reusing same oobCode must fail
+      const replayOobRes = await invokeHandler(
+        (req, res) => handleCustomerConfirmPasswordReset(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        { body: { oobCode: 'oob_valid_1', newPassword: 'New@Pass2', confirmPassword: 'New@Pass2' } }
+      );
+      assert.equal(replayOobRes.status, 400);
+
+      // Login with new password succeeds immediately (lockout cleared)
+      const reloginRes = await invokeHandler(
+        (req, res) => handleCustomerLogin(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        { body: { method: 'email', identifier: 'ayesha.khan@example.com', password: 'New@Pass1' } }
+      );
+      assert.equal(reloginRes.status, 200);
+      assert.ok(reloginRes.cookieValue);
+
+      // Check immutable activity logs contain signup, logins, lockout, password reset
+      const rawCookieVal = reloginRes.cookieValue.split('=')[1];
+      const decodedSess = flowSvc.verifyCustomerSessionToken(rawCookieVal, 'cust_flow_1');
+      assert.equal(decodedSess.ok, true);
+      assert.equal(CUSTOMER_PERSISTENT_SESSION_TTL_MS > CUSTOMER_VERIFIED_SESSION_TTL_MS, true);
+
+      const logsRes = await activityStore.listForUid('cust_flow_1', 50);
+      const eventTypes = new Set(logsRes.map((l) => l.eventType));
+      assert.equal(eventTypes.has('signup'), true);
+      assert.equal(eventTypes.has('login_success'), true);
+      assert.equal(eventTypes.has('account_locked'), true);
+      assert.equal(eventTypes.has('password_reset_requested'), true);
+      assert.equal(eventTypes.has('password_reset'), true);
+
+      // Logout all sessions revokes persisted session and bumps epoch
+      const logoutAllRes = await invokeHandler(
+        (req, res) => handleCustomerLogoutAllSessions(req, res, { service: flowSvc, adapter: mockAdapter, activityStore }),
+        { headers: { cookie: reloginRes.cookieValue } }
+      );
+      assert.equal(logoutAllRes.status, 200);
+      assert.equal(logoutAllRes.body.loggedOutAll, true);
+      if (decodedSess.ok) {
+        const afterRevoke = await flowSvc.validatePersistedSession(decodedSess.session);
+        assert.equal(afterRevoke.ok, false);
+      }
+
+      // Self activity GET fails without auth
+      const unauthActivity = await invokeHandler(
+        (req, res) => handleGetSelfCustomerActivityLogs(req, res, { activityStore }),
+        { method: 'GET' }
+      );
+      assert.equal(unauthActivity.status, 401);
     } finally {
       globalThis.fetch = origFetch;
       if (origSaJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;

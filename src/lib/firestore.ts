@@ -324,18 +324,16 @@ function extractBackendErrorMessage(errVal: unknown, fallback: string): string {
 
 export async function approveAdminProduct(productId: string): Promise<void> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('[unauthenticated] Please sign in as Admin before approving products.');
-  }
-  const token = await user.getIdToken(true);
+  const token = user ? await user.getIdToken(true).catch(() => '') : '';
   const appCheckHeader = await getOptionalAppCheckHeader();
 
   let resp: Response;
   try {
     resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/approve`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...appCheckHeader,
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -362,18 +360,16 @@ export async function approveAdminProduct(productId: string): Promise<void> {
 
 export async function publishAdminProduct(productId: string, published: boolean): Promise<void> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('[unauthenticated] Please sign in as Admin before changing publish state.');
-  }
-  const token = await user.getIdToken(true);
+  const token = user ? await user.getIdToken(true).catch(() => '') : '';
   const appCheckHeader = await getOptionalAppCheckHeader();
 
   let resp: Response;
   try {
     resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/publish`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...appCheckHeader,
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -416,9 +412,6 @@ export async function saveInventoryProduct(
   const diag = options?.diagnosticContext;
 
   const currentUser = auth.currentUser;
-  if (!currentUser) {
-    throw new Error('[unauthenticated] Authentication session missing. Please sign in again before saving.');
-  }
 
   // Strip any wholesale/reseller keys in retail-only mode before validation/submission
   if (RETAIL_ONLY_MODE) {
@@ -434,7 +427,7 @@ export async function saveInventoryProduct(
       throw new Error(validation.message || '[invalid-product-payload] Product validation failed.');
     }
 
-    const idToken = await currentUser.getIdToken(true);
+    const idToken = currentUser ? await currentUser.getIdToken(true).catch(() => '') : '';
     const appCheckHeader = await getOptionalAppCheckHeader();
     const idempotencyKey = `prod_${productId || 'new'}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const endpoint = productId
@@ -445,8 +438,9 @@ export async function saveInventoryProduct(
     try {
       resp = await fetch(endpoint, {
         method: productId ? 'PUT' : 'POST',
+        credentials: 'same-origin',
         headers: {
-          Authorization: `Bearer ${idToken}`,
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
           ...appCheckHeader,
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -493,9 +487,9 @@ export async function saveInventoryProduct(
       firebaseMessage,
       operation: op,
       path: docPath,
-      uid: diag?.uid ?? currentUser.uid ?? null,
-      email: diag?.email ?? currentUser.email ?? null,
-      emailVerified: diag?.emailVerified ?? currentUser.emailVerified ?? null,
+      uid: diag?.uid ?? currentUser?.uid ?? null,
+      email: diag?.email ?? currentUser?.email ?? null,
+      emailVerified: diag?.emailVerified ?? currentUser?.emailVerified ?? null,
       isSuperAdmin: diag?.isSuperAdmin ?? null,
       staffRole: diag?.staffRole ?? null,
       hasProductManagerPermission: diag?.hasProductManagerPermission ?? null,
@@ -589,18 +583,16 @@ export async function removeCatalogCategory(categoryIdOrSlug: string): Promise<v
 
 export async function removeInventoryProduct(productId: string): Promise<void> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('[unauthenticated] Please sign in as Admin before deleting products.');
-  }
-  const token = await user.getIdToken(true);
+  const token = user ? await user.getIdToken(true).catch(() => '') : '';
   const appCheckHeader = await getOptionalAppCheckHeader();
 
   let resp: Response;
   try {
     resp = await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...appCheckHeader,
         Accept: 'application/json',
       },

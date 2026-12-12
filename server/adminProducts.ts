@@ -812,6 +812,15 @@ export async function handleCreateAdminProduct(req: Request, res: Response): Pro
   const caller = await authenticateAndLog(req, res, 'create');
   if (!caller) return;
 
+  if (!caller.isMainAdmin && caller.adminPermissions?.addProducts === false) {
+    res.status(403).json({
+      success: false,
+      code: 'ADMIN_PERMISSION_DENIED',
+      error: 'Your Admin account does not have permission to add new products.',
+    });
+    return;
+  }
+
   pruneIdempotencyCache();
   const rawIdempotencyKey = String(
     req.headers['x-idempotency-key'] || (req.body as { idempotencyKey?: string })?.idempotencyKey || ''
@@ -1024,14 +1033,44 @@ async function performProductUpdate(
   }
 
   try {
-    const rawBody = isPlainObject(req.body) ? req.body : {};
-    const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
-    const patchOverrides = buildOverrides ? buildOverrides(caller) : undefined;
-    const cleanPatch = sanitizeProductPayload(productRaw, 'update');
-    delete cleanPatch.createdBy;
-    if (patchOverrides) {
-      Object.assign(cleanPatch, patchOverrides);
+  const rawBody = isPlainObject(req.body) ? req.body : {};
+  const productRaw = isPlainObject(rawBody.product) ? rawBody.product : rawBody;
+  const patchOverrides = buildOverrides ? buildOverrides(caller) : undefined;
+  const cleanPatch = sanitizeProductPayload(productRaw, 'update');
+  delete cleanPatch.createdBy;
+  if (patchOverrides) {
+    Object.assign(cleanPatch, patchOverrides);
+  }
+
+  if (!caller.isMainAdmin) {
+    const PRICE_STOCK_KEYS = new Set([
+      'retailPrice',
+      'salePrice',
+      'wholesalePrice',
+      'resellerPrice',
+      'stockQuantity',
+      'stockStatus',
+      'inStock',
+    ]);
+    const touchesPriceOrStock = Object.keys(cleanPatch).some((k) => PRICE_STOCK_KEYS.has(k));
+    const touchesOtherFields = Object.keys(cleanPatch).some((k) => !PRICE_STOCK_KEYS.has(k));
+    if (touchesPriceOrStock && caller.adminPermissions?.editPricesAndStock === false) {
+      res.status(403).json({
+        success: false,
+        code: 'ADMIN_PERMISSION_DENIED',
+        error: 'Your Admin account does not have permission to edit prices or stock.',
+      });
+      return;
     }
+    if (touchesOtherFields && caller.adminPermissions?.editProducts === false) {
+      res.status(403).json({
+        success: false,
+        code: 'ADMIN_PERMISSION_DENIED',
+        error: 'Your Admin account does not have permission to edit product details.',
+      });
+      return;
+    }
+  }
 
     console.info(
       '[PRODUCT_SAVE] FIRESTORE_ADMIN_WRITE',
@@ -1212,6 +1251,23 @@ export async function handleDeleteAdminProduct(req: Request, res: Response): Pro
 
   const caller = await authenticateAndLog(req, res, 'delete', productId);
   if (!caller) return;
+
+  if (caller.isMainAdmin !== true || !isMainAdminEmail(caller.email)) {
+    void recordServerAdminAudit({
+      idToken: caller.idToken,
+      action: 'product_delete_denied',
+      caller,
+      targetPath: `products/${productId}`,
+      summary: `Blocked product deletion for ${productId}: Secondary Admins cannot delete products.`,
+      result: 'denied',
+    });
+    res.status(403).json({
+      success: false,
+      code: 'MAIN_ADMIN_ONLY',
+      error: 'Only the Main Admin can delete products.',
+    });
+    return;
+  }
 
   const reauthCheck = verifyRecentAdminReauth(caller, ADMIN_REAUTH_MAX_AGE_SEC);
   if (reauthCheck.ok === false) {

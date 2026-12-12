@@ -2087,21 +2087,14 @@ export const AiProductAssistantTab: React.FC<{
     });
 
     if (!user) {
-      const msg = '[unauthenticated] Your session expired. Sign in again as NikZorah admin to save products.';
-      setSaveErrorBanner(msg);
-      showToast(msg, 'error');
-      return;
-    }
-
-    if (!user.emailVerified) {
-      const msg = `[email-not-verified] Admin email (${user.email || user.uid}) must be verified before saving or publishing products.`;
+      const msg = '[unauthenticated] Your session expired. Sign in again at /admin/login to save products.';
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;
     }
 
     if (!hasPerm) {
-      const msg = `[permission-denied] Account (${user.email || user.uid}) is not authorized. Product management is exclusively restricted to the verified Primary Super Admin (${PRIMARY_ADMIN_EMAIL}).`;
+      const msg = `[permission-denied] Account (${user.email || user.uid}) does not have permission to add or edit products.`;
       setSaveErrorBanner(msg);
       showToast(msg, 'error');
       return;

@@ -5,9 +5,13 @@ import {
   Clock,
   Crown,
   History,
+  KeyRound,
   Lock,
+  PauseCircle,
+  PlayCircle,
   RefreshCw,
   Shield,
+  ShieldOff,
   Trash2,
   UserPlus,
   Users,
@@ -18,10 +22,13 @@ import { apiFetch } from '../../lib/apiClient';
 import { useApp } from '../../contexts/AppContext';
 import { AdminReauthModal } from './AdminReauthModal';
 import {
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
   MAX_ADMINS,
   MAX_SECONDARY_ADMINS,
   PRIMARY_ADMIN_EMAIL,
   isValidAsciiEmail,
+  type SecondaryAdminPermissionKey,
+  type SecondaryAdminPermissions,
 } from '../../../shared/businessPolicy';
 
 interface AdminSlotSummary {
@@ -56,6 +63,28 @@ interface AdminAuditLogItem {
   createdAt: string;
 }
 
+interface AdminSessionSummary {
+  sessionId: string;
+  email: string;
+  role: string;
+  provider: string;
+  createdAtMs: number;
+  lastSeenAtMs: number;
+  ipAddress?: string;
+}
+
+interface CustomerActivityLogRow {
+  logId: string;
+  uid: string;
+  email?: string;
+  phoneMasked?: string;
+  eventType: string;
+  method?: string;
+  summary: string;
+  ipAddress: string;
+  createdAtIso: string;
+}
+
 interface AdminTeamResponse {
   success: boolean;
   maxAdmins: number;
@@ -66,6 +95,9 @@ interface AdminTeamResponse {
   callerRole: 'main_admin' | 'secondary_admin';
   slots: AdminSlotSummary[];
   secondaryAdminEmails: string[];
+  pausedSecondaryAdmins?: string[];
+  secondaryAdminPermissions?: Record<string, SecondaryAdminPermissions>;
+  hasSeparatePasswordByEmail?: Record<string, boolean>;
   envSecondaryEmailsConfigured?: string[];
   unsyncedEnvAdmins?: string[];
   requests: AdminAccessRequestItem[];
@@ -76,6 +108,20 @@ interface AdminTeamResponse {
 interface AdminTeamPanelProps {
   onTeamUpdated?: () => void;
 }
+
+const PERMISSION_LABELS: Array<{
+  key: SecondaryAdminPermissionKey;
+  en: string;
+  ur: string;
+}> = [
+  { key: 'viewProducts', en: 'View Products', ur: 'مصنوعات دیکھیں' },
+  { key: 'addProducts', en: 'Add Products', ur: 'مصنوعات شامل کریں' },
+  { key: 'editProducts', en: 'Edit Products', ur: 'مصنوعات میں ترمیم' },
+  { key: 'editPricesAndStock', en: 'Edit Prices & Stock', ur: 'قیمت اور اسٹاک ترمیم' },
+  { key: 'viewCustomers', en: 'View Customers', ur: 'کسٹمرز دیکھیں' },
+  { key: 'viewOrders', en: 'View Orders', ur: 'آرڈرز دیکھیں' },
+  { key: 'manageOrders', en: 'Manage Orders', ur: 'آرڈرز کا انتظام' },
+];
 
 function formatDateTime(iso?: string): string {
   if (!iso) return '—';
@@ -98,19 +144,45 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
   const [requestNote, setRequestNote] = useState('');
   const [pendingRemoveEmail, setPendingRemoveEmail] = useState<string | null>(null);
 
+  const [permDrafts, setPermDrafts] = useState<Record<string, SecondaryAdminPermissions>>({});
+  const [pwdTargetEmail, setPwdTargetEmail] = useState<string>(PRIMARY_ADMIN_EMAIL);
+  const [pwdNew, setPwdNew] = useState('');
+  const [pwdConfirm, setPwdConfirm] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+
+  const [adminSessions, setAdminSessions] = useState<AdminSessionSummary[]>([]);
+  const [customerActivity, setCustomerActivity] = useState<CustomerActivityLogRow[]>([]);
+  const [activityUidFilter, setActivityUidFilter] = useState('');
+
+  const getAdminHeaders = useCallback(
+    async (includeJson = false, forceRefresh = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (includeJson) headers['Content-Type'] = 'application/json';
+      const activeUser = auth.currentUser || user;
+      if (activeUser && typeof activeUser.getIdToken === 'function') {
+        try {
+          const token = await activeUser.getIdToken(forceRefresh);
+          if (token) headers.Authorization = `Bearer ${token}`;
+        } catch {
+          // Persistent HttpOnly cookie session fallback
+        }
+      }
+      return headers;
+    },
+    [user]
+  );
+
   const fetchTeam = useCallback(async () => {
     const activeUser = auth.currentUser || user;
     if (!activeUser) return;
     setLoading(true);
     setErrorBanner(null);
     try {
-      const token = await activeUser.getIdToken();
+      const headers = await getAdminHeaders(false, false);
       const resp = await apiFetch('/api/admin/team', {
         method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json',
-        },
+        headers,
+        credentials: 'same-origin',
         cache: 'no-store',
       });
       const json = (await resp.json().catch(() => ({}))) as AdminTeamResponse;
@@ -119,12 +191,43 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
         return;
       }
       setTeamData(json);
+      if (json.secondaryAdminPermissions) {
+        setPermDrafts(json.secondaryAdminPermissions);
+      }
+      if (json.callerIsMainAdmin) {
+        const [sessResp, actResp] = await Promise.all([
+          apiFetch('/api/admin/team/sessions', {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+            cache: 'no-store',
+          }),
+          apiFetch('/api/admin/customer-activity?limit=60', {
+            method: 'GET',
+            headers,
+            credentials: 'same-origin',
+            cache: 'no-store',
+          }),
+        ]);
+        if (sessResp.ok) {
+          const sJson = (await sessResp.json().catch(() => ({}))) as {
+            sessions?: AdminSessionSummary[];
+          };
+          if (Array.isArray(sJson.sessions)) setAdminSessions(sJson.sessions);
+        }
+        if (actResp.ok) {
+          const aJson = (await actResp.json().catch(() => ({}))) as {
+            logs?: CustomerActivityLogRow[];
+          };
+          if (Array.isArray(aJson.logs)) setCustomerActivity(aJson.logs);
+        }
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to load Admin Team data.');
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, getAdminHeaders]);
 
   useEffect(() => {
     void fetchTeam();
@@ -147,13 +250,11 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setSubmittingRequest(true);
     setErrorBanner(null);
     try {
-      const token = await activeUser.getIdToken(true);
+      const headers = await getAdminHeaders(true, true);
       const resp = await apiFetch('/api/admin/team/requests', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({
           candidateEmail: trimmedEmail,
           note: requestNote.trim(),
@@ -197,13 +298,11 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setBusyActionId(requestId);
     setErrorBanner(null);
     try {
-      const token = await activeUser.getIdToken(true);
+      const headers = await getAdminHeaders(true, true);
       const resp = await apiFetch(`/api/admin/team/requests/${encodeURIComponent(requestId)}/decision`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({ decision }),
       });
       const json = (await resp.json().catch(() => ({}))) as {
@@ -245,13 +344,11 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
     setBusyActionId(`remove:${email}`);
     setErrorBanner(null);
     try {
-      const token = await activeUser.getIdToken(true);
+      const headers = await getAdminHeaders(true, true);
       const resp = await apiFetch('/api/admin/team/members/remove', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
+        credentials: 'same-origin',
         body: JSON.stringify({ email, action: 'remove' }),
       });
       const json = (await resp.json().catch(() => ({}))) as {
@@ -277,6 +374,124 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
       const msg = err instanceof Error ? err.message : 'Unable to remove Secondary Admin.';
       setErrorBanner(msg);
       showToast(msg, 'error');
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleTogglePause = async (email: string, nextPaused: boolean) => {
+    setBusyActionId(`pause:${email}`);
+    try {
+      const headers = await getAdminHeaders(true, true);
+      const resp = await apiFetch('/api/admin/team/pause', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ email, paused: nextPaused }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { success?: boolean; error?: string };
+      if (!resp.ok || !json.success) {
+        showToast(json.error || 'Unable to update pause state.', 'error');
+        return;
+      }
+      showToast(
+        nextPaused
+          ? `Secondary Admin (${email}) paused and active sessions revoked.`
+          : `Secondary Admin (${email}) resumed.`,
+        'success'
+      );
+      await fetchTeam();
+      onTeamUpdated?.();
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleSavePermissions = async (email: string) => {
+    setBusyActionId(`perms:${email}`);
+    try {
+      const headers = await getAdminHeaders(true, true);
+      const perms = permDrafts[email] || { ...DEFAULT_SECONDARY_ADMIN_PERMISSIONS };
+      const resp = await apiFetch('/api/admin/team/permissions', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ email, permissions: perms }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { success?: boolean; error?: string };
+      if (!resp.ok || !json.success) {
+        showToast(json.error || 'Unable to save permissions.', 'error');
+        return;
+      }
+      showToast(`Permissions updated for ${email}.`, 'success');
+      await fetchTeam();
+      onTeamUpdated?.();
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleSetSeparatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwdBusy) return;
+    if (pwdNew !== pwdConfirm) {
+      showToast('Password and confirmation do not match.', 'error');
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      const headers = await getAdminHeaders(true, true);
+      const resp = await apiFetch('/api/admin/team/admin-password', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          targetEmail: pwdTargetEmail,
+          newPassword: pwdNew,
+          confirmPassword: pwdConfirm,
+          revokeExistingSessions: true,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+      if (!resp.ok || !json.ok) {
+        showToast(json.error || 'Unable to update Separate Admin Password.', 'error');
+        return;
+      }
+      setPwdNew('');
+      setPwdConfirm('');
+      showToast(json.message || `Separate Admin Password updated for ${pwdTargetEmail}.`, 'success');
+      await fetchTeam();
+    } finally {
+      setPwdBusy(false);
+    }
+  };
+
+  const handleRevokeAdminSession = async (params: { sessionId?: string; targetEmail?: string }) => {
+    const key = params.sessionId ? `rev:${params.sessionId}` : `rev:${params.targetEmail}`;
+    setBusyActionId(key);
+    try {
+      const headers = await getAdminHeaders(true, true);
+      const resp = await apiFetch('/api/admin/team/sessions/revoke', {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify(params),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        revokedCount?: number;
+      };
+      if (!resp.ok || !json.ok) {
+        showToast(json.error || 'Unable to revoke session.', 'error');
+        return;
+      }
+      showToast(`Revoked ${json.revokedCount ?? 0} Admin session(s).`, 'success');
+      await fetchTeam();
     } finally {
       setBusyActionId(null);
     }
@@ -375,6 +590,18 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
           {slots.map((slot) => {
             const isMain = slot.role === 'main_admin';
             const isEmpty = slot.status === 'empty' || !slot.email;
+            const slotEmail = slot.email || '';
+            const isPaused = Boolean(
+              slotEmail && teamData?.pausedSecondaryAdmins?.includes(slotEmail)
+            );
+            const hasSepPwd = Boolean(
+              slotEmail && teamData?.hasSeparatePasswordByEmail?.[slotEmail]
+            );
+            const slotPerms =
+              (slotEmail && permDrafts[slotEmail]) ||
+              (slotEmail && teamData?.secondaryAdminPermissions?.[slotEmail]) ||
+              DEFAULT_SECONDARY_ADMIN_PERMISSIONS;
+
             return (
               <div
                 key={slot.slot}
@@ -383,6 +610,8 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
                     ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20'
                     : isEmpty
                     ? 'border-dashed border-[#CBD5E1] dark:border-white/15 bg-[#F8F9FB]/60 dark:bg-[#0D1117]/60'
+                    : isPaused
+                    ? 'border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20'
                     : 'border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]'
                 }`}
               >
@@ -401,10 +630,26 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300">
                           {isUr ? 'خالی / غیر ترتیب شدہ' : 'Empty / Unconfigured'}
                         </span>
+                      ) : isPaused ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                          <PauseCircle className="w-3 h-3" />
+                          {isUr ? 'موقوف (Paused)' : 'Secondary Admin · Paused'}
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4338CA] dark:bg-[#6366F1]/20 dark:text-[#A5B4FC]">
                           <CheckCircle2 className="w-3 h-3" />
                           {isUr ? 'سیکنڈری ایڈمن (فعال)' : 'Secondary Admin · Active'}
+                        </span>
+                      )}
+                      {!isEmpty && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                            hasSepPwd
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                              : 'bg-slate-200/70 text-slate-700 dark:bg-white/10 dark:text-slate-300'
+                          }`}
+                        >
+                          {hasSepPwd ? 'Admin Password Set' : 'Google Only'}
                         </span>
                       )}
                     </div>
@@ -421,38 +666,153 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
                     </p>
                   </div>
 
-                  {!isMain && !isEmpty && slot.email && callerIsMainAdmin && (
-                    <button
-                      type="button"
-                      disabled={busyActionId === `remove:${slot.email}`}
-                      onClick={() => setPendingRemoveEmail(slot.email!)}
-                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
-                      title="Remove Secondary Admin"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{isUr ? 'ہٹائیں' : 'Remove'}</span>
-                    </button>
+                  {!isMain && !isEmpty && slotEmail && callerIsMainAdmin && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyActionId === `pause:${slotEmail}`}
+                        onClick={() => void handleTogglePause(slotEmail, !isPaused)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-50"
+                        title={isPaused ? 'Resume Admin' : 'Pause Admin'}
+                      >
+                        {isPaused ? <PlayCircle className="w-3.5 h-3.5" /> : <PauseCircle className="w-3.5 h-3.5" />}
+                        <span>{isPaused ? (isUr ? 'بحال' : 'Resume') : isUr ? 'روکیں' : 'Pause'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyActionId === `remove:${slotEmail}`}
+                        onClick={() => setPendingRemoveEmail(slotEmail)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+                        title="Remove Secondary Admin"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isUr ? 'ہٹائیں' : 'Remove'}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 
-                <p className="text-[11px] text-[#64748B]">
-                  {isMain
-                    ? isUr
-                      ? 'مستقل بنیادی مالک — ہٹایا یا کم نہیں کیا جا سکتا۔ مکمل اسٹور و ٹیم کنٹرول۔'
-                      : 'Permanent primary owner — cannot be removed, downgraded, or overridden.'
-                    : isEmpty
-                    ? isUr
+                {!isMain && !isEmpty && slotEmail && callerIsMainAdmin ? (
+                  <div className="space-y-2.5 pt-2 border-t border-[#E5E7EB] dark:border-white/10">
+                    <p className="text-[11px] font-semibold text-[#1E242B] dark:text-white">
+                      {isUr ? 'گرانولر اختیارات' : 'Secondary Admin Permissions'}
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {PERMISSION_LABELS.map((perm) => (
+                        <label
+                          key={perm.key}
+                          className="flex items-center gap-1.5 text-[11px] text-[#475569] dark:text-[#CBD5E1] cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(slotPerms[perm.key])}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setPermDrafts((prev) => ({
+                                ...prev,
+                                [slotEmail]: {
+                                  ...(prev[slotEmail] || slotPerms),
+                                  [perm.key]: checked,
+                                },
+                              }));
+                            }}
+                            className="accent-[#6366F1]"
+                          />
+                          <span>{isUr ? perm.ur : perm.en}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyActionId === `perms:${slotEmail}`}
+                        onClick={() => void handleSavePermissions(slotEmail)}
+                        className="px-3 py-1.5 rounded-lg bg-[#6366F1] hover:bg-[#4F46E5] text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {busyActionId === `perms:${slotEmail}` ? 'Saving...' : 'Save Permissions'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyActionId === `rev:${slotEmail}`}
+                        onClick={() => void handleRevokeAdminSession({ targetEmail: slotEmail })}
+                        className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-white/15 text-[11px] font-medium hover:border-red-400"
+                      >
+                        Revoke Sessions
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#64748B]">
+                    {isMain
+                      ? isUr
+                        ? 'مستقل بنیادی مالک — ہٹایا یا کم نہیں کیا جا سکتا۔ مکمل اسٹور، سیکیورٹی و ٹیم کنٹرول۔'
+                        : 'Permanent primary owner — cannot be removed or downgraded. Full store, policy, security log, backup & team control.'
+                      : isUr
                       ? 'صرف مین ایڈمن کی منظوری کے بعد فعال ہوگا۔'
-                      : 'Available secondary slot. Activation requires Main Admin approval.'
-                    : isUr
-                    ? 'کیٹلاگ، آرڈرز، انوینٹری، سپورٹ، مارکیٹنگ اور فنانس کے برابر آپریشنل اختیارات۔'
-                    : 'Equal operational store permissions across catalog, orders, inventory, support & finance.'}
-                </p>
+                      : 'Available secondary slot. Activation requires Main Admin approval.'}
+                  </p>
+                )}
               </div>
             );
           })}
         </div>
       </div>
+
+      {/* Separate Admin Password Governance (Main Admin Only) */}
+      {callerIsMainAdmin && (
+        <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-6 space-y-4">
+          <div>
+            <h3 className="text-base font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#F06A28]" />
+              <span>{isUr ? 'علیحدہ ایڈمن پاس ورڈ مینجمنٹ' : 'Separate Admin Passwords (Encrypted scrypt)'}</span>
+            </h3>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              {isUr
+                ? 'مین ایڈمن یا منظور شدہ سیکنڈری ایڈمنز کے لیے ایڈمن پورٹل کا علیحدہ پاس ورڈ مقرر یا تبدیل کریں (کم از کم 8 حروف + 1 خاص علامت)۔'
+                : 'Set or reset a dedicated Admin Portal password (min 8 chars + 1 special character) separate from customer storefront accounts.'}
+            </p>
+          </div>
+          <form onSubmit={handleSetSeparatePassword} className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+            <select
+              value={pwdTargetEmail}
+              onChange={(e) => setPwdTargetEmail(e.target.value)}
+              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117] text-[#1E242B] dark:text-white font-mono-tabular"
+            >
+              <option value={PRIMARY_ADMIN_EMAIL}>{PRIMARY_ADMIN_EMAIL} (Main Admin)</option>
+              {(teamData?.secondaryAdminEmails || []).map((em) => (
+                <option key={em} value={em}>
+                  {em} (Secondary Admin)
+                </option>
+              ))}
+            </select>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={pwdNew}
+              onChange={(e) => setPwdNew(e.target.value)}
+              placeholder={isUr ? 'نیا ایڈمن پاس ورڈ' : 'New Separate Admin Password'}
+              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117] text-[#1E242B] dark:text-white"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={pwdConfirm}
+              onChange={(e) => setPwdConfirm(e.target.value)}
+              placeholder={isUr ? 'پاس ورڈ کی تصدیق' : 'Confirm Admin Password'}
+              className="px-3 py-2 rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0D1117] text-[#1E242B] dark:text-white"
+            />
+            <button
+              type="submit"
+              disabled={pwdBusy}
+              className="px-4 py-2 rounded-lg bg-[#F06A28] hover:bg-[#D9581A] text-white font-semibold disabled:opacity-50"
+            >
+              {pwdBusy ? 'Updating...' : 'Set / Reset Admin Password'}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Submit Access Request */}
       <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-6 space-y-4">
@@ -615,6 +975,105 @@ export const AdminTeamPanel: React.FC<AdminTeamPanelProps> = ({ onTeamUpdated })
           </div>
         )}
       </div>
+
+      {/* Active Admin Sessions Control & Customer Activity Logs (Main Admin Only) */}
+      {callerIsMainAdmin && (
+        <>
+          <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
+                <ShieldOff className="w-4 h-4 text-[#6366F1]" />
+                <span>
+                  {isUr ? 'فعال ایڈمن سیشنز' : 'Active Persistent Admin Sessions'} ({adminSessions.length})
+                </span>
+              </h3>
+            </div>
+            {adminSessions.length === 0 ? (
+              <p className="text-xs text-[#64748B] py-2">No active persisted Admin sessions found.</p>
+            ) : (
+              <div className="divide-y divide-[#E5E7EB] dark:divide-white/10 text-xs">
+                {adminSessions.map((sess) => (
+                  <div key={sess.sessionId} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="font-mono-tabular font-semibold text-[#1E242B] dark:text-white">
+                        {sess.email}{' '}
+                        <span className="text-[11px] font-normal text-[#64748B]">
+                          ({sess.role} · {sess.provider})
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#64748B] font-mono-tabular">
+                        Last active: {new Date(sess.lastSeenAtMs).toLocaleString()}
+                        {sess.ipAddress ? ` · IP: ${sess.ipAddress}` : ''}
+                      </p>
+                    </div>
+                    {sess.role !== 'main_admin' && (
+                      <button
+                        type="button"
+                        disabled={busyActionId === `rev:${sess.sessionId}`}
+                        onClick={() => void handleRevokeAdminSession({ sessionId: sess.sessionId })}
+                        className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        Revoke Session
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-[#1E242B] dark:text-white flex items-center gap-2">
+                  <History className="w-4 h-4 text-[#F06A28]" />
+                  <span>{isUr ? 'کسٹمر سرگرمی لاگز (مستقل)' : 'Customer Account Activity Logs (Indefinite)'}</span>
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Immutable log of customer signups, logins, password resets, profile edits, orders & logouts.
+                </p>
+              </div>
+              <input
+                type="text"
+                value={activityUidFilter}
+                onChange={(e) => setActivityUidFilter(e.target.value)}
+                placeholder="Filter by email, event or UID..."
+                className="px-3 py-1.5 text-xs rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F8F9FB] dark:bg-[#0D1117]"
+              />
+            </div>
+            <div className="divide-y divide-[#E5E7EB] dark:divide-white/10 text-xs max-h-80 overflow-y-auto">
+              {customerActivity
+                .filter((row) => {
+                  const q = activityUidFilter.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${row.uid} ${row.email || ''} ${row.eventType} ${row.summary}`.toLowerCase().includes(q);
+                })
+                .slice(0, 40)
+                .map((row) => (
+                  <div key={row.logId} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-tabular text-[11px] font-semibold px-2 py-0.5 rounded bg-[#FFF7ED] text-[#C2410C] dark:bg-[#F06A28]/20 dark:text-[#FDBA74]">
+                          {row.eventType}
+                        </span>
+                        <span className="text-[#1E242B] dark:text-white">{row.summary}</span>
+                      </div>
+                      <p dir="ltr" className="text-[11px] font-mono-tabular text-[#64748B]">
+                        {row.email || row.phoneMasked || row.uid} · IP: {row.ipAddress}
+                      </p>
+                    </div>
+                    <span dir="ltr" className="font-mono-tabular text-[11px] text-[#64748B]">
+                      {row.createdAtIso ? new Date(row.createdAtIso).toLocaleString() : '—'}
+                    </span>
+                  </div>
+                ))}
+              {customerActivity.length === 0 && (
+                <p className="text-xs text-[#64748B] py-3">No customer activity logs recorded yet.</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Immutable Admin Team Audit Logs */}
       <div className="rounded-2xl bg-white dark:bg-[#161B22] border border-[#E5E7EB] dark:border-white/10 shadow-[0_1px_2px_rgba(16,24,40,0.04)] p-6 space-y-3">

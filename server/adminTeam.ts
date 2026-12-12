@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import {
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
   MAX_ADMINS,
   MAX_SECONDARY_ADMINS,
   PRIMARY_ADMIN_EMAIL,
@@ -8,21 +9,33 @@ import {
   isValidAsciiEmail,
   normalizeEmail,
   normalizeSecondaryAdminList,
+  normalizeSecondaryAdminPermissions,
   parseAdditionalAdminEmailsFromEnv,
+  type SecondaryAdminPermissions,
 } from '../shared/businessPolicy.js';
 import {
   firebaseConfig,
   fromFirestoreValue,
+  requireMainAdminCaller,
   toFirestoreValue,
   verifyProductAdminCaller,
   type VerifiedFirebaseUser,
 } from './aiProductAssistant.js';
+import { getAdminCredentialRecord } from './adminAuthService.js';
+import { revokeAllPersistedAdminSessionsForEmail } from './adminSessionToken.js';
+import { FieldValue, getAdminFirebaseServices } from './firebaseAdmin.js';
 import { defaultSecurityMonitoring } from './securityMonitoring.js';
+
+function isTestRuntime(): boolean {
+  return Boolean(process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test');
+}
 
 export interface AdminRegistryState {
   exists: boolean;
   mainAdminEmail: string;
   secondaryAdminEmails: string[];
+  pausedSecondaryAdmins: string[];
+  secondaryAdminPermissions: Record<string, SecondaryAdminPermissions>;
   maxAdmins: number;
   updatedAt?: string;
   updatedBy?: string;
@@ -81,14 +94,54 @@ function parseFirestoreDoc(docJson: { name?: string; fields?: Record<string, unk
   return out;
 }
 
+function normalizeRegistryPayload(parsed: Record<string, unknown>, exists: boolean): AdminRegistryState {
+  const secondary = normalizeSecondaryAdminList(
+    Array.isArray(parsed.secondaryAdminEmails)
+      ? parsed.secondaryAdminEmails.filter((v): v is string => typeof v === 'string')
+      : []
+  );
+  const paused = Array.isArray(parsed.pausedSecondaryAdmins)
+    ? parsed.pausedSecondaryAdmins
+        .filter((v): v is string => typeof v === 'string')
+        .map((e) => normalizeEmail(e))
+        .filter((e) => Boolean(e) && secondary.includes(e))
+    : [];
+  const rawPerms =
+    parsed.secondaryAdminPermissions && typeof parsed.secondaryAdminPermissions === 'object'
+      ? (parsed.secondaryAdminPermissions as Record<string, unknown>)
+      : {};
+  const permissions: Record<string, SecondaryAdminPermissions> = {};
+  for (const email of secondary) {
+    permissions[email] = normalizeSecondaryAdminPermissions(rawPerms[email]);
+  }
+  return {
+    exists,
+    mainAdminEmail: PRIMARY_ADMIN_EMAIL,
+    secondaryAdminEmails: secondary,
+    pausedSecondaryAdmins: paused,
+    secondaryAdminPermissions: permissions,
+    maxAdmins: MAX_ADMINS,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+    updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : undefined,
+  };
+}
+
 export async function readAdminRegistry(idToken: string): Promise<AdminRegistryState> {
-  if (!firebaseConfig.projectId) {
-    return {
-      exists: false,
-      mainAdminEmail: PRIMARY_ADMIN_EMAIL,
-      secondaryAdminEmails: [],
-      maxAdmins: MAX_ADMINS,
-    };
+  const empty = normalizeRegistryPayload({}, false);
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const snap = await services.firestore.collection('adminConfig').doc('registry').get();
+        if (!snap.exists) return empty;
+        return normalizeRegistryPayload((snap.data() || {}) as Record<string, unknown>, true);
+      } catch {
+        // Fallback to REST
+      }
+    }
+  }
+  if (!firebaseConfig.projectId || !idToken) {
+    return empty;
   }
   const url = `${getFirestoreBaseUrl()}/documents/adminConfig/registry`;
   try {
@@ -96,35 +149,13 @@ export async function readAdminRegistry(idToken: string): Promise<AdminRegistryS
       headers: { Authorization: `Bearer ${idToken}` },
     });
     if (resp.status === 404 || !resp.ok) {
-      return {
-        exists: false,
-        mainAdminEmail: PRIMARY_ADMIN_EMAIL,
-        secondaryAdminEmails: [],
-        maxAdmins: MAX_ADMINS,
-      };
+      return empty;
     }
     const raw = (await resp.json()) as { fields?: Record<string, unknown> };
     const parsed = parseFirestoreDoc(raw);
-    const secondary = normalizeSecondaryAdminList(
-      Array.isArray(parsed.secondaryAdminEmails)
-        ? parsed.secondaryAdminEmails.filter((v): v is string => typeof v === 'string')
-        : []
-    );
-    return {
-      exists: true,
-      mainAdminEmail: PRIMARY_ADMIN_EMAIL,
-      secondaryAdminEmails: secondary,
-      maxAdmins: MAX_ADMINS,
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
-      updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : undefined,
-    };
+    return normalizeRegistryPayload(parsed, true);
   } catch {
-    return {
-      exists: false,
-      mainAdminEmail: PRIMARY_ADMIN_EMAIL,
-      secondaryAdminEmails: [],
-      maxAdmins: MAX_ADMINS,
-    };
+    return empty;
   }
 }
 
@@ -133,7 +164,25 @@ async function listCollectionDocs(
   idToken: string,
   pageSize = 50
 ): Promise<Array<Record<string, unknown>>> {
-  if (!firebaseConfig.projectId) return [];
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const snap = await services.firestore.collection(collectionName).limit(pageSize).get();
+        return snap.docs.map((d) => {
+          const raw = (d.data() || {}) as Record<string, unknown>;
+          const created =
+            raw.createdAt && typeof (raw.createdAt as { toDate?: () => Date }).toDate === 'function'
+              ? (raw.createdAt as { toDate: () => Date }).toDate().toISOString()
+              : raw.createdAt;
+          return { id: d.id, ...raw, createdAt: created || '' };
+        });
+      } catch {
+        // Fallback to REST
+      }
+    }
+  }
+  if (!firebaseConfig.projectId || !idToken) return [];
   const url = `${getFirestoreBaseUrl()}/documents/${encodeURIComponent(collectionName)}?pageSize=${pageSize}`;
   try {
     const resp = await fetch(url, {
@@ -164,6 +213,74 @@ async function commitFirestoreWrite(
     body: JSON.stringify({ writes }),
   });
   return { ok: resp.ok, status: resp.status };
+}
+
+async function persistRegistryState(
+  caller: VerifiedFirebaseUser,
+  nextState: {
+    secondaryAdminEmails: string[];
+    pausedSecondaryAdmins: string[];
+    secondaryAdminPermissions: Record<string, SecondaryAdminPermissions>;
+  },
+  audit: { action: string; targetEmail?: string; summary: string }
+): Promise<{ ok: boolean; status: number }> {
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const logId = generateId('admaudit');
+        const batch = services.firestore.batch();
+        batch.set(
+          services.firestore.collection('adminConfig').doc('registry'),
+          {
+            mainAdminEmail: PRIMARY_ADMIN_EMAIL,
+            secondaryAdminEmails: nextState.secondaryAdminEmails,
+            pausedSecondaryAdmins: nextState.pausedSecondaryAdmins,
+            secondaryAdminPermissions: nextState.secondaryAdminPermissions,
+            maxAdmins: MAX_ADMINS,
+            updatedBy: caller.email,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        batch.set(services.firestore.collection('adminAuditLogs').doc(logId), {
+          action: audit.action,
+          actorEmail: caller.email,
+          actorUid: caller.uid,
+          targetEmail: audit.targetEmail || '',
+          summary: audit.summary.slice(0, 500),
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        await batch.commit();
+        return { ok: true, status: 200 };
+      } catch {
+        // Fallback to REST commit below
+      }
+    }
+  }
+
+  return commitFirestoreWrite(caller.idToken, [
+    {
+      update: {
+        name: getDocName('adminConfig', 'registry'),
+        fields: {
+          mainAdminEmail: toFirestoreValue(PRIMARY_ADMIN_EMAIL),
+          secondaryAdminEmails: toFirestoreValue(nextState.secondaryAdminEmails),
+          pausedSecondaryAdmins: toFirestoreValue(nextState.pausedSecondaryAdmins),
+          secondaryAdminPermissions: toFirestoreValue(nextState.secondaryAdminPermissions),
+          maxAdmins: toFirestoreValue(MAX_ADMINS),
+          updatedBy: toFirestoreValue(caller.email),
+        },
+      },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+    buildAuditLogWrite({
+      action: audit.action,
+      caller,
+      targetEmail: audit.targetEmail,
+      summary: audit.summary,
+    }),
+  ]);
 }
 
 function buildAuditLogWrite(params: {
@@ -276,7 +393,7 @@ export function validateNewAdminCandidate(params: {
 }
 
 export async function handleGetAdminTeam(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await requireMainAdminCaller(req, res);
   if (!caller) return;
 
   const registry = await readAdminRegistry(caller.idToken);
@@ -320,6 +437,11 @@ export async function handleGetAdminTeam(req: Request, res: Response): Promise<v
     (email) => !registry.secondaryAdminEmails.includes(email)
   );
 
+  const hasSeparatePasswordByEmail: Record<string, boolean> = {};
+  for (const em of [PRIMARY_ADMIN_EMAIL, ...registry.secondaryAdminEmails]) {
+    hasSeparatePasswordByEmail[em] = Boolean(await getAdminCredentialRecord(em));
+  }
+
   res.json({
     success: true,
     maxAdmins: MAX_ADMINS,
@@ -329,10 +451,14 @@ export async function handleGetAdminTeam(req: Request, res: Response): Promise<v
       0,
       MAX_SECONDARY_ADMINS - registry.secondaryAdminEmails.length
     ),
-    callerIsMainAdmin: caller.isMainAdmin === true,
-    callerRole: caller.adminRole || (caller.isMainAdmin ? 'main_admin' : 'secondary_admin'),
+    callerIsMainAdmin: true,
+    callerRole: 'main_admin',
+    callerPermissions: DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
     slots: buildAdminSlotsSummary(registry.secondaryAdminEmails),
     secondaryAdminEmails: registry.secondaryAdminEmails,
+    pausedSecondaryAdmins: registry.pausedSecondaryAdmins,
+    secondaryAdminPermissions: registry.secondaryAdminPermissions,
+    hasSeparatePasswordByEmail,
     envSecondaryEmailsConfigured: envParsed.emails,
     unsyncedEnvAdmins,
     requests,
@@ -341,7 +467,7 @@ export async function handleGetAdminTeam(req: Request, res: Response): Promise<v
 }
 
 export async function handleCreateAdminRequest(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await requireMainAdminCaller(req, res);
   if (!caller) return;
 
   const body = (req.body || {}) as { candidateEmail?: unknown; note?: unknown };
@@ -372,33 +498,71 @@ export async function handleCreateAdminRequest(req: Request, res: Response): Pro
 
   const requestId = generateId('admreq');
   const nowIso = new Date().toISOString();
-  const reqFields: Record<string, unknown> = {
-    candidateEmail: toFirestoreValue(check.candidateEmail),
-    requestedByEmail: toFirestoreValue(caller.email),
-    requestedByUid: toFirestoreValue(caller.uid),
-    note: toFirestoreValue(note),
-    status: toFirestoreValue('pending'),
-  };
 
-  const commit = await commitFirestoreWrite(caller.idToken, [
-    {
-      update: {
-        name: getDocName('adminAccessRequests', requestId),
-        fields: reqFields,
+  let savedOk = false;
+  let saveStatus = 500;
+
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const logId = generateId('admaudit');
+        const batch = services.firestore.batch();
+        batch.set(services.firestore.collection('adminAccessRequests').doc(requestId), {
+          candidateEmail: check.candidateEmail,
+          requestedByEmail: caller.email,
+          requestedByUid: caller.uid,
+          note,
+          status: 'pending',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        batch.set(services.firestore.collection('adminAuditLogs').doc(logId), {
+          action: 'ADMIN_ACCESS_REQUESTED',
+          actorEmail: caller.email,
+          actorUid: caller.uid,
+          targetEmail: check.candidateEmail,
+          summary: `Main Admin created Secondary Admin request for ${check.candidateEmail}.`,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        await batch.commit();
+        savedOk = true;
+        saveStatus = 200;
+      } catch {
+        // Fall through to REST
+      }
+    }
+  }
+
+  if (!savedOk) {
+    const reqFields: Record<string, unknown> = {
+      candidateEmail: toFirestoreValue(check.candidateEmail),
+      requestedByEmail: toFirestoreValue(caller.email),
+      requestedByUid: toFirestoreValue(caller.uid),
+      note: toFirestoreValue(note),
+      status: toFirestoreValue('pending'),
+    };
+    const commit = await commitFirestoreWrite(caller.idToken, [
+      {
+        update: {
+          name: getDocName('adminAccessRequests', requestId),
+          fields: reqFields,
+        },
+        currentDocument: { exists: false },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
       },
-      currentDocument: { exists: false },
-      updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-    },
-    buildAuditLogWrite({
-      action: 'ADMIN_ACCESS_REQUESTED',
-      caller,
-      targetEmail: check.candidateEmail,
-      summary: `Admin access requested for ${check.candidateEmail} by ${caller.email}.`,
-    }),
-  ]);
+      buildAuditLogWrite({
+        action: 'ADMIN_ACCESS_REQUESTED',
+        caller,
+        targetEmail: check.candidateEmail,
+        summary: `Admin access requested for ${check.candidateEmail} by ${caller.email}.`,
+      }),
+    ]);
+    savedOk = commit.ok;
+    saveStatus = commit.status;
+  }
 
-  if (!commit.ok) {
-    res.status(commit.status === 403 ? 403 : 500).json({
+  if (!savedOk) {
+    res.status(saveStatus === 403 ? 403 : 500).json({
       success: false,
       code: 'ADMIN_REQUEST_SAVE_FAILED',
       error: 'Unable to record admin access request.',
@@ -412,7 +576,7 @@ export async function handleCreateAdminRequest(req: Request, res: Response): Pro
     actorUid: caller.uid,
     actorEmail: caller.email,
     targetPath: `adminAccessRequests/${requestId}`,
-    summary: `New Secondary Admin access request submitted for ${check.candidateEmail} by ${caller.email}. Main Admin approval required.`,
+    summary: `New Secondary Admin access request submitted for ${check.candidateEmail} by ${caller.email}.`,
     idToken: caller.idToken,
     secondaryAdminEmails: registry.secondaryAdminEmails,
   });
@@ -450,7 +614,11 @@ export async function handleDecideAdminRequest(req: Request, res: Response): Pro
     return;
   }
 
-  const body = (req.body || {}) as { decision?: unknown; decisionNote?: unknown };
+  const body = (req.body || {}) as {
+    decision?: unknown;
+    decisionNote?: unknown;
+    permissions?: Partial<SecondaryAdminPermissions>;
+  };
   const decision = body.decision === 'approved' ? 'approved' : body.decision === 'rejected' ? 'rejected' : '';
   if (!decision) {
     res.status(400).json({
@@ -462,21 +630,42 @@ export async function handleDecideAdminRequest(req: Request, res: Response): Pro
   }
   const decisionNote = typeof body.decisionNote === 'string' ? body.decisionNote.trim().slice(0, 300) : '';
 
-  const reqUrl = `${getFirestoreBaseUrl()}/documents/adminAccessRequests/${encodeURIComponent(requestId)}`;
-  const reqResp = await fetch(reqUrl, {
-    headers: { Authorization: `Bearer ${caller.idToken}` },
-  });
-  if (reqResp.status === 404) {
-    res.status(404).json({ success: false, code: 'REQUEST_NOT_FOUND', error: 'Admin access request not found.' });
-    return;
+  let rawReq: Record<string, unknown> | null = null;
+  let existingCreatedAtField: unknown;
+  let loadedViaSdk = false;
+
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      loadedViaSdk = true;
+      const snap = await services.firestore.collection('adminAccessRequests').doc(requestId).get();
+      if (!snap.exists) {
+        res.status(404).json({ success: false, code: 'REQUEST_NOT_FOUND', error: 'Admin access request not found.' });
+        return;
+      }
+      rawReq = { id: snap.id, ...(snap.data() || {}) };
+    }
   }
-  if (!reqResp.ok) {
-    res.status(500).json({ success: false, code: 'REQUEST_READ_FAILED', error: 'Unable to load admin access request.' });
-    return;
+
+  if (!loadedViaSdk) {
+    const reqUrl = `${getFirestoreBaseUrl()}/documents/adminAccessRequests/${encodeURIComponent(requestId)}`;
+    const reqResp = await fetch(reqUrl, {
+      headers: { Authorization: `Bearer ${caller.idToken}` },
+    });
+    if (reqResp.status === 404) {
+      res.status(404).json({ success: false, code: 'REQUEST_NOT_FOUND', error: 'Admin access request not found.' });
+      return;
+    }
+    if (!reqResp.ok) {
+      res.status(500).json({ success: false, code: 'REQUEST_READ_FAILED', error: 'Unable to load admin access request.' });
+      return;
+    }
+    const rawDocJson = (await reqResp.json()) as { name?: string; fields?: Record<string, unknown> };
+    rawReq = parseFirestoreDoc(rawDocJson);
+    existingCreatedAtField = rawDocJson.fields?.createdAt;
   }
-  const rawDocJson = (await reqResp.json()) as { name?: string; fields?: Record<string, unknown> };
-  const rawReq = parseFirestoreDoc(rawDocJson);
-  if (rawReq.status !== 'pending') {
+
+  if (!rawReq || rawReq.status !== 'pending') {
     res.status(409).json({
       success: false,
       code: 'REQUEST_ALREADY_DECIDED',
@@ -496,7 +685,9 @@ export async function handleDecideAdminRequest(req: Request, res: Response): Pro
   }
 
   const registry = await readAdminRegistry(caller.idToken);
-  const writes: Array<Record<string, unknown>> = [];
+  let updatedSecondary = [...registry.secondaryAdminEmails];
+  const updatedPermissions = { ...registry.secondaryAdminPermissions };
+  const updatedPaused = registry.pausedSecondaryAdmins.filter((e) => e !== candidateEmail);
 
   if (decision === 'approved') {
     if (registry.secondaryAdminEmails.includes(candidateEmail)) {
@@ -515,65 +706,126 @@ export async function handleDecideAdminRequest(req: Request, res: Response): Pro
       });
       return;
     }
-
-    const updatedSecondary = normalizeSecondaryAdminList([
+    updatedSecondary = normalizeSecondaryAdminList([
       ...registry.secondaryAdminEmails,
       candidateEmail,
     ]);
+    updatedPermissions[candidateEmail] = normalizeSecondaryAdminPermissions(body.permissions);
+  }
+
+  let committed = false;
+  let commitStatus = 500;
+
+  if (!isTestRuntime()) {
+    const services = getAdminFirebaseServices();
+    if (services.ok) {
+      try {
+        const logId = generateId('admaudit');
+        const batch = services.firestore.batch();
+        if (decision === 'approved') {
+          batch.set(
+            services.firestore.collection('adminConfig').doc('registry'),
+            {
+              mainAdminEmail: PRIMARY_ADMIN_EMAIL,
+              secondaryAdminEmails: updatedSecondary,
+              pausedSecondaryAdmins: updatedPaused,
+              secondaryAdminPermissions: updatedPermissions,
+              maxAdmins: MAX_ADMINS,
+              updatedBy: caller.email,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        batch.set(
+          services.firestore.collection('adminAccessRequests').doc(requestId),
+          {
+            status: decision,
+            decidedByEmail: caller.email,
+            decidedByUid: caller.uid,
+            decisionNote,
+            decidedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        batch.set(services.firestore.collection('adminAuditLogs').doc(logId), {
+          action: decision === 'approved' ? 'ADMIN_ACCESS_APPROVED' : 'ADMIN_ACCESS_REJECTED',
+          actorEmail: caller.email,
+          actorUid: caller.uid,
+          targetEmail: candidateEmail,
+          summary: `Main Admin ${caller.email} ${decision} Secondary Admin access for ${candidateEmail}.`,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        await batch.commit();
+        committed = true;
+        commitStatus = 200;
+      } catch {
+        committed = false;
+      }
+    }
+  }
+
+  if (!committed) {
+    const writes: Array<Record<string, unknown>> = [];
+    if (decision === 'approved') {
+      writes.push({
+        update: {
+          name: getDocName('adminConfig', 'registry'),
+          fields: {
+            mainAdminEmail: toFirestoreValue(PRIMARY_ADMIN_EMAIL),
+            secondaryAdminEmails: toFirestoreValue(updatedSecondary),
+            pausedSecondaryAdmins: toFirestoreValue(updatedPaused),
+            secondaryAdminPermissions: toFirestoreValue(updatedPermissions),
+            maxAdmins: toFirestoreValue(MAX_ADMINS),
+            updatedBy: toFirestoreValue(caller.email),
+          },
+        },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+
+    const updatedReqFields: Record<string, unknown> = {
+      candidateEmail: toFirestoreValue(candidateEmail),
+      requestedByEmail: toFirestoreValue(String(rawReq.requestedByEmail || '')),
+      requestedByUid: toFirestoreValue(String(rawReq.requestedByUid || '')),
+      note: toFirestoreValue(String(rawReq.note || '')),
+      status: toFirestoreValue(decision),
+      ...(existingCreatedAtField ? { createdAt: existingCreatedAtField } : {}),
+      decidedByEmail: toFirestoreValue(caller.email),
+      decidedByUid: toFirestoreValue(caller.uid),
+      decisionNote: toFirestoreValue(decisionNote),
+    };
 
     writes.push({
       update: {
-        name: getDocName('adminConfig', 'registry'),
-        fields: {
-          mainAdminEmail: toFirestoreValue(PRIMARY_ADMIN_EMAIL),
-          secondaryAdminEmails: toFirestoreValue(updatedSecondary),
-          maxAdmins: toFirestoreValue(MAX_ADMINS),
-          updatedBy: toFirestoreValue(caller.email),
-        },
+        name: getDocName('adminAccessRequests', requestId),
+        fields: updatedReqFields,
       },
-      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      currentDocument: { exists: true },
+      updateTransforms: [
+        { fieldPath: 'decidedAt', setToServerValue: 'REQUEST_TIME' },
+        ...(!existingCreatedAtField
+          ? [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }]
+          : []),
+      ],
     });
+
+    writes.push(
+      buildAuditLogWrite({
+        action: decision === 'approved' ? 'ADMIN_ACCESS_APPROVED' : 'ADMIN_ACCESS_REJECTED',
+        caller,
+        targetEmail: candidateEmail,
+        summary: `Main Admin ${caller.email} ${decision} Secondary Admin access for ${candidateEmail}.`,
+      })
+    );
+
+    const restCommit = await commitFirestoreWrite(caller.idToken, writes);
+    committed = restCommit.ok;
+    commitStatus = restCommit.status;
   }
 
-  const existingCreatedAtField = rawDocJson.fields?.createdAt;
-  const updatedReqFields: Record<string, unknown> = {
-    candidateEmail: toFirestoreValue(candidateEmail),
-    requestedByEmail: toFirestoreValue(String(rawReq.requestedByEmail || '')),
-    requestedByUid: toFirestoreValue(String(rawReq.requestedByUid || '')),
-    note: toFirestoreValue(String(rawReq.note || '')),
-    status: toFirestoreValue(decision),
-    ...(existingCreatedAtField ? { createdAt: existingCreatedAtField } : {}),
-    decidedByEmail: toFirestoreValue(caller.email),
-    decidedByUid: toFirestoreValue(caller.uid),
-    decisionNote: toFirestoreValue(decisionNote),
-  };
-
-  writes.push({
-    update: {
-      name: getDocName('adminAccessRequests', requestId),
-      fields: updatedReqFields,
-    },
-    currentDocument: { exists: true },
-    updateTransforms: [
-      { fieldPath: 'decidedAt', setToServerValue: 'REQUEST_TIME' },
-      ...(!existingCreatedAtField
-        ? [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }]
-        : []),
-    ],
-  });
-
-  writes.push(
-    buildAuditLogWrite({
-      action: decision === 'approved' ? 'ADMIN_ACCESS_APPROVED' : 'ADMIN_ACCESS_REJECTED',
-      caller,
-      targetEmail: candidateEmail,
-      summary: `Main Admin ${caller.email} ${decision} Secondary Admin access for ${candidateEmail}.`,
-    })
-  );
-
-  const commit = await commitFirestoreWrite(caller.idToken, writes);
-  if (!commit.ok) {
-    res.status(commit.status === 403 ? 403 : 500).json({
+  if (!committed) {
+    res.status(commitStatus === 403 ? 403 : 500).json({
       success: false,
       code: 'ADMIN_DECISION_FAILED',
       error: 'Unable to apply Admin access decision.',
@@ -630,27 +882,23 @@ export async function handleRemoveSecondaryAdmin(req: Request, res: Response): P
   }
 
   const updatedSecondary = registry.secondaryAdminEmails.filter((e) => e !== targetEmail);
+  const updatedPaused = registry.pausedSecondaryAdmins.filter((e) => e !== targetEmail);
+  const updatedPermissions = { ...registry.secondaryAdminPermissions };
+  delete updatedPermissions[targetEmail];
 
-  const commit = await commitFirestoreWrite(caller.idToken, [
+  const commit = await persistRegistryState(
+    caller,
     {
-      update: {
-        name: getDocName('adminConfig', 'registry'),
-        fields: {
-          mainAdminEmail: toFirestoreValue(PRIMARY_ADMIN_EMAIL),
-          secondaryAdminEmails: toFirestoreValue(updatedSecondary),
-          maxAdmins: toFirestoreValue(MAX_ADMINS),
-          updatedBy: toFirestoreValue(caller.email),
-        },
-      },
-      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      secondaryAdminEmails: updatedSecondary,
+      pausedSecondaryAdmins: updatedPaused,
+      secondaryAdminPermissions: updatedPermissions,
     },
-    buildAuditLogWrite({
+    {
       action: actionType === 'deactivate' ? 'SECONDARY_ADMIN_DEACTIVATED' : 'SECONDARY_ADMIN_REMOVED',
-      caller,
       targetEmail,
       summary: `Main Admin ${caller.email} ${actionType}d Secondary Admin ${targetEmail}.`,
-    }),
-  ]);
+    }
+  );
 
   if (!commit.ok) {
     res.status(commit.status === 403 ? 403 : 500).json({
@@ -660,6 +908,8 @@ export async function handleRemoveSecondaryAdmin(req: Request, res: Response): P
     });
     return;
   }
+
+  await revokeAllPersistedAdminSessionsForEmail(targetEmail, caller.email);
 
   void defaultSecurityMonitoring.raiseAlert({
     triggerType: 'admin_removed',
@@ -677,5 +927,144 @@ export async function handleRemoveSecondaryAdmin(req: Request, res: Response): P
     removedEmail: targetEmail,
     secondaryAdminEmails: updatedSecondary,
     activeAdminsCount: 1 + updatedSecondary.length,
+  });
+}
+
+export async function handleUpdateSecondaryAdminPermissions(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const caller = await requireMainAdminCaller(req, res);
+  if (!caller) return;
+
+  const body = (req.body || {}) as {
+    email?: string;
+    permissions?: Partial<SecondaryAdminPermissions>;
+  };
+  const targetEmail = normalizeEmail(typeof body.email === 'string' ? body.email : '');
+  if (!targetEmail || isMainAdminEmail(targetEmail)) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_TARGET_ADMIN',
+      error: 'Provide an approved Secondary Admin email.',
+    });
+    return;
+  }
+
+  const registry = await readAdminRegistry(caller.idToken);
+  if (!registry.secondaryAdminEmails.includes(targetEmail)) {
+    res.status(404).json({
+      success: false,
+      code: 'SECONDARY_ADMIN_NOT_FOUND',
+      error: 'Target email is not an active Secondary Admin.',
+    });
+    return;
+  }
+
+  const nextPerms = normalizeSecondaryAdminPermissions({
+    ...(registry.secondaryAdminPermissions[targetEmail] || DEFAULT_SECONDARY_ADMIN_PERMISSIONS),
+    ...(body.permissions || {}),
+  });
+  const updatedPermsMap = {
+    ...registry.secondaryAdminPermissions,
+    [targetEmail]: nextPerms,
+  };
+
+  const commit = await persistRegistryState(
+    caller,
+    {
+      secondaryAdminEmails: registry.secondaryAdminEmails,
+      pausedSecondaryAdmins: registry.pausedSecondaryAdmins,
+      secondaryAdminPermissions: updatedPermsMap,
+    },
+    {
+      action: 'SECONDARY_ADMIN_PERMISSIONS_UPDATED',
+      targetEmail,
+      summary: `Main Admin updated Secondary Admin permissions for ${targetEmail}.`,
+    }
+  );
+
+  if (!commit.ok) {
+    res.status(500).json({
+      success: false,
+      code: 'PERMISSIONS_UPDATE_FAILED',
+      error: 'Unable to update Secondary Admin permissions.',
+    });
+    return;
+  }
+
+  res.json({
+    success: true,
+    email: targetEmail,
+    permissions: nextPerms,
+  });
+}
+
+export async function handleToggleSecondaryAdminPause(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const caller = await requireMainAdminCaller(req, res);
+  if (!caller) return;
+
+  const body = (req.body || {}) as { email?: string; paused?: boolean };
+  const targetEmail = normalizeEmail(typeof body.email === 'string' ? body.email : '');
+  const paused = Boolean(body.paused);
+
+  if (!targetEmail || isMainAdminEmail(targetEmail)) {
+    res.status(400).json({
+      success: false,
+      code: 'CANNOT_MODIFY_MAIN_ADMIN',
+      error: 'Provide an approved Secondary Admin email.',
+    });
+    return;
+  }
+
+  const registry = await readAdminRegistry(caller.idToken);
+  if (!registry.secondaryAdminEmails.includes(targetEmail)) {
+    res.status(404).json({
+      success: false,
+      code: 'SECONDARY_ADMIN_NOT_FOUND',
+      error: 'Target email is not an active Secondary Admin.',
+    });
+    return;
+  }
+
+  const nextPaused = paused
+    ? Array.from(new Set([...registry.pausedSecondaryAdmins, targetEmail]))
+    : registry.pausedSecondaryAdmins.filter((e) => e !== targetEmail);
+
+  const commit = await persistRegistryState(
+    caller,
+    {
+      secondaryAdminEmails: registry.secondaryAdminEmails,
+      pausedSecondaryAdmins: nextPaused,
+      secondaryAdminPermissions: registry.secondaryAdminPermissions,
+    },
+    {
+      action: paused ? 'SECONDARY_ADMIN_PAUSED' : 'SECONDARY_ADMIN_RESUMED',
+      targetEmail,
+      summary: `Main Admin ${paused ? 'paused' : 'resumed'} Secondary Admin ${targetEmail}.`,
+    }
+  );
+
+  if (!commit.ok) {
+    res.status(500).json({
+      success: false,
+      code: 'PAUSE_UPDATE_FAILED',
+      error: 'Unable to update Secondary Admin status.',
+    });
+    return;
+  }
+
+  if (paused) {
+    await revokeAllPersistedAdminSessionsForEmail(targetEmail, caller.email);
+  }
+
+  res.json({
+    success: true,
+    email: targetEmail,
+    paused,
+    pausedSecondaryAdmins: nextPaused,
   });
 }

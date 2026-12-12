@@ -17,6 +17,7 @@ export async function apiFetch(
   }
   return fetch(input, {
     ...init,
+    credentials: init.credentials ?? 'same-origin',
     headers,
   });
 }

@@ -8,6 +8,7 @@ import {
 import {
   firebaseConfig,
   fromFirestoreValue,
+  requireMainAdminCaller,
   toFirestoreValue,
   verifyProductAdminCaller,
   verifyRecentAdminReauth,
@@ -257,17 +258,18 @@ export function trackFailedAdminLoginSignal(email: string, clientIp: string): {
     if (oldest) failedAdminAttemptsByKey.delete(oldest);
   }
 
-  if (list.length >= 3) {
-    // Risk signal ONLY — never auto-disables Admin permanently; Main Admin reviews
-    recordSuspiciousAdminSignal({
-      alertType: 'failed_admin_login_burst',
-      severity: list.length >= 5 ? 'high' : 'medium',
-      actorEmail: String(email || 'unknown').slice(0, 120),
-      actorUid: 'unauthenticated',
-      summary: `Repeated failed Admin sign-in attempts detected (${list.length} in 15m). Manual Main Admin review recommended.`,
-    });
-    return { escalated: true, attemptsInWindow: list.length };
-  }
+  // Policy: Wrong Admin password attempts NEVER auto-lock Admin and NEVER trigger security alerts after 3 attempts (audit-log only).
+  defaultSecurityMonitoring.recordLog({
+    eventType: 'admin_login_failed_audit',
+    severity: 'low',
+    actorEmail: String(email || 'unknown').slice(0, 120),
+    actorUid: 'unauthenticated',
+    targetPath: 'admin/login',
+    clientIp,
+    outcome: 'blocked',
+    summary: `Audit: Failed Admin password attempt recorded (${list.length} in 15m window; no lockout or alert raised).`,
+  });
+
   return { escalated: false, attemptsInWindow: list.length };
 }
 
@@ -313,23 +315,8 @@ export async function trackFailedAdminLoginSignalPersistent(
     count = local.attemptsInWindow;
   }
 
-  if (count >= 3 && !local.escalated) {
-    await defaultSecurityMonitoring.raiseAlert({
-      triggerType: 'auth_failure_burst',
-      severity: count >= 5 ? 'high' : 'medium',
-      actorEmail: String(email || 'unknown').slice(0, 120),
-      actorUid: 'unauthenticated',
-      clientIp,
-      targetPath: 'admin/login',
-      summary: `Repeated failed Admin sign-in attempts detected (${count} in 15m). Manual Main Admin review recommended.`,
-    });
-    return { escalated: true, attemptsInWindow: count };
-  }
-
-  if (local.escalated) {
-    await defaultSecurityMonitoring.flushPersistence();
-  }
-  return { escalated: count >= 3, attemptsInWindow: Math.max(count, local.attemptsInWindow) };
+  await defaultSecurityMonitoring.flushPersistence();
+  return { escalated: false, attemptsInWindow: Math.max(count, local.attemptsInWindow) };
 }
 
 export async function handleAdminReauthCheck(req: Request, res: Response): Promise<void> {
@@ -426,7 +413,7 @@ export async function handleRecordFailedAdminLoginAttempt(
 }
 
 export async function handleGetSecurityAlerts(req: Request, res: Response): Promise<void> {
-  const caller = await verifyProductAdminCaller(req, res);
+  const caller = await requireMainAdminCaller(req, res);
   if (!caller) return;
 
   let firestoreAlerts: SecurityAlertItem[] = [];
