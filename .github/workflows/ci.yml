@@ -52,11 +52,21 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Setup Java 17 for Firebase Emulators
-        uses: actions/setup-java@v4
+      - name: Setup Java 25 for Firebase Emulators
+        id: setup-java
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '25'
+
+      - name: Verify Java 25 runtime and environment
+        run: |
+          echo "JAVA_HOME=${JAVA_HOME}"
+          echo "PATH=${PATH}"
+          which java
+          java --version
+          test -n "${JAVA_HOME}"
+          test -x "${JAVA_HOME}/bin/java"
 
       - name: Install dependencies and Firebase CLI
         run: |

@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const STORAGE_RULES_PATH = path.resolve(process.cwd(), 'storage.rules');
-const ISOLATED_TEST_PROJECT_ID = 'demo-nikzorah-storage-test';
+const ENV_EMULATOR_PROJECT_ID = (process.env.GCLOUD_PROJECT || '').trim();
+const ISOLATED_TEST_PROJECT_ID = ENV_EMULATOR_PROJECT_ID.startsWith('demo-')
+  ? ENV_EMULATOR_PROJECT_ID
+  : 'demo-nikzorah-storage-test';
 const ISOLATED_TEST_BUCKET = `${ISOLATED_TEST_PROJECT_ID}.appspot.com`;
 const TARGET_FIRESTORE_DB = 'ai-studio-1da9843d-c608-447f-9ed9-4d7e707e2093';
 
