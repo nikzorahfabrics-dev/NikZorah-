@@ -142,6 +142,7 @@ import {
   handleMainAdminExecuteDeletionRequest,
 } from './accountGovernance.js';
 import { handleRobotsTxt, handleSitemapXml } from './seoSitemap.js';
+import { PUBLIC_SEO_ROUTE_PATHS, handleLlmsTxt, handleSeoHtml } from './seoHtml.js';
 import {
   ADMIN_NOTIFICATION_EMAIL,
   FREE_DELIVERY_MIN_TOTAL_UNITS,
@@ -1736,6 +1737,13 @@ Authenticated Customer Orders (${ordersList.length}): ${JSON.stringify(ordersLis
   // Dynamic SEO Sitemap & Robots.txt (canonical HTTPS URLs)
   app.get('/robots.txt', handleRobotsTxt);
   app.get('/sitemap.xml', handleSitemapXml);
+  app.get('/llms.txt', handleLlmsTxt);
+
+  // Server-side SEO HTML for public routes: unique title/meta/canonical,
+  // JSON-LD and semantic fallback content in raw HTML (see server/seoHtml.ts).
+  // On Vercel these paths are rewritten to this function; unknown paths are
+  // not rewritten and return a real 404 instead of the SPA shell.
+  app.get(PUBLIC_SEO_ROUTE_PATHS, handleSeoHtml);
 
   // Strict JSON 404 & Sanitized Error Boundary for all /api/* routes (prevents SPA HTML & stack/path leakage)
   app.use('/api', (_req: Request, res: Response) => {
