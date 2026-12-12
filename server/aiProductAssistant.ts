@@ -709,7 +709,60 @@ export async function authenticateProductAdmin(
   }
 
   let caller: VerifiedFirebaseUser;
-  if (match) {
+  if (activePersistentCookie && verifiedCookiePayload?.ok) {
+    // The signed, server-issued Admin cookie is the authoritative identity for a
+    // persistent Admin session. In particular, separate Admin-password login may
+    // use a Firebase custom token whose synthetic UID has no email claim. Prefer
+    // the verified cookie email/role context instead of rejecting that valid
+    // session because the accompanying Firebase token lacks an email claim.
+    const p = verifiedCookiePayload.payload;
+    let bearerCaller: VerifiedFirebaseUser | null = null;
+
+    if (match) {
+      try {
+        bearerCaller = await verifyFirebaseIdToken(match[1].trim());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid session token.';
+        console.warn('[ADMIN_AUTH_FAILURE]', msg);
+        return {
+          ok: false,
+          status: 401,
+          code: 'AUTH_INVALID_OR_EXPIRED',
+          details: 'Session invalid or expired. Please sign in again.',
+        };
+      }
+
+      // Bind the bearer token to the same UID as the signed Admin cookie. A
+      // different Firebase identity must never borrow an existing Admin cookie.
+      if (
+        bearerCaller.uid !== p.uid ||
+        (bearerCaller.email &&
+          normalizeEmail(bearerCaller.email) !== normalizeEmail(p.email))
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ADMIN_SESSION_IDENTITY_MISMATCH',
+          details: 'The Firebase identity does not match the active Admin session. Please sign in again.',
+        };
+      }
+    }
+
+    const projectId = (firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
+    caller = {
+      ...(bearerCaller || {}),
+      uid: p.uid,
+      email: p.email,
+      emailVerified: true,
+      phoneNumber: bearerCaller?.phoneNumber || null,
+      authTime: p.authTime,
+      signInProvider: p.provider === 'google' ? 'google.com' : 'password',
+      aud: bearerCaller?.aud || projectId,
+      iss: bearerCaller?.iss || (projectId ? `https://securetoken.google.com/${projectId}` : ''),
+      idToken: bearerCaller?.idToken || '',
+      adminSessionId: p.sessionId,
+    };
+  } else if (match) {
     const idToken = match[1].trim();
     try {
       caller = await verifyFirebaseIdToken(idToken);
@@ -733,21 +786,6 @@ export async function authenticateProductAdmin(
         details: 'Verified email authentication is required to access Admin controls.',
       };
     }
-  } else if (activePersistentCookie && verifiedCookiePayload && verifiedCookiePayload.ok) {
-    const p = verifiedCookiePayload.payload;
-    const projectId = (firebaseConfig.projectId || process.env.FIREBASE_PROJECT_ID || '').trim();
-    caller = {
-      uid: p.uid,
-      email: p.email,
-      emailVerified: true,
-      phoneNumber: null,
-      authTime: p.authTime,
-      signInProvider: p.provider === 'google' ? 'google.com' : 'password',
-      aud: projectId,
-      iss: projectId ? `https://securetoken.google.com/${projectId}` : '',
-      idToken: '',
-      adminSessionId: p.sessionId,
-    };
   } else {
     return {
       ok: false,
