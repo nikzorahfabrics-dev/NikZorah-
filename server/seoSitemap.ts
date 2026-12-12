@@ -472,7 +472,12 @@ export function injectFabricsRouteSeoIntoHtml(html: string, reqPath: string, bas
       `<meta name="twitter:description" content="${safeDesc}" />`
     );
 
-  if (!/<link\s+rel="canonical"/i.test(updated)) {
+  if (/<link\s+rel="canonical"[^>]*>/i.test(updated)) {
+    updated = updated.replace(
+      /<link\s+rel="canonical"[^>]*>/i,
+      `<link rel="canonical" href="${safeCanonical}" data-seo-route="true" />`
+    );
+  } else {
     updated = updated.replace(
       '</head>',
       `    <link rel="canonical" href="${safeCanonical}" data-seo-route="true" />\n  </head>`
