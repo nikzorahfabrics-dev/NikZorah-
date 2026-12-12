@@ -51,22 +51,44 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "Store",
-        "name": "NikZorah",
-        "description": "Official NikZorah retail e-commerce store offering Pakistani Fabrics and curated Watches across Pakistan.",
-        "email": "nikzorahgroupofcompanies@gmail.com",
-        "telephone": "+92-306-5257564",
-        "currenciesAccepted": "PKR",
-        "contactPoint": {
-          "@type": "ContactPoint",
-          "telephone": "+92-306-5257564",
-          "email": "nikzorahgroupofcompanies@gmail.com",
-          "contactType": "customer service",
-          "areaServed": "PK",
-          "availableLanguage": ["English", "Urdu"]
-        }
+        "@graph": [
+          {
+            "@type": "Store",
+            "@id": "https://nikzorahe-commerce.vercel.app/#store",
+            "name": "NikZorah",
+            "url": "https://nikzorahe-commerce.vercel.app/",
+            "description": "Shop unstitched Pakistani fabrics online at NikZorah. Explore available lawn, khaddar, linen, cotton and seasonal fabric collections with PKR pricing.",
+            "image": "https://nikzorahe-commerce.vercel.app/assets/images/nikzorah_studio_hero_1795620182263-1376.webp",
+            "logo": "https://nikzorahe-commerce.vercel.app/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.44.23_PM_37d2ae27.jpeg",
+            "email": "nikzorahgroupofcompanies@gmail.com",
+            "telephone": "+92-306-5257564",
+            "currenciesAccepted": "PKR",
+            "areaServed": {
+              "@type": "Country",
+              "name": "Pakistan"
+            },
+            "contactPoint": {
+              "@type": "ContactPoint",
+              "telephone": "+92-306-5257564",
+              "email": "nikzorahgroupofcompanies@gmail.com",
+              "contactType": "customer service",
+              "areaServed": "PK",
+              "availableLanguage": ["English", "Urdu"]
+            }
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://nikzorahe-commerce.vercel.app/#website",
+            "url": "https://nikzorahe-commerce.vercel.app/",
+            "name": "NikZorah",
+            "inLanguage": ["en", "ur"],
+            "publisher": {
+              "@id": "https://nikzorahe-commerce.vercel.app/#store"
+            }
+          }
+        ]
       }
-    </script>
+    </script>ipt>
   </head>
   <body class="bg-white text-[#1E242B] dark:bg-[#0F1419] dark:text-[#F1F5F9] antialiased selection:bg-[#F06A28] selection:text-white">
     <div id="root"></div>
