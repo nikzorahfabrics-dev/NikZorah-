@@ -332,11 +332,16 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab; adminMode?: boolean }> =
       if (!estResp.ok || !estData.verified) {
         await signOut(auth).catch(() => {});
         if (estData.code === 'ADMIN_SEPARATE_LOGIN') {
-          setErrorMsg(
+          // Admin identities must use the dedicated Admin portal. Redirect there
+          // instead of leaving the user on the customer login page with a dead-end error.
+          showToast(
             isUr
-              ? 'ایڈمن اکاؤنٹس کے لیے مخصوص ایڈمن لاگ ان پورٹل (/admin/login) استعمال کریں۔'
-              : 'Administrator accounts must sign in through the dedicated Admin Login Portal (/admin/login).'
+              ? 'یہ ایڈمن اکاؤنٹ ہے۔ مخصوص ایڈمن لاگ ان صفحہ کھولا جا رہا ہے۔'
+              : 'This is an administrator account. Redirecting to the dedicated Admin Login page.',
+            'info'
           );
+          navigate('/admin/login', { replace: true });
+          return;
         } else if (estResp.status === 423 || estData.code === 'CUSTOMER_LOCKED_OUT') {
           setLockSeconds(estData.remainingSeconds || 3600);
           setErrorMsg(
