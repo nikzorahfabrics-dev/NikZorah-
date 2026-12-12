@@ -1307,6 +1307,20 @@ export const AuthPage: React.FC<{ initialTab?: AuthTab; adminMode?: boolean }> =
             </form>
           )}
         </div>
+
+        {/* Separate administrator entry point: visible from the customer auth page,
+            but always routed to the dedicated, independently protected Admin portal. */}
+        <div className="text-center pt-1">
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+            {isUr ? 'کیا آپ ویب سائٹ کے ایڈمن ہیں؟' : 'Are you a website administrator?'}
+          </p>
+          <Link
+            to="/admin/login"
+            className="inline-flex items-center justify-center mt-2 px-5 py-2.5 rounded-xl border border-[#F06A28]/50 text-sm font-semibold text-[#F06A28] hover:bg-[#F06A28]/10 transition-colors"
+          >
+            {isUr ? 'ایڈمن لاگ ان' : 'Admin Login'}
+          </Link>
+        </div>
       </div>
     </div>
   );
