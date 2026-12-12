@@ -68,7 +68,7 @@ export const HomePage: React.FC = () => {
               />
               <img
                 src="/assets/images/nikzorah_studio_hero_1795620182263.jpg"
-                alt={language === 'ur' ? 'نک زورا پاکستانی فیبرکس اور گھڑیاں' : 'NikZorah Pakistani Fabrics & Watches'}
+                alt={language === 'ur' ? 'نک زورا کے پاکستانی ان سٹچڈ فیبرکس کی کلیکشن' : 'NikZorah unstitched Pakistani fabric collection'}
                 loading="eager"
                 decoding="async"
                 fetchPriority="high"
